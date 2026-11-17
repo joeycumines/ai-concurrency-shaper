@@ -468,6 +468,10 @@ ai-concurrency-shaper \
 
 ## Transcoding
 
+### Transcoding proof simulator
+
+Run `gmake proof-integration` to execute the deterministic transcoding proof simulator. It builds the project, then runs `go test ./internal/transcode -args --integration`. The simulator drives 8 supported directions x 7 feature families through production converters and checks lifecycle, identity, usage, policy-gated loss, adversarial, and mutation invariants. Ordinary `gmake test` does not run the simulator. The mutation rejection report is in [docs/transcoding-proof-mutations.md](docs/transcoding-proof-mutations.md).
+
 The proxy can transcode requests between the OpenAI Responses API
 (`/v1/responses`), the OpenAI Chat Completions API (`/v1/chat/completions`,
 upstream only), the Anthropic Messages API (`/v1/messages`), and the Gemini

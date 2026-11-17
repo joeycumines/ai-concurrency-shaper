@@ -639,6 +639,12 @@ $(addprefix $(GO_TARGET_PREFIX)test.,$(GO_MODULE_SLUGS_EXCL_NO_PACKAGES)): $(GO_
 .PHONY: $(addprefix $(GO_TARGET_PREFIX)test.,$(GO_MODULE_SLUGS_NO_PACKAGES))
 $(addprefix $(GO_TARGET_PREFIX)test.,$(GO_MODULE_SLUGS_NO_PACKAGES)): $(GO_TARGET_PREFIX)test.%:
 
+# proof-integration: run the deterministic transcoding proof simulator.
+
+.PHONY: $(GO_TARGET_PREFIX)proof-integration
+$(GO_TARGET_PREFIX)proof-integration: $(GO_TARGET_PREFIX)build
+	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) ./internal/transcode -args --integration
+
 # cover, cover.<go module slug>
 
 $(eval $(GO_MK_VAR_PREFIX)COVER_TARGETS := $$(addprefix $$(GO_TARGET_PREFIX)cover.,$$(GO_MODULE_SLUGS)))
