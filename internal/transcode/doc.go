@@ -174,6 +174,12 @@
 //
 // # Stream FSM
 //
+// The authoritative proof-and-simulation map for the supported stream
+// directions lives in docs/transcoding-contract-matrix.md. It records each
+// direction's source and target event alphabets, owning state machine,
+// terminal condition, deferred metadata, protected identity, and governing
+// invariants.
+//
 // Every supported stream event (chat chunks, responses events, anthropic
 // events, gemini generateContent chunks) passes through one lifecycle state
 // machine per direction
