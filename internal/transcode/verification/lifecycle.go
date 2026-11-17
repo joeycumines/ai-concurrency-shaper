@@ -113,6 +113,7 @@ type ModelState struct {
 
 	OpenedMask uint16 // bit i: block i was opened
 	ClosedMask uint16 // bit i: block i was closed
+	ToolMask   uint16 // bit i: block i is a tool-call block (identity-bearing)
 
 	NextBlock int8
 
@@ -247,6 +248,7 @@ func primaryRules() []rule {
 					ordinal := s.NextToolOrdinal
 					s.NextToolOrdinal++
 					s.ToolOrdinals[index] = ordinal
+					s.ToolMask |= bit(index)
 					s.ArgBytes[index] = 0
 					s.ToolCalls++
 					s.StateEntries++
@@ -289,6 +291,7 @@ func primaryRules() []rule {
 					ordinal := s.NextToolOrdinal
 					s.NextToolOrdinal++
 					s.ToolOrdinals[index] = ordinal
+					s.ToolMask |= bit(index)
 					s.ArgBytes[index] = 0
 					s.ToolCalls++
 					s.StateEntries++
@@ -543,6 +546,12 @@ func AllProperties() []Property {
 		{Name: "at_most_one_terminal", Check: func(rs relationStates) bool {
 			return atMostOneTerminal(rs.states)
 		}},
+		{Name: "tool_ordinals_dense", Check: func(rs relationStates) bool {
+			return toolOrdinalsDense(rs.states)
+		}},
+		{Name: "tool_ordinals_stable", Check: func(rs relationStates) bool {
+			return toolOrdinalsStable(rs.relation, rs.states)
+		}},
 		{Name: "within_budget", Check: func(rs relationStates) bool {
 			return withinBudget(rs.states)
 		}},
@@ -611,6 +620,58 @@ func atMostOneTerminal(states []ModelState) bool {
 	for _, s := range states {
 		if s.TerminalsEmitted > 1 {
 			return false
+		}
+	}
+	return true
+}
+
+// toolOrdinalsDense proves the target tool ordinals form the contiguous run
+// 0..n-1 with no gaps and no duplicates, where n is the number of tool blocks
+// opened so far. This is the abstract counterpart of the production rule that
+// tool-call indices are re-based to a dense sequence rather than forwarding a
+// sparse upstream index (see stream_converters_test.go and the GEMINI.md
+// "tool-call identity" invariant). The check is a state invariant, so a gap or
+// a collision introduced by any transition is caught on the reachable state.
+func toolOrdinalsDense(states []ModelState) bool {
+	for _, s := range states {
+		tools := s.OpenedMask & s.ToolMask
+		count := bits.OnesCount16(tools)
+		if int8(count) != s.NextToolOrdinal {
+			return false
+		}
+		var assigned uint16
+		for i := int8(0); i < maxAbstractBlocks; i++ {
+			if tools&bit(i) == 0 {
+				continue
+			}
+			ord := s.ToolOrdinals[i]
+			if ord < 0 || ord >= int8(count) || assigned&bit(ord) != 0 {
+				return false
+			}
+			assigned |= bit(ord)
+		}
+	}
+	return true
+}
+
+// toolOrdinalsStable proves no transition rewrites the ordinal of a block that
+// was already opened as a tool. Identity pins must survive every later delta,
+// switch, deferral, and terminal transition; an ordinal is assigned exactly
+// once, when its block opens.
+func toolOrdinalsStable(rel Relation, states []ModelState) bool {
+	for _, s := range states {
+		assigned := s.OpenedMask & s.ToolMask
+		if assigned == 0 {
+			continue
+		}
+		for _, in := range AllInputs() {
+			for _, tr := range rel(s, in) {
+				for i := int8(0); i < maxAbstractBlocks; i++ {
+					if assigned&bit(i) != 0 && tr.Next.ToolOrdinals[i] != s.ToolOrdinals[i] {
+						return false
+					}
+				}
+			}
 		}
 	}
 	return true

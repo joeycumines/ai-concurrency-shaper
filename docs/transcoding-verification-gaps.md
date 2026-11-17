@@ -23,9 +23,10 @@ Status values: `covered` means a named test checks the behavior; `partial` means
 | Boundary | Existing tests | Status | Missing or next seam |
 | --- | --- | --- | --- |
 | Terminal release by `[DONE]` or valid EOF | `chat_stream_terminal_test.go`, `chat_stream_strict_test.go`, `geministreamupstream_test.go`, `stream_call_rollback_test.go` | covered | Generated simulator must include both release paths for each upstream that has one. |
-| Deferred finish/usage before block close | `geministreamupstream_test.go` (`TestGeminiUpstreamStreamTextThenFinishThenUsage`, `TestGeminiUpstreamStreamTrailingUsageOnlyChunkIsAbsorbed`), `chat_stream_repeated_terminal_test.go`, `anthropic_stream_test.go` | partial | No exhaustive check that no success terminal can be emitted while an abstract block remains open. The lifecycle model task supplies this proof. |
-| Duplicate and post-terminal events | `anthropic_lifecycle_test.go` lifecycle error matrices, `chat_stream_repeated_terminal_test.go` repeated-terminal cases, `responses_stream_fsm.go` validation classes | covered | Add generated mutants in the mutation task. |
-| Tool-call identity and dense ordinals | `stream_converters_test.go` (`TestChatToResponsesBufferedToolStartUntilIdentity`, `TestChatToAnthropicCompositionInMemory`, `TestChatToResponsesToolCallIndexCollision`), `anthropic_lifecycle_test.go`, `geministreamupstream_test.go` | covered | Simulator must assert dense ordinals on every generated parallel-tool trace. |
+| Deferred finish/usage before block close | `geministreamupstream_test.go` (`TestGeminiUpstreamStreamTextThenFinishThenUsage`, `TestGeminiUpstreamStreamTrailingUsageOnlyChunkIsAbsorbed`), `chat_stream_repeated_terminal_test.go`, `anthropic_stream_test.go`; `internal/transcode/verification/lifecycle.go` (`no_success_while_block_open`) | covered | The exhaustive lifecycle check now proves no successor emits a success terminal while a block is open (17,183 reachable states x 12 inputs). |
+| Duplicate and post-terminal events | `anthropic_lifecycle_test.go` lifecycle error matrices, `chat_stream_repeated_terminal_test.go` repeated-terminal cases, `responses_stream_fsm.go` validation classes; `production_oracle_test.go` (`duplicate_terminal`, `reemit_terminal`) | covered | Mutation checks prove the detectors reject duplicated terminals. |
+| Content order and turn boundaries | `production_oracle_test.go` (`sourceTextTokens`, `emittedTextTokens`, `checkContentOrder`, `reorder_text_delta` mutant) | covered | Every `text` vector is checked for exact concatenated byte equality between source deltas and emitted client deltas; any reordering changes that concatenation, and the order mutant is caught by `content_order`. Reasoning/refusal remain gated by sanctioned-loss reports. |
+| Tool-call identity and dense ordinals | `stream_converters_test.go` (`TestChatToResponsesBufferedToolStartUntilIdentity`, `TestChatToAnthropicCompositionInMemory`, `TestChatToResponsesToolCallIndexCollision`), `anthropic_lifecycle_test.go`, `geministreamupstream_test.go`; `production_oracle_test.go` (`sourceToolIDs`, `emittedToolIDs`, `checkToolIdentity`, `swap_tool_identity` mutant); `verification/lifecycle.go` (`tool_ordinals_dense`, `tool_ordinals_stable`) | covered | The simulator compares source and emitted call ids in first-occurrence order and the abstract model proves ordinals are dense and immutable once assigned. Uniqueness/count alone no longer stands in for identity. |
 | Zero-argument tool arguments | `stream_converters_test.go` (`TestChatToResponsesEmptyToolArguments`), `chat_stream_lifecycle_test.go` (`TestChatStreamOutputItemAddedEmptyArguments`), `continuity_test.go` | covered | Include zero-argument calls in generated vectors. |
 | Signature preservation and marker-signature scrubbing | `geministreamupstream_test.go` (`TestGeminiUpstreamStreamFunctionCallStoresSignature`), `gemini_thinking_test.go`, `thinking_test.go`, `geminischema.go` tests | partial | Unit tests cover individual sites; no generated multi-turn trace proves every replay path scrubs or restores signatures correctly. Preservation task supplies the oracle. |
 | Usage arithmetic, clamp, and note gating | `usage_arithmetic_test.go`, `usage_clamp_e2e_test.go`, `chat_stream_repeated_terminal_test.go`, `anthropic_stream_test.go` | covered | Simulator must use the same known/unknown distinction rather than fabricating zeros. |
@@ -41,3 +42,20 @@ Status values: `covered` means a named test checks the behavior; `partial` means
 2. Preservation oracle: is_error, tool identity, signatures, and terminal reason are the highest-risk silent losses named by the research packet and GEMINI.md.
 3. Integration simulator: generated traces through production converters, with `--integration` gating in `TestMain`.
 4. Mutation checks: a proof tool that cannot fail on corruption is not a proof tool.
+
+## Current proof status
+
+Both layers are implemented and enforced. The abstract lifecycle model proves
+nine invariants over 17,183 reachable states x 12 inputs, with nine mutants and
+a coverage check that fails if any property loses its mutant. The production
+oracle proves twelve invariants over 56 vectors, six adversarial cases, and ten
+mutants. Exact rejection reasons and mutant/detector pairs are recorded in
+`docs/transcoding-proof-mutations.md`.
+
+The terminal count in the simulator counts terminal *batches*, not terminal
+frames. `convertingReader.Read` (stream_reader.go) calls `FinalizeEOF` in the
+data+EOF path even after a `Convert` batch declared a terminal; the second
+terminal batch carries no events, so the client sees exactly one terminal event.
+Terminal uniqueness is therefore asserted on emitted event types
+(`checkTraceInvariants`) rather than on batch count. This is intentional and
+should not be "fixed" by suppressing the faithful `FinalizeEOF` call.

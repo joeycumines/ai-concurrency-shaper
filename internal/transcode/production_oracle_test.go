@@ -547,6 +547,8 @@ func checkTraceInvariants(v oracleVector, trace emittedTrace) []string {
 		out = append(out, "duplicate_json_key_accepted")
 	}
 	out = append(out, checkProtectedFeatures(v, trace)...)
+	out = append(out, checkContentOrder(v, trace)...)
+	out = append(out, checkToolIdentity(v, trace)...)
 	if v.feature == "zero_arg_tool" || v.feature == "parallel_tools" {
 		wantCalls := 1
 		if v.feature == "parallel_tools" {
@@ -555,51 +557,7 @@ func checkTraceInvariants(v oracleVector, trace emittedTrace) []string {
 		seen := map[string]bool{}
 		ordinals := map[string]bool{}
 		for _, f := range trace.Frames {
-			var id string
-			// Top-level call_id wins wherever present. Other shapes are
-			// fallbacks for dialects that nest the identity.
-			id, _ = f.Decoded["call_id"].(string)
-			if id == "" {
-				if item, ok := f.Decoded["item"].(map[string]any); ok && f.Type == "response.output_item.added" {
-					id, _ = item["call_id"].(string)
-				}
-			}
-			if id == "" {
-				if block, ok := f.Decoded["content_block"].(map[string]any); ok && f.Type == "content_block_start" {
-					id, _ = block["id"].(string)
-				}
-			}
-			if id == "" {
-				if fc, ok := f.Decoded["functionCall"].(map[string]any); ok {
-					id, _ = fc["id"].(string)
-				}
-			}
-			if id == "" && len(f.Raw["candidates"]) != 0 {
-				var candidates []map[string]any
-				dec := json.NewDecoder(bytes.NewReader(f.Raw["candidates"]))
-				dec.UseNumber()
-				if dec.Decode(&candidates) == nil {
-					for _, cand := range candidates {
-						content, ok := cand["content"].(map[string]any)
-						if !ok {
-							continue
-						}
-						parts, ok := content["parts"].([]any)
-						if !ok {
-							continue
-						}
-						for _, part := range parts {
-							p, ok := part.(map[string]any)
-							if !ok {
-								continue
-							}
-							if call, ok := p["functionCall"].(map[string]any); ok {
-								id, _ = call["id"].(string)
-							}
-						}
-					}
-				}
-			}
+			id := frameToolID(f)
 			if n, ok := f.Decoded["output_index"].(json.Number); ok {
 				ordinals[n.String()] = true
 			}
@@ -632,6 +590,299 @@ func checkTraceInvariants(v oracleVector, trace emittedTrace) []string {
 	return out
 }
 
+// --- Source-to-emitted preservation checks ---------------------------------
+//
+// The checks above prove that emitted frames are individually well formed and
+// that a terminal is delivered once. They do not, on their own, prove that the
+// content and tool identity the SOURCE carried survived the conversion: a
+// converter that reordered text deltas or rewrote a call id would still pass.
+// The helpers below derive the expected ordered facts from the fixture frames
+// themselves and compare them with the ordered facts in the emitted trace.
+// Both sides are decoded with UseNumber so no identity token is collapsed.
+
+func decodeOracleJSON(data []byte) map[string]any {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var out map[string]any
+	if dec.Decode(&out) != nil {
+		return nil
+	}
+	return out
+}
+
+func geminiTextTokens(dec map[string]any) []string {
+	var out []string
+	cands, _ := dec["candidates"].([]any)
+	for _, c := range cands {
+		cm, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		content, ok := cm["content"].(map[string]any)
+		if !ok {
+			continue
+		}
+		parts, _ := content["parts"].([]any)
+		for _, p := range parts {
+			pm, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			if s, ok := pm["text"].(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+// sourceTextTokens extracts incremental text from the source fixture in wire
+// order. Only delta-bearing events are read; "done"/snapshot fields are
+// ignored so they cannot mask a reordered delta.
+func sourceTextTokens(v oracleVector) []string {
+	var out []string
+	if v.direction == "" {
+		return out
+	}
+	d := oracleDirectionForName(v.direction)
+	for _, f := range v.frames {
+		dec := decodeOracleJSON(f.Data)
+		if dec == nil {
+			continue
+		}
+		switch d.upstream {
+		case UpstreamChatCompletions:
+			choices, _ := dec["choices"].([]any)
+			for _, ch := range choices {
+				c, _ := ch.(map[string]any)
+				delta, _ := c["delta"].(map[string]any)
+				if s, ok := delta["content"].(string); ok && s != "" {
+					out = append(out, s)
+				}
+			}
+		case UpstreamResponses:
+			if f.Event == "response.output_text.delta" {
+				if s, ok := dec["delta"].(string); ok && s != "" {
+					out = append(out, s)
+				}
+			}
+		case UpstreamGemini:
+			out = append(out, geminiTextTokens(dec)...)
+		case UpstreamMessages:
+			if f.Event == "content_block_delta" {
+				if delta, ok := dec["delta"].(map[string]any); ok {
+					if typ, _ := delta["type"].(string); typ == "text_delta" {
+						if s, ok := delta["text"].(string); ok && s != "" {
+							out = append(out, s)
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// emittedTextTokens extracts incremental text from the emitted client dialect
+// in delivery order.
+func emittedTextTokens(trace emittedTrace, client ClientProtocol) []string {
+	var out []string
+	for _, f := range trace.Frames {
+		switch client {
+		case ClientResponses:
+			if f.Type == "response.output_text.delta" {
+				if s, ok := f.Decoded["delta"].(string); ok && s != "" {
+					out = append(out, s)
+				}
+			}
+		case ClientMessages:
+			if f.Type == "content_block_delta" {
+				if delta, ok := f.Decoded["delta"].(map[string]any); ok {
+					if typ, _ := delta["type"].(string); typ == "text_delta" {
+						if s, ok := delta["text"].(string); ok && s != "" {
+							out = append(out, s)
+						}
+					}
+				}
+			}
+		case ClientGemini:
+			out = append(out, geminiTextTokens(f.Decoded)...)
+		}
+	}
+	return out
+}
+
+// checkContentOrder proves the text feature's incremental content reaches the
+// client with the same concatenated bytes. Reordering deltas changes that
+// concatenation, so any observable order defect is caught, while benign delta
+// splitting or merging by a renderer is not misflagged. It is exact for the
+// text fixture family: there is no sanctioned loss on that path, so a mismatch
+// is a real preservation defect. Reasoning/refusal are intentionally excluded
+// here because those families have policy-gated, sanctioned re-encodings.
+func checkContentOrder(v oracleVector, trace emittedTrace) []string {
+	if v.direction == "" || v.feature != "text" {
+		return nil
+	}
+	d := oracleDirectionForName(v.direction)
+	src := sourceTextTokens(v)
+	got := emittedTextTokens(trace, d.client)
+	if len(src) == 0 || len(got) == 0 || strings.Join(src, "") != strings.Join(got, "") {
+		return []string{"content_order"}
+	}
+	return nil
+}
+
+// frameToolID extracts the identity token a frame carries, using the same
+// field priorities for both the emitted-trace checks and the tool-identity
+// projection below. Keeping one extractor prevents the two from drifting.
+func frameToolID(f emittedFrame) string {
+	id, _ := f.Decoded["call_id"].(string)
+	if id == "" {
+		if item, ok := f.Decoded["item"].(map[string]any); ok && f.Type == "response.output_item.added" {
+			id, _ = item["call_id"].(string)
+		}
+	}
+	if id == "" {
+		if block, ok := f.Decoded["content_block"].(map[string]any); ok && f.Type == "content_block_start" {
+			id, _ = block["id"].(string)
+		}
+	}
+	if id == "" {
+		if fc, ok := f.Decoded["functionCall"].(map[string]any); ok {
+			id, _ = fc["id"].(string)
+		}
+	}
+	if id == "" && len(f.Raw["candidates"]) != 0 {
+		var candidates []map[string]any
+		dec := json.NewDecoder(bytes.NewReader(f.Raw["candidates"]))
+		dec.UseNumber()
+		if dec.Decode(&candidates) == nil {
+			for _, cand := range candidates {
+				content, ok := cand["content"].(map[string]any)
+				if !ok {
+					continue
+				}
+				parts, ok := content["parts"].([]any)
+				if !ok {
+					continue
+				}
+				for _, part := range parts {
+					p, ok := part.(map[string]any)
+					if !ok {
+						continue
+					}
+					if call, ok := p["functionCall"].(map[string]any); ok {
+						id, _ = call["id"].(string)
+					}
+				}
+			}
+		}
+	}
+	return id
+}
+
+func emittedToolIDs(trace emittedTrace) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, f := range trace.Frames {
+		id := frameToolID(f)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// sourceToolIDs extracts source call identities in first-occurrence wire order
+// across each upstream dialect's tool-start event.
+func sourceToolIDs(v oracleVector) []string {
+	var out []string
+	if v.direction == "" {
+		return out
+	}
+	d := oracleDirectionForName(v.direction)
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, f := range v.frames {
+		dec := decodeOracleJSON(f.Data)
+		if dec == nil {
+			continue
+		}
+		switch d.upstream {
+		case UpstreamChatCompletions:
+			choices, _ := dec["choices"].([]any)
+			for _, ch := range choices {
+				c, _ := ch.(map[string]any)
+				delta, _ := c["delta"].(map[string]any)
+				calls, _ := delta["tool_calls"].([]any)
+				for _, tc := range calls {
+					m, _ := tc.(map[string]any)
+					id, _ := m["id"].(string)
+					add(id)
+				}
+			}
+		case UpstreamResponses:
+			if f.Event == "response.output_item.added" {
+				item, _ := dec["item"].(map[string]any)
+				if typ, _ := item["type"].(string); typ == "function_call" {
+					id, _ := item["call_id"].(string)
+					add(id)
+				}
+			}
+		case UpstreamGemini:
+			cands, _ := dec["candidates"].([]any)
+			for _, c := range cands {
+				cm, _ := c.(map[string]any)
+				content, _ := cm["content"].(map[string]any)
+				parts, _ := content["parts"].([]any)
+				for _, p := range parts {
+					pm, _ := p.(map[string]any)
+					if fc, ok := pm["functionCall"].(map[string]any); ok {
+						id, _ := fc["id"].(string)
+						add(id)
+					}
+				}
+			}
+		case UpstreamMessages:
+			if f.Event == "content_block_start" {
+				cb, _ := dec["content_block"].(map[string]any)
+				if typ, _ := cb["type"].(string); typ == "tool_use" {
+					id, _ := cb["id"].(string)
+					add(id)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// checkToolIdentity proves each source call identity survives to the emitted
+// client dialect in the same order. The existing uniqueness/count checks alone
+// would pass a converter that consistently rewrote every call id.
+func checkToolIdentity(v oracleVector, trace emittedTrace) []string {
+	if v.direction == "" || (v.feature != "zero_arg_tool" && v.feature != "parallel_tools") {
+		return nil
+	}
+	src := sourceToolIDs(v)
+	got := emittedToolIDs(trace)
+	if len(src) == 0 || len(got) == 0 || len(src) != len(got) {
+		return []string{"tool_identity"}
+	}
+	for i := range src {
+		if src[i] != got[i] {
+			return []string{"tool_identity"}
+		}
+	}
+	return nil
+}
+
 // checkProtectedFeatures asserts semantic facts from emitted bytes and from
 // the converter's actual ConversionReport. Each rule name identifies the
 // protected feature it checks.
@@ -657,10 +908,12 @@ func checkProtectedFeatures(v oracleVector, trace emittedTrace) []string {
 	}
 	joined := emitted.String()
 	if v.feature == "text" || v.feature == "reasoning" || v.feature == "refusal" {
-		// The exact source tokens are not portable across every renderer:
-		// reasoning can be an approved loss, and refusal may be degraded to
-		// ordinary text. The invariant is that content-bearing frames exist,
-		// in source order, and never arrive as an empty success.
+		// Presence check only: reasoning can be an approved loss, and refusal
+		// may be degraded to ordinary text, so the exact source token is not
+		// portable for these families. The invariant here is that content-
+		// bearing frames exist and never arrive as an empty success. Exact
+		// source-to-emitted ordering for the portable text family is asserted
+		// separately by checkContentOrder.
 		if len(trace.Frames) == 0 || len(emittedTypes) == 0 || joined == "" {
 			out = append(out, "content_order")
 		}
@@ -1005,14 +1258,14 @@ func runAdversarialCase(t testing.TB, ac adversarialCase) string {
 		}
 		appendBatch(t, v, &trace, batch)
 		// The reader stops at the first terminal batch; do not finalize.
-		return finishAdversarial(ac, trace)
+		return finishAdversarial(ac, v, trace)
 	}
 	batch, err := converter.FinalizeEOF()
 	if err != nil {
 		return "eof_error:" + err.Error()
 	}
 	appendBatch(t, v, &trace, batch)
-	return finishAdversarial(ac, trace)
+	return finishAdversarial(ac, v, trace)
 }
 
 func checkSparseToolOrdinal(trace emittedTrace) string {
@@ -1030,17 +1283,21 @@ func checkSparseToolOrdinal(trace emittedTrace) string {
 	return "accepted"
 }
 
-func finishAdversarial(ac adversarialCase, trace emittedTrace) string {
+// finishAdversarial receives the exact (possibly mutated) source vector that
+// was fed to the converter. Source-derived checks such as tool-identity must
+// compare against those frames, not an empty fixture: a future parallel-tools
+// adversarial case would otherwise be rejected by a phantom identity loss.
+func finishAdversarial(ac adversarialCase, v oracleVector, trace emittedTrace) string {
 	if ac.name == "sparse_tool_ordinal" {
 		return checkSparseToolOrdinal(trace)
 	}
-	if ac.feature == "parallel_tools" {
-		if violations := checkTraceInvariants(oracleVector{feature: ac.feature}, trace); len(violations) != 0 {
+	if v.feature == "parallel_tools" {
+		if violations := checkTraceInvariants(v, trace); len(violations) != 0 {
 			return strings.Join(violations, ",")
 		}
 		return "accepted"
 	}
-	if ac.feature == "zero_arg_tool" {
+	if v.feature == "zero_arg_tool" {
 		for _, f := range trace.Frames {
 			if args, ok := f.Decoded["arguments"].(string); ok && args != "" && args != "{}" {
 				return "arguments_preserved:" + args
@@ -1078,6 +1335,26 @@ type oracleMutant struct {
 	feature   string
 	mutate    func(*emittedTrace)
 	check     func(testing.TB, emittedTrace) []string
+}
+
+// replaceOracleString rewrites every string equal to from, including nested
+// identity fields, so a tool-id mutant stays internally consistent and can
+// only be caught by the source-to-emitted identity projection.
+func replaceOracleString(value any, from, to string) {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			if s, ok := child.(string); ok && s == from {
+				v[key] = to
+			} else {
+				replaceOracleString(child, from, to)
+			}
+		}
+	case []any:
+		for _, child := range v {
+			replaceOracleString(child, from, to)
+		}
+	}
 }
 
 func oracleMutants() []oracleMutant {
@@ -1149,10 +1426,59 @@ func oracleMutants() []oracleMutant {
 			tr.TerminalHits = append(tr.TerminalHits, "response.completed")
 		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
 		{name: "bypass_budget", detector: "eof_truncation", mutate: func(tr *emittedTrace) { tr.EOFError = errors.New("budget") }, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
+		{
+			// Swap two emitted text deltas. Every frame is still individually
+			// valid and a terminal is still present, so only the ordered
+			// source-to-emitted projection catches this.
+			name: "reorder_text_delta", detector: "content_order", direction: "responses_chat", feature: "text",
+			mutate: func(tr *emittedTrace) {
+				idx := make([]int, 0, 2)
+				for i := range tr.Frames {
+					if tr.Frames[i].Type == "response.output_text.delta" {
+						idx = append(idx, i)
+					}
+				}
+				if len(idx) < 2 {
+					return
+				}
+				a, b := idx[0], idx[len(idx)-1]
+				av, aok := tr.Frames[a].Decoded["delta"].(string)
+				bv, bok := tr.Frames[b].Decoded["delta"].(string)
+				if aok && bok {
+					tr.Frames[a].Decoded["delta"] = bv
+					tr.Frames[b].Decoded["delta"] = av
+				}
+			},
+			check: func(_ testing.TB, tr emittedTrace) []string {
+				v := oracleVector{direction: "responses_chat", feature: "text", frames: oracleChatFrames("text"), sentinel: "[DONE]"}
+				return checkContentOrder(v, tr)
+			},
+		},
+		{
+			// Consistently rewrite one emitted call id. Uniqueness and count
+			// checks still pass; only comparing against the source id catches
+			// the identity rewrite.
+			name: "swap_tool_identity", detector: "tool_identity", direction: "responses_chat", feature: "parallel_tools",
+			mutate: func(tr *emittedTrace) {
+				for i := range tr.Frames {
+					replaceOracleString(tr.Frames[i].Decoded, "call_a", "call_zzz")
+				}
+			},
+			check: func(_ testing.TB, tr emittedTrace) []string {
+				v := oracleVector{direction: "responses_chat", feature: "parallel_tools", frames: oracleChatFrames("parallel_tools"), sentinel: "[DONE]"}
+				return checkToolIdentity(v, tr)
+			},
+		},
 	}
 }
 
-var oracleTestVector = oracleVector{direction: "responses_chat", feature: "parallel_tools"}
+// oracleTestVector carries real source frames so source-to-emitted checks in
+// the mutation gate compare against a genuine fixture, not an empty source.
+var oracleTestVector = func() oracleVector {
+	v := oracleVector{direction: "responses_chat", feature: "parallel_tools"}
+	v.frames, v.sentinel = oracleChatFrames("parallel_tools"), "[DONE]"
+	return v
+}()
 
 func checkTraceInvariantsForTesting(tr emittedTrace) []string {
 	return checkTraceInvariants(oracleTestVector, tr)
@@ -1309,7 +1635,8 @@ func TestIntegrationSimulator(t *testing.T) {
 	invariants := []string{
 		"terminal_lifecycle", "tool_identity", "dense_tool_ordinals", "zero_arg_braces",
 		"strict_canonical_json", "real_report_gate", "policy_refusal_gate",
-		"content_order", "adversarial_corpus", "mutation_detection",
+		"content_order", "source_text_order", "source_tool_identity",
+		"adversarial_corpus", "mutation_detection",
 	}
 	directions := make([]string, 0, len(oracleDirections()))
 	for _, d := range oracleDirections() {

@@ -109,6 +109,35 @@ func mutants() []mutant {
 			detector: "at_most_one_terminal",
 		},
 		{
+			// A tool block opens with a gapped ordinal instead of the next
+			// dense value. The correct apply assigns NextToolOrdinal and then
+			// increments it; assigning the post-increment value leaves a gap.
+			name: "sparse_tool_ordinal",
+			relation: func(s ModelState, in inputKind) []Transition {
+				tr := CorrectRelation(s, in)[0]
+				if len(tr.Outputs) > 0 && tr.Outputs[len(tr.Outputs)-1] == outToolStart && tr.Next.Active >= 0 {
+					idx := tr.Next.Active
+					tr.Next.ToolOrdinals[idx] = tr.Next.NextToolOrdinal
+				}
+				return []Transition{tr}
+			},
+			detector: "tool_ordinals_dense",
+		},
+		{
+			// A later delta corrupts the identity of an already-open tool
+			// block. The assignment happens only at block open; every other
+			// transition must leave it untouched.
+			name: "shift_tool_ordinal",
+			relation: func(s ModelState, in inputKind) []Transition {
+				tr := CorrectRelation(s, in)[0]
+				if in == inToolDelta && s.Active >= 0 && s.OpenedMask&bit(s.Active)&s.ToolMask != 0 {
+					tr.Next.ToolOrdinals[s.Active]++
+				}
+				return []Transition{tr}
+			},
+			detector: "tool_ordinals_stable",
+		},
+		{
 			name: "exceed_budget",
 			relation: func(s ModelState, in inputKind) []Transition {
 				tr := CorrectRelation(s, in)[0]
