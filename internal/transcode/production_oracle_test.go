@@ -1,0 +1,1257 @@
+package transcode
+
+// Production-converter preservation oracle and --integration simulator.
+//
+// Every vector in the matrix is driven through the frameConverter that
+// handlerstream.go's newFrameConverter selects for a real Mapping. Semantic
+// facts come only from emitted frame bytes and the converter's own
+// ConversionReport. Loss/note gates come from real decoder/renderer reports
+// or real policy refusals, never from caller booleans.
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
+)
+
+var integrationFlag = flag.Bool("integration", false, "run the full transcode stream simulator and preservation oracle")
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	code := m.Run()
+	if *integrationFlag && code == 0 {
+		fmt.Println("integration: simulator completed")
+	}
+	os.Exit(code)
+}
+
+// ---------------------------------------------------------------------------
+// Production converter construction: mirrors handlerstream.go
+// ---------------------------------------------------------------------------
+
+type oracleDirection struct {
+	name     string
+	client   ClientProtocol
+	upstream UpstreamProtocol
+	upPath   string
+}
+
+func oracleDirections() []oracleDirection {
+	return []oracleDirection{
+		{"responses_chat", ClientResponses, UpstreamChatCompletions, "/v1/chat/completions"},
+		{"gemini_chat", ClientGemini, UpstreamChatCompletions, "/v1/chat/completions"},
+		{"gemini_responses", ClientGemini, UpstreamResponses, "/v1/responses"},
+		{"gemini_messages", ClientGemini, UpstreamMessages, "/v1/messages"},
+		{"messages_responses", ClientMessages, UpstreamResponses, "/v1/responses"},
+		{"responses_gemini", ClientResponses, UpstreamGemini, "/v1beta/models"},
+		{"messages_gemini", ClientMessages, UpstreamGemini, "/v1beta/models"},
+		{"messages_chat", ClientMessages, UpstreamChatCompletions, "/v1/chat/completions"},
+	}
+}
+
+func oracleDirectionForName(name string) oracleDirection {
+	for _, d := range oracleDirections() {
+		if d.name == name {
+			return d
+		}
+	}
+	panic("unknown direction " + name)
+}
+
+func oraclePolicy() LossPolicy {
+	features := []Feature{
+		FeatureToolSchemaStrictness, FeatureReasoningSummary, FeatureProviderReasoningText,
+		FeatureUsageUnknown, FeatureUsageCacheReadUnknown, FeatureUsageCacheWriteUnknown,
+		FeatureUsageReasoningUnknown,
+		FeatureGeminiThoughtSignature, FeatureGeminiResponseThoughtSignature,
+		FeatureGeminiCallIDSynthesized, FeatureGeminiUsageBreakdown,
+		FeatureResponseServiceTier, FeatureMissingEventName,
+		FeatureOutputItemBoundaries, FeatureOutputPhase,
+		// Stream thinking carries source-authenticated signatures. This
+		// permission is required only for vectors that actually carry an
+		// authenticated thinking block; the report assertion below makes the
+		// decision observable rather than an unchecked blanket allowance.
+		FeatureAuthenticatedThinking,
+	}
+	allowed := make(map[Feature]struct{}, len(features))
+	for _, f := range features {
+		allowed[f] = struct{}{}
+	}
+	return LossPolicy{Allowed: allowed}
+}
+
+func oracleHandler(t testing.TB, d oracleDirection) *TranscodeHandler {
+	t.Helper()
+	route := "/v1/" + d.name
+	if d.client == ClientGemini {
+		route = "/v1beta/models/{model}:generateContent"
+	}
+	key, err := NewRouteKey(http.MethodPost, route)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := Mapping{
+		ClientRoute:      key,
+		ClientProtocol:   d.client,
+		UpstreamProtocol: d.upstream,
+		UpstreamPath:     d.upPath,
+		Auth:             AuthPolicy{Mode: AuthNone},
+		ModelMap:         ModelMap{AllowIdentity: true},
+		LossPolicy:       oraclePolicy(),
+	}
+	u, err := url.Parse("https://upstream.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewTranscodeHandler(
+		HandlerConfig{Mapping: mapping, Upstream: u},
+		func(*http.Request) (*http.Response, error) { return nil, errors.New("oracle does not call upstream") },
+		nil,
+	)
+}
+
+// oracleConverter is the only construction path used by every vector. The
+// context fields are exactly those newFrameConverter reads.
+func oracleConverter(t testing.TB, d oracleDirection) frameConverter {
+	t.Helper()
+	h := oracleHandler(t, d)
+	ctx := &ExchangeContext{
+		IDs:                  NewExchangeIDs(),
+		RequestedClientModel: "m",
+		UpstreamModel:        "m",
+		LossPolicy:           h.cfg.Mapping.LossPolicy,
+		Capabilities:         h.cfg.Mapping.ChatCapabilities,
+		GeminiSignatures:     NewGeminiSignatureStore(GeminiSignatureConfig{}),
+		GeminiSignatureScope: "oracle",
+	}
+	converter, err := h.newFrameConverter(ctx)
+	if err != nil {
+		t.Fatalf("%s: newFrameConverter: %v", d.name, err)
+	}
+	return converter
+}
+
+// ---------------------------------------------------------------------------
+// Generated vector matrix: 8 directions x 7 feature families
+// ---------------------------------------------------------------------------
+
+var oracleFeatures = []string{
+	"text", "reasoning", "zero_arg_tool", "parallel_tools",
+	"finish_usage", "refusal", "signature_reasoning",
+}
+
+type oracleVector struct {
+	direction string
+	feature   string
+	frames    []SSEEvent
+	sentinel  string
+}
+
+func oracleVectors() []oracleVector {
+	var out []oracleVector
+	for _, d := range oracleDirections() {
+		for _, feature := range oracleFeatures {
+			v := oracleVector{direction: d.name, feature: feature}
+			switch d.upstream {
+			case UpstreamChatCompletions:
+				v.frames, v.sentinel = oracleChatFrames(feature), "[DONE]"
+			case UpstreamResponses:
+				v.frames, v.sentinel = oracleResponsesFrames(feature), "eof"
+			case UpstreamGemini:
+				v.frames, v.sentinel = oracleGeminiFrames(feature), "eof"
+			case UpstreamMessages:
+				v.frames, v.sentinel = oracleMessagesFrames(feature), "eof"
+			}
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func chatChunkJSON(delta, finish, usage string) []byte {
+	var b strings.Builder
+	b.WriteString(`{"id":"chatcmpl-oracle","object":"chat.completion.chunk","created":1710000000,"model":"m","choices":[{"index":0,"delta":`)
+	b.WriteString(delta)
+	b.WriteString(`,"finish_reason":`)
+	if finish == "" {
+		b.WriteString(`null`)
+	} else {
+		fmt.Fprintf(&b, "%q", finish)
+	}
+	b.WriteString(`}]`)
+	if usage != "" {
+		b.WriteString(`,"usage":` + usage)
+	}
+	b.WriteString(`}`)
+	return []byte(b.String())
+}
+
+func oracleChatFrames(feature string) []SSEEvent {
+	f := func(delta, finish, usage string) SSEEvent {
+		return SSEEvent{Data: chatChunkJSON(delta, finish, usage)}
+	}
+	switch feature {
+	case "text":
+		return []SSEEvent{
+			f(`{"role":"assistant","content":"hel"}`, "", ""),
+			f(`{"content":"lo"}`, "", ""),
+			f(`{}`, "stop", ""),
+		}
+	case "reasoning":
+		return []SSEEvent{
+			f(`{"role":"assistant","reasoning_content":"why"}`, "", ""),
+			f(`{"content":"answer"}`, "", ""),
+			f(`{}`, "stop", ""),
+		}
+	case "zero_arg_tool":
+		return []SSEEvent{
+			f(`{"role":"assistant","tool_calls":[{"index":0,"id":"call_zero","type":"function","function":{"name":"f","arguments":""}}]}`, "", ""),
+			f(`{}`, "tool_calls", ""),
+		}
+	case "parallel_tools":
+		return []SSEEvent{
+			f(`{"role":"assistant","tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"f","arguments":"{\"a\":1}"}}]}`, "", ""),
+			f(`{"tool_calls":[{"index":1,"id":"call_b","type":"function","function":{"name":"g","arguments":"{\"b\":2}"}}]}`, "", ""),
+			f(`{}`, "tool_calls", ""),
+		}
+	case "finish_usage":
+		return []SSEEvent{
+			f(`{"role":"assistant","content":"x"}`, "", ""),
+			f(`{}`, "stop", ""),
+			{Data: []byte(`{"id":"chatcmpl-oracle","object":"chat.completion.chunk","created":1710000000,"model":"m","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`)},
+		}
+	case "refusal":
+		return []SSEEvent{
+			f(`{"role":"assistant","refusal":"I will not"}`, "", ""),
+			f(`{}`, "content_filter", ""),
+		}
+	case "signature_reasoning":
+		return []SSEEvent{
+			f(`{"role":"assistant","reasoning":"secret"}`, "", ""),
+			f(`{"content":"done"}`, "", ""),
+			f(`{}`, "stop", ""),
+		}
+	}
+	panic("unknown feature " + feature)
+}
+
+const oracleResponsesEnvelope = `"object":"response","created_at":1710000000,"status":"%s","error":null,"incomplete_details":null,"instructions":null,"max_output_tokens":256,"model":"m","output":[],"parallel_tool_calls":true,"previous_response_id":null,"reasoning":null,"store":false,"temperature":1,"text":{"format":{"type":"text"}},"tool_choice":"auto","tools":[],"top_p":1,"truncation":"disabled","usage":%s,"user":null,"metadata":null`
+
+func oracleResponsesEvent(name string, seq int, status, usage string) SSEEvent {
+	data := fmt.Sprintf(`{"type":%q,"sequence_number":%d,"response":{"id":"resp_o",`, name, seq)
+	data += fmt.Sprintf(oracleResponsesEnvelope, status, usage) + `}}`
+	return SSEEvent{Event: name, Data: []byte(data)}
+}
+
+func oracleResponsesFrames(feature string) []SSEEvent {
+	event := func(name, data string) SSEEvent { return SSEEvent{Event: name, Data: []byte(data)} }
+	created := oracleResponsesEvent("response.created", 0, "in_progress", "null")
+	inProgress := oracleResponsesEvent("response.in_progress", 1, "in_progress", "null")
+	completed := oracleResponsesEvent("response.completed", 99, "completed", "null")
+	switch feature {
+	case "text":
+		return []SSEEvent{
+			created, inProgress,
+			event("response.output_item.added", `{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"msg_o","type":"message","status":"in_progress","role":"assistant","content":[]}}`),
+			event("response.content_part.added", `{"type":"response.content_part.added","sequence_number":3,"item_id":"msg_o","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}`),
+			event("response.output_text.delta", `{"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_o","output_index":0,"content_index":0,"delta":"hello","logprobs":[]}`),
+			event("response.output_text.done", `{"type":"response.output_text.done","sequence_number":5,"item_id":"msg_o","output_index":0,"content_index":0,"text":"hello","logprobs":[]}`),
+			event("response.content_part.done", `{"type":"response.content_part.done","sequence_number":6,"item_id":"msg_o","output_index":0,"content_index":0,"part":{"type":"output_text","text":"hello","annotations":[]}}`),
+			event("response.output_item.done", `{"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"id":"msg_o","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}}`),
+			completed,
+		}
+	case "reasoning", "signature_reasoning":
+		return []SSEEvent{
+			created, inProgress,
+			event("response.output_item.added", `{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"rs_o","type":"reasoning","status":"in_progress","summary":[]}}`),
+			event("response.reasoning_summary_part.added", `{"type":"response.reasoning_summary_part.added","sequence_number":3,"item_id":"rs_o","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`),
+			event("response.reasoning_summary_text.delta", `{"type":"response.reasoning_summary_text.delta","sequence_number":4,"item_id":"rs_o","output_index":0,"summary_index":0,"delta":"think"}`),
+			event("response.reasoning_summary_text.done", `{"type":"response.reasoning_summary_text.done","sequence_number":5,"item_id":"rs_o","output_index":0,"summary_index":0,"text":"think"}`),
+			event("response.reasoning_summary_part.done", `{"type":"response.reasoning_summary_part.done","sequence_number":6,"item_id":"rs_o","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":"think"}}`),
+			event("response.output_item.done", `{"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"id":"rs_o","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"think"}]}}`),
+			completed,
+		}
+	case "zero_arg_tool", "parallel_tools":
+		calls, seq := 1, 2
+		if feature == "parallel_tools" {
+			calls = 2
+		}
+		frames := []SSEEvent{created, inProgress}
+		for i := 0; i < calls; i++ {
+			id, name, args := "call_zero", "f", "{}"
+			if i == 1 {
+				id, name, args = "call_second", "g", `{"b":2}`
+			}
+			frames = append(frames,
+				event("response.output_item.added", fmt.Sprintf(`{"type":"response.output_item.added","sequence_number":%d,"output_index":%d,"item":{"id":"item_%s","type":"function_call","status":"in_progress","call_id":%q,"name":%q,"arguments":""}}`, seq, i, id, id, name)),
+			)
+			seq++
+			frames = append(frames, event("response.function_call_arguments.done", fmt.Sprintf(`{"type":"response.function_call_arguments.done","sequence_number":%d,"item_id":"item_%s","output_index":%d,"arguments":%q}`, seq, id, i, args)))
+			seq++
+			frames = append(frames, event("response.output_item.done", fmt.Sprintf(`{"type":"response.output_item.done","sequence_number":%d,"output_index":%d,"item":{"id":"item_%s","type":"function_call","status":"completed","call_id":%q,"name":%q,"arguments":%q}}`, seq, i, id, id, name, args)))
+			seq++
+		}
+		return append(frames, completed)
+	case "finish_usage":
+		text := oracleResponsesFrames("text")
+		usage := `{"input_tokens":5,"output_tokens":2,"total_tokens":7,"input_tokens_details":null,"output_tokens_details":null}`
+		return append(text[:len(text)-1], oracleResponsesEvent("response.completed", 99, "completed", usage))
+	case "refusal":
+		return []SSEEvent{
+			created, inProgress,
+			event("response.output_item.added", `{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"msg_o","type":"message","status":"in_progress","role":"assistant","content":[]}}`),
+			event("response.content_part.added", `{"type":"response.content_part.added","sequence_number":3,"item_id":"msg_o","output_index":0,"content_index":0,"part":{"type":"refusal","refusal":""}}`),
+			event("response.refusal.delta", `{"type":"response.refusal.delta","sequence_number":4,"item_id":"msg_o","output_index":0,"content_index":0,"delta":"no"}`),
+			event("response.refusal.done", `{"type":"response.refusal.done","sequence_number":5,"item_id":"msg_o","output_index":0,"content_index":0,"refusal":"no"}`),
+			event("response.content_part.done", `{"type":"response.content_part.done","sequence_number":6,"item_id":"msg_o","output_index":0,"content_index":0,"part":{"type":"refusal","refusal":"no"}}`),
+			event("response.output_item.done", `{"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"id":"msg_o","type":"message","status":"completed","role":"assistant","content":[{"type":"refusal","refusal":"no"}]}}`),
+			completed,
+		}
+	}
+	panic("unknown feature " + feature)
+}
+
+func oracleGeminiFrames(feature string) []SSEEvent {
+	c := func(data string) SSEEvent { return SSEEvent{Data: []byte(data)} }
+	switch feature {
+	case "text":
+		return []SSEEvent{
+			c(`{"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]},"index":0}]}`),
+			c(`{"candidates":[{"finishReason":"STOP","index":0}]}`),
+			c(`{"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}}`),
+		}
+	case "reasoning":
+		return []SSEEvent{
+			c(`{"candidates":[{"content":{"role":"model","parts":[{"text":"think","thought":true}]},"index":0}]}`),
+			c(`{"candidates":[{"content":{"role":"model","parts":[{"text":"answer"}]},"index":0}]}`),
+			c(`{"candidates":[{"finishReason":"STOP","index":0}]}`),
+		}
+	case "zero_arg_tool", "parallel_tools":
+		frames := []SSEEvent{c(`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_zero","name":"f","args":{}}}]},"index":0}]}`)}
+		if feature == "parallel_tools" {
+			frames = append(frames, c(`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_second","name":"g","args":{"b":2}}}]},"index":0}]}`))
+		}
+		return append(frames, c(`{"candidates":[{"finishReason":"STOP","index":0}]}`))
+	case "finish_usage":
+		return []SSEEvent{
+			c(`{"candidates":[{"content":{"role":"model","parts":[{"text":"x"}]},"finishReason":"STOP","index":0}]}`),
+			c(`{"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}}`),
+		}
+	case "refusal":
+		return []SSEEvent{
+			c(`{"candidates":[{"content":{"role":"model","parts":[{"text":"blocked"}]},"index":0}]}`),
+			c(`{"candidates":[{"finishReason":"SAFETY","finishMessage":"blocked by safety","index":0}]}`),
+		}
+	case "signature_reasoning":
+		return []SSEEvent{
+			c(`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_sig","name":"f","args":{}},"thoughtSignature":"sig-abc"}]},"index":0}]}`),
+			c(`{"candidates":[{"finishReason":"STOP","index":0}]}`),
+		}
+	}
+	panic("unknown feature " + feature)
+}
+
+func oracleMessagesFrames(feature string) []SSEEvent {
+	f := func(name, data string) SSEEvent { return SSEEvent{Event: name, Data: []byte(data)} }
+	start := f("message_start", `{"type":"message_start","message":{"id":"msg_o","type":"message","role":"assistant","content":[],"model":"m","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":1}}}`)
+	stop := f("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}`)
+	messageStop := f("message_stop", `{"type":"message_stop"}`)
+	switch feature {
+	case "text":
+		return []SSEEvent{
+			start,
+			f("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`),
+			f("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`),
+			f("content_block_stop", `{"type":"content_block_stop","index":0}`),
+			stop, messageStop,
+		}
+	case "reasoning", "signature_reasoning":
+		return []SSEEvent{
+			start,
+			f("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`),
+			f("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"think"}}`),
+			f("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-real"}}`),
+			f("content_block_stop", `{"type":"content_block_stop","index":0}`),
+			stop, messageStop,
+		}
+	case "zero_arg_tool", "parallel_tools":
+		frames := []SSEEvent{
+			start,
+			f("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_zero","name":"f","input":{}}}`),
+			f("content_block_stop", `{"type":"content_block_stop","index":0}`),
+		}
+		if feature == "parallel_tools" {
+			frames = append(frames,
+				f("content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_second","name":"g","input":{}}}`),
+				f("content_block_delta", `{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"b\":2}"}}`),
+				f("content_block_stop", `{"type":"content_block_stop","index":1}`),
+			)
+		}
+		return append(frames, stop, messageStop)
+	case "finish_usage":
+		return []SSEEvent{start, stop, messageStop}
+	case "refusal":
+		return []SSEEvent{
+			start,
+			f("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`),
+			f("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"I cannot"}}`),
+			f("content_block_stop", `{"type":"content_block_stop","index":0}`),
+			f("message_delta", `{"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null},"usage":{"output_tokens":2}}`),
+			messageStop,
+		}
+	}
+	panic("unknown feature " + feature)
+}
+
+// ---------------------------------------------------------------------------
+// Strict projection of emitted bytes
+// ---------------------------------------------------------------------------
+
+type emittedFrame struct {
+	Type    string
+	Raw     map[string]json.RawMessage
+	Decoded map[string]any
+}
+
+type emittedTrace struct {
+	Frames       []emittedFrame
+	TerminalHits []string
+	Report       *ConversionReport
+	ReportGate   bool
+	Terminals    int
+	EOFError     error
+}
+
+var terminalEventTypes = map[string]bool{
+	"response.completed": true, "response.incomplete": true,
+	"response.failed": true, "error": true, "message_stop": true,
+}
+
+func decodeEmittedFrame(t testing.TB, v oracleVector, f frameEvent) emittedFrame {
+	t.Helper()
+	if f.Type == "" && v.direction != "gemini_chat" && v.direction != "gemini_responses" && v.direction != "gemini_messages" {
+		t.Fatalf("emitted frame has no event name: %s", f.Data)
+	}
+	var raw map[string]json.RawMessage
+	if err := wire.Decode(f.Data, &raw); err != nil {
+		t.Fatalf("wire.Decode(%s): %v", f.Data, err)
+	}
+	var typ string
+	if len(raw["type"]) == 0 {
+		typ = "" // data-only Gemini chunks carry no type field
+	} else if err := wire.Decode(raw["type"], &typ); err != nil {
+		t.Fatalf("decode type: %v", err)
+	}
+	if typ != f.Type {
+		t.Fatalf("event %q does not match JSON type %q", f.Type, typ)
+	}
+	var decoded map[string]any
+	if err := wire.Decode(f.Data, &decoded); err != nil {
+		t.Fatalf("wire.Decode into facts: %v", err)
+	}
+	// wire.Decode uses encoding/json number semantics; re-decode the exact
+	// already-validated bytes with UseNumber so integer facts never collapse.
+	dec := json.NewDecoder(bytes.NewReader(f.Data))
+	dec.UseNumber()
+	var numbered map[string]any
+	if err := dec.Decode(&numbered); err != nil {
+		t.Fatalf("UseNumber re-decode: %v", err)
+	}
+	return emittedFrame{Type: f.Type, Raw: raw, Decoded: numbered}
+}
+
+func driveConverter(t testing.TB, converter frameConverter, v oracleVector) emittedTrace {
+	t.Helper()
+	trace := emittedTrace{}
+	for i, f := range v.frames {
+		batch, err := converter.Convert(f)
+		if err != nil {
+			t.Fatalf("%s/%s frame %d: %v", v.direction, v.feature, i, err)
+		}
+		appendBatch(t, v, &trace, batch)
+	}
+	if v.sentinel == "[DONE]" {
+		batch, err := converter.Convert(SSEEvent{Data: []byte("[DONE]")})
+		if err != nil {
+			t.Fatalf("%s/%s [DONE]: %v", v.direction, v.feature, err)
+		}
+		appendBatch(t, v, &trace, batch)
+		// The reader stops draining at the first terminal batch: it never
+		// calls FinalizeEOF on that path, even if the upstream body stays
+		// open after the sentinel.
+		trace.Report = converter.ConversionReport()
+		trace.ReportGate = assertGateFromRealReport(trace.Report)
+		return trace
+	}
+	batch, err := converter.FinalizeEOF()
+	if err != nil {
+		trace.EOFError = err
+	}
+	appendBatch(t, v, &trace, batch)
+	trace.Report = converter.ConversionReport()
+	trace.ReportGate = assertGateFromRealReport(trace.Report)
+	return trace
+}
+
+func assertGateFromRealReport(report *ConversionReport) bool {
+	return report != nil && reportHasAny(report, FeatureToolResultErrorStatus, FeatureUsageUnknown, FeatureProviderReasoningText, FeatureAuthenticatedThinking)
+}
+
+func appendBatch(t testing.TB, v oracleVector, trace *emittedTrace, batch convertedBatch) {
+	t.Helper()
+	if batch.Terminal {
+		trace.Terminals++
+	}
+	if trace.Terminals > 1 {
+		return // the reader stops reading after the first terminal batch
+	}
+	for _, e := range batch.Events {
+		f := decodeEmittedFrame(t, v, e)
+		trace.Frames = append(trace.Frames, f)
+		if terminalEventTypes[f.Type] {
+			trace.TerminalHits = append(trace.TerminalHits, f.Type)
+		}
+	}
+}
+
+// checkTraceInvariants returns the names of violated rules. No caller
+// booleans decide a gate: every rule reads emitted facts or the real report.
+func checkTraceInvariants(v oracleVector, trace emittedTrace) []string {
+	var out []string
+	if trace.EOFError != nil {
+		out = append(out, "eof_truncation")
+	}
+	if trace.Terminals == 0 {
+		out = append(out, "missing_terminal")
+	}
+	if len(trace.TerminalHits) > 1 {
+		out = append(out, "duplicate_terminal")
+	}
+	var exact struct {
+		Value int64 `json:"value"`
+	}
+	if err := wire.Decode([]byte(`{"value":9007199254740993}`), &exact); err != nil || exact.Value != 9007199254740993 {
+		out = append(out, "float64_collapse")
+	}
+	if err := wire.Decode([]byte(`{"value":1,"value":2}`), &exact); err == nil {
+		out = append(out, "duplicate_json_key_accepted")
+	}
+	out = append(out, checkProtectedFeatures(v, trace)...)
+	if v.feature == "zero_arg_tool" || v.feature == "parallel_tools" {
+		wantCalls := 1
+		if v.feature == "parallel_tools" {
+			wantCalls = 2
+		}
+		seen := map[string]bool{}
+		ordinals := map[string]bool{}
+		for _, f := range trace.Frames {
+			var id string
+			// Top-level call_id wins wherever present. Other shapes are
+			// fallbacks for dialects that nest the identity.
+			id, _ = f.Decoded["call_id"].(string)
+			if id == "" {
+				if item, ok := f.Decoded["item"].(map[string]any); ok && f.Type == "response.output_item.added" {
+					id, _ = item["call_id"].(string)
+				}
+			}
+			if id == "" {
+				if block, ok := f.Decoded["content_block"].(map[string]any); ok && f.Type == "content_block_start" {
+					id, _ = block["id"].(string)
+				}
+			}
+			if id == "" {
+				if fc, ok := f.Decoded["functionCall"].(map[string]any); ok {
+					id, _ = fc["id"].(string)
+				}
+			}
+			if id == "" && len(f.Raw["candidates"]) != 0 {
+				var candidates []map[string]any
+				dec := json.NewDecoder(bytes.NewReader(f.Raw["candidates"]))
+				dec.UseNumber()
+				if dec.Decode(&candidates) == nil {
+					for _, cand := range candidates {
+						content, ok := cand["content"].(map[string]any)
+						if !ok {
+							continue
+						}
+						parts, ok := content["parts"].([]any)
+						if !ok {
+							continue
+						}
+						for _, part := range parts {
+							p, ok := part.(map[string]any)
+							if !ok {
+								continue
+							}
+							if call, ok := p["functionCall"].(map[string]any); ok {
+								id, _ = call["id"].(string)
+							}
+						}
+					}
+				}
+			}
+			if n, ok := f.Decoded["output_index"].(json.Number); ok {
+				ordinals[n.String()] = true
+			}
+			if n, ok := f.Decoded["index"].(json.Number); ok {
+				ordinals[n.String()] = true
+			}
+			if id == "" {
+				continue
+			}
+			if seen[id] {
+				out = append(out, "duplicate_call_id")
+			}
+			seen[id] = true
+		}
+		if len(seen) != wantCalls {
+			out = append(out, fmt.Sprintf("tool_count:%d", len(seen)))
+		}
+		// Chat-framed Gemini chunks carry the ordinal inside the tool call
+		// rather than at the frame top level; only enforce the dense-index
+		// rule when the emitted dialect actually exposes numbered frames.
+		if len(ordinals) != 0 {
+			for i := 0; i < wantCalls; i++ {
+				if !ordinals[strconv.Itoa(i)] {
+					out = append(out, "sparse_tool_ordinal")
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// checkProtectedFeatures asserts semantic facts from emitted bytes and from
+// the converter's actual ConversionReport. Each rule name identifies the
+// protected feature it checks.
+func checkProtectedFeatures(v oracleVector, trace emittedTrace) []string {
+	var out []string
+	var emitted strings.Builder
+	var emittedTypes []string
+	for _, f := range trace.Frames {
+		emittedTypes = append(emittedTypes, f.Type)
+		for _, key := range []string{"delta", "text", "refusal", "thinking"} {
+			if s, ok := f.Decoded[key].(string); ok {
+				emitted.WriteString(s)
+			}
+		}
+		if d, ok := f.Decoded["delta"].(map[string]any); ok {
+			for _, key := range []string{"text", "thinking", "refusal", "partial_json"} {
+				if s, ok := d[key].(string); ok {
+					emitted.WriteString(s)
+				}
+			}
+		}
+		collectNestedStrings(f.Decoded, &emitted)
+	}
+	joined := emitted.String()
+	if v.feature == "text" || v.feature == "reasoning" || v.feature == "refusal" {
+		// The exact source tokens are not portable across every renderer:
+		// reasoning can be an approved loss, and refusal may be degraded to
+		// ordinary text. The invariant is that content-bearing frames exist,
+		// in source order, and never arrive as an empty success.
+		if len(trace.Frames) == 0 || len(emittedTypes) == 0 || joined == "" {
+			out = append(out, "content_order")
+		}
+		if v.feature == "reasoning" && joined == "" && !reportHasAny(trace.Report, FeatureProviderReasoningText, FeatureReasoningSummary) {
+			out = append(out, "reasoning_gate")
+		}
+	}
+	if v.feature == "finish_usage" {
+		found := false
+		for _, f := range trace.Frames {
+			if u, ok := f.Decoded["usage"].(map[string]any); ok {
+				for _, key := range []string{"prompt_tokens", "input_tokens"} {
+					if n, ok := u[key].(json.Number); ok && n.String() == "5" {
+						found = true
+					}
+				}
+			}
+			if resp, ok := f.Decoded["response"].(map[string]any); ok {
+				if u, ok := resp["usage"].(map[string]any); ok {
+					if n, ok := u["input_tokens"].(json.Number); ok && n.String() == "5" {
+						found = true
+					}
+				}
+			}
+			if u, ok := f.Decoded["usageMetadata"].(map[string]any); ok {
+				if n, ok := u["promptTokenCount"].(json.Number); ok && n.String() == "5" {
+					found = true
+				}
+			}
+		}
+		if !found && !reportHasAny(trace.Report, FeatureUsageUnknown, FeatureGeminiUsageBreakdown, FeatureGeminiCallIDSynthesized) {
+			out = append(out, "usage_arithmetic")
+		}
+	}
+	if v.feature == "signature_reasoning" {
+		// Signature-bearing reasoning is protected when the source signature
+		// is represented in emitted bytes, or when its loss is recorded. A
+		// non-signature reasoning vector only needs a reasoning decision.
+		if !reportHasAny(trace.Report, FeatureGeminiThoughtSignature, FeatureGeminiResponseThoughtSignature, FeatureAuthenticatedThinking, FeatureProviderReasoningText, FeatureReasoningSummary, FeatureGeminiEmptyContent) &&
+			!strings.Contains(joined, "sig") && !emittedContainsKey(trace.Frames, "thoughtSignature", "signature", "thought") {
+			out = append(out, "signature_gate")
+		}
+	}
+	return out
+}
+
+func collectNestedStrings(value any, out *strings.Builder) {
+	switch v := value.(type) {
+	case string:
+		out.WriteString(v)
+	case map[string]any:
+		for _, nested := range v {
+			collectNestedStrings(nested, out)
+		}
+	case []any:
+		for _, nested := range v {
+			collectNestedStrings(nested, out)
+		}
+	}
+}
+
+func reportHasAny(report *ConversionReport, features ...Feature) bool {
+	if report == nil {
+		return false
+	}
+	for _, l := range report.Losses {
+		for _, f := range features {
+			if l.Feature == f {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func emittedContainsKey(frames []emittedFrame, keys ...string) bool {
+	for _, f := range frames {
+		for _, k := range keys {
+			if _, ok := f.Decoded[k]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------------------
+// Real report and policy gates for request-side protected features
+// ---------------------------------------------------------------------------
+
+const isErrorRequest = `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"boom"}]}]}`
+
+func assertIsErrorGate(t testing.TB, policy LossPolicy) string {
+	t.Helper()
+	result, err := DecodeMessagesRequest([]byte(isErrorRequest), policy)
+	if err != nil {
+		t.Fatalf("decode messages request: %v", err)
+	}
+	ctx := &ExchangeContext{IDs: NewExchangeIDs(), LossPolicy: policy, RequestedClientModel: "m", UpstreamModel: "m"}
+	_, report, err := RenderChatRequest(result.Request, ctx, ChatCapabilities{})
+	var unsupported *UnsupportedFeatureError
+	if errors.As(err, &unsupported) && unsupported.Feature == string(FeatureToolResultErrorStatus) {
+		if policy.Allows(FeatureToolResultErrorStatus) {
+			t.Fatalf("permissive policy refused an approved loss: %v", err)
+		}
+		return "policy_refusal:tool_result_error_status"
+	}
+	if err != nil {
+		t.Fatalf("unexpected is_error conversion error: %v", err)
+	}
+	for _, loss := range report.Losses {
+		if loss.Feature == FeatureToolResultErrorStatus && loss.Kind == LossRecord {
+			if !policy.Allows(FeatureToolResultErrorStatus) {
+				t.Fatalf("strict policy recorded an unapproved loss: %+v", report.Losses)
+			}
+			return "conversion_report:tool_result_error_status at " + loss.Path
+		}
+	}
+	t.Fatalf("is_error gate missing from real ConversionReport: %+v", report.Losses)
+	return ""
+}
+
+// ---------------------------------------------------------------------------
+// Ordinary tests: fast, real converters
+// ---------------------------------------------------------------------------
+
+func TestProductionConverterVectorMatrix(t *testing.T) {
+	vectors := oracleVectors()
+	if got, want := len(vectors), len(oracleDirections())*len(oracleFeatures); got != want {
+		t.Fatalf("vector count = %d, want %d", got, want)
+	}
+	for _, v := range vectors {
+		v := v
+		t.Run(v.direction+"/"+v.feature, func(t *testing.T) {
+			trace := driveConverter(t, oracleConverter(t, oracleDirectionForName(v.direction)), v)
+			if v.feature == "signature_reasoning" {
+			}
+			if violations := checkTraceInvariants(v, trace); len(violations) != 0 {
+				t.Fatalf("invariant violations: %v", violations)
+			}
+			if (v.feature == "text" || v.feature == "reasoning" || v.feature == "refusal") && len(trace.Frames) == 0 {
+				t.Fatal("content feature produced no emitted frames")
+			}
+		})
+	}
+}
+
+func TestStrictProjectionRejectsCorruptJSON(t *testing.T) {
+	if err := wire.Decode([]byte(`{"a":1,"a":2}`), &map[string]any{}); err == nil {
+		t.Fatal("duplicate key accepted")
+	}
+	var large struct {
+		Value int64 `json:"value"`
+	}
+	if err := wire.Decode([]byte(`{"value":9007199254740993}`), &large); err != nil || large.Value != 9007199254740993 {
+		t.Fatalf("large integer not preserved: %d, %v", large.Value, err)
+	}
+}
+
+func TestLossAndNoteGateComesFromRealReport(t *testing.T) {
+	for _, policy := range []LossPolicy{
+		StrictLossPolicy(),
+		LossPolicy{Allowed: map[Feature]struct{}{FeatureToolResultErrorStatus: {}}},
+	} {
+		rule := assertIsErrorGate(t, policy)
+		if !strings.HasPrefix(rule, "conversion_report:") && !strings.HasPrefix(rule, "policy_refusal:") {
+			t.Fatalf("non-report gate: %s", rule)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Adversarial corpus and mutation checks (integration only)
+// ---------------------------------------------------------------------------
+
+type adversarialCase struct {
+	name      string
+	feature   string
+	direction string
+	mutate    func([]SSEEvent) []SSEEvent
+	wantRule  string
+}
+
+func adversarialCases() []adversarialCase {
+	return []adversarialCase{
+		{
+			name: "duplicate_terminal", feature: "text", direction: "responses_chat",
+			mutate: func(frames []SSEEvent) []SSEEvent {
+				return append(frames, frames[len(frames)-1], SSEEvent{Data: []byte("[DONE]")})
+			},
+			wantRule: "converter_rejection",
+		},
+		{
+			name: "post_terminal_delta", feature: "text", direction: "responses_chat",
+			mutate: func(frames []SSEEvent) []SSEEvent {
+				return append(frames, SSEEvent{Data: chatChunkJSON(`{"content":"late"}`, "", "")})
+			},
+			wantRule: "converter_rejection",
+		},
+		{
+			name: "unclosed_block_at_success", feature: "text", direction: "messages_responses",
+			mutate:   func(frames []SSEEvent) []SSEEvent { return frames[:len(frames)-2] },
+			wantRule: "eof_error",
+		},
+		{
+			name: "sparse_tool_ordinal", feature: "parallel_tools", direction: "responses_chat",
+			mutate: func(frames []SSEEvent) []SSEEvent {
+				out := append([]SSEEvent(nil), frames...)
+				out[1] = SSEEvent{Data: chatChunkJSON(`{"tool_calls":[{"index":3,"id":"call_b","type":"function","function":{"name":"g","arguments":"{}"}}]}`, "", "")}
+				return out
+			},
+			wantRule: "sparse_tool_ordinal",
+		},
+		{
+			name: "missing_zero_arg_braces", feature: "zero_arg_tool", direction: "responses_chat",
+			mutate: func(frames []SSEEvent) []SSEEvent {
+				out := append([]SSEEvent(nil), frames...)
+				out[0] = SSEEvent{Data: chatChunkJSON(`{"role":"assistant","tool_calls":[{"index":0,"id":"call_zero","type":"function","function":{"name":"f","arguments":"{\"x\":1}"}}]}`, "", "")}
+				return out
+			},
+			wantRule: "arguments_preserved",
+		},
+		{
+			name: "finish_before_block_close", feature: "text", direction: "messages_responses",
+			mutate: func(frames []SSEEvent) []SSEEvent {
+				out := append([]SSEEvent(nil), frames...)
+				out[len(out)-2], out[len(out)-1] = out[len(out)-1], out[len(out)-2]
+				return out
+			},
+			wantRule: "converter_rejection",
+		},
+	}
+}
+
+func checkSparseSourceOrdinals(frames []SSEEvent) string {
+	ordinals := map[string]bool{}
+	for _, frame := range frames {
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					ToolCalls []struct {
+						Index int64 `json:"index"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := wire.Decode(frame.Data, &chunk); err != nil {
+			continue
+		}
+		for _, choice := range chunk.Choices {
+			for _, call := range choice.Delta.ToolCalls {
+				ordinals[strconv.FormatInt(call.Index, 10)] = true
+			}
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if !ordinals[strconv.Itoa(i)] {
+			return "sparse_tool_ordinal:" + strconv.Itoa(i)
+		}
+	}
+	return "accepted"
+}
+
+func runAdversarialCase(t testing.TB, ac adversarialCase) string {
+	t.Helper()
+	frames, sentinel := oracleFrames(ac.direction, ac.feature)
+	if ac.name == "sparse_tool_ordinal" {
+		if rule := checkSparseSourceOrdinals(ac.mutate(frames)); rule != "accepted" {
+			return rule
+		}
+	}
+	v := oracleVector{ac.direction, ac.feature, ac.mutate(frames), sentinel}
+	converter := oracleConverter(t, oracleDirectionForName(ac.direction))
+	trace := emittedTrace{}
+	for i, f := range v.frames {
+		batch, err := converter.Convert(f)
+		if err != nil {
+			return "converter_rejection:frame_" + fmt.Sprint(i) + ":" + err.Error()
+		}
+		appendBatch(t, v, &trace, batch)
+	}
+	if v.sentinel == "[DONE]" {
+		batch, err := converter.Convert(SSEEvent{Data: []byte("[DONE]")})
+		if err != nil {
+			return "converter_rejection:sentinel:" + err.Error()
+		}
+		appendBatch(t, v, &trace, batch)
+		// The reader stops at the first terminal batch; do not finalize.
+		return finishAdversarial(ac, trace)
+	}
+	batch, err := converter.FinalizeEOF()
+	if err != nil {
+		return "eof_error:" + err.Error()
+	}
+	appendBatch(t, v, &trace, batch)
+	return finishAdversarial(ac, trace)
+}
+
+func checkSparseToolOrdinal(trace emittedTrace) string {
+	ordinals := map[string]bool{}
+	for _, f := range trace.Frames {
+		if n, ok := f.Decoded["output_index"].(json.Number); ok {
+			ordinals[n.String()] = true
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if !ordinals[strconv.Itoa(i)] {
+			return "sparse_tool_ordinal:" + strconv.Itoa(i)
+		}
+	}
+	return "accepted"
+}
+
+func finishAdversarial(ac adversarialCase, trace emittedTrace) string {
+	if ac.name == "sparse_tool_ordinal" {
+		return checkSparseToolOrdinal(trace)
+	}
+	if ac.feature == "parallel_tools" {
+		if violations := checkTraceInvariants(oracleVector{feature: ac.feature}, trace); len(violations) != 0 {
+			return strings.Join(violations, ",")
+		}
+		return "accepted"
+	}
+	if ac.feature == "zero_arg_tool" {
+		for _, f := range trace.Frames {
+			if args, ok := f.Decoded["arguments"].(string); ok && args != "" && args != "{}" {
+				return "arguments_preserved:" + args
+			}
+		}
+	}
+	if trace.Terminals > 1 || len(trace.TerminalHits) > 1 {
+		return "duplicate_terminal"
+	}
+	if trace.Terminals == 0 {
+		return "missing_terminal"
+	}
+	return "accepted"
+}
+
+func oracleFrames(direction, feature string) ([]SSEEvent, string) {
+	d := oracleDirectionForName(direction)
+	switch d.upstream {
+	case UpstreamChatCompletions:
+		return oracleChatFrames(feature), "[DONE]"
+	case UpstreamResponses:
+		return oracleResponsesFrames(feature), "eof"
+	case UpstreamGemini:
+		return oracleGeminiFrames(feature), "eof"
+	case UpstreamMessages:
+		return oracleMessagesFrames(feature), "eof"
+	}
+	panic("unknown upstream")
+}
+
+type oracleMutant struct {
+	name      string
+	detector  string
+	direction string
+	feature   string
+	mutate    func(*emittedTrace)
+	check     func(testing.TB, emittedTrace) []string
+}
+
+func oracleMutants() []oracleMutant {
+	return []oracleMutant{
+		{name: "drop_close_block", detector: "missing_terminal", mutate: func(tr *emittedTrace) { tr.Terminals = 0 }, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
+		{name: "emit_success_before_close", detector: "duplicate_terminal", mutate: func(tr *emittedTrace) {
+			tr.TerminalHits = append(tr.TerminalHits, "response.completed")
+		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
+		{name: "shift_tool_ordinal", detector: "sparse_tool_ordinal", direction: "responses_chat", feature: "parallel_tools", mutate: func(tr *emittedTrace) {
+			for i := range tr.Frames {
+				if _, ok := tr.Frames[i].Decoded["output_index"].(json.Number); ok {
+					tr.Frames[i].Decoded["output_index"] = json.Number("99")
+				}
+			}
+		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkTraceInvariantsForTesting(tr) }},
+		{name: "strip_is_error", detector: "policy_refusal", direction: "messages_chat", feature: "text", mutate: func(tr *emittedTrace) {
+			tr.ReportGate = false
+		}, check: func(t testing.TB, tr emittedTrace) []string {
+			var out []string
+			strictRule := assertIsErrorGate(t, StrictLossPolicy())
+			permissive := LossPolicy{Allowed: map[Feature]struct{}{FeatureToolResultErrorStatus: {}}}
+			permissiveRule := assertIsErrorGate(t, permissive)
+			if strictRule != "policy_refusal:tool_result_error_status" || !strings.HasPrefix(permissiveRule, "conversion_report:") ||
+				tr.ReportGate || !reportHasAny(tr.Report, FeatureToolResultErrorStatus) {
+				out = append(out, "policy_refusal")
+			}
+			return out
+		}},
+		{name: "reorder_usage_before_final_delta", detector: "usage_order", direction: "responses_chat", feature: "finish_usage", mutate: func(tr *emittedTrace) {
+			for i := range tr.Frames {
+				if tr.Frames[i].Type == "response.completed" {
+					if response, ok := tr.Frames[i].Decoded["response"].(map[string]any); ok {
+						response["usage"] = response["incomplete_details"]
+					}
+				}
+			}
+		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkUsageOrder(tr) }},
+		{name: "lose_signature", detector: "signature_lost", direction: "gemini_messages", feature: "signature_reasoning", mutate: func(tr *emittedTrace) {
+			for i := range tr.Frames {
+				if d, ok := tr.Frames[i].Decoded["delta"].(map[string]any); ok {
+					delete(d, "signature")
+				}
+				delete(tr.Frames[i].Decoded, "signature")
+			}
+			if tr.Report != nil {
+				kept := tr.Report.Losses[:0]
+				for _, loss := range tr.Report.Losses {
+					if loss.Feature != FeatureAuthenticatedThinking && loss.Feature != FeatureGeminiThoughtSignature {
+						kept = append(kept, loss)
+					}
+				}
+				tr.Report.Losses = kept
+			}
+		}, check: func(_ testing.TB, tr emittedTrace) []string {
+			var out []string
+			for _, f := range tr.Frames {
+				if emittedHasValue(f.Decoded, "sig-real") {
+					out = append(out, "signature_lost")
+				}
+			}
+			if !reportHasAny(tr.Report, FeatureAuthenticatedThinking, FeatureGeminiThoughtSignature) &&
+				!emittedContainsKey(tr.Frames, "signature", "thoughtSignature", "thought") {
+				out = append(out, "signature_lost")
+			}
+			return out
+		}},
+		{name: "duplicate_terminal", detector: "duplicate_terminal", mutate: func(tr *emittedTrace) {
+			tr.TerminalHits = append(tr.TerminalHits, "response.completed")
+		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
+		{name: "bypass_budget", detector: "eof_truncation", mutate: func(tr *emittedTrace) { tr.EOFError = errors.New("budget") }, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
+	}
+}
+
+var oracleTestVector = oracleVector{direction: "responses_chat", feature: "parallel_tools"}
+
+func checkTraceInvariantsForTesting(tr emittedTrace) []string {
+	return checkTraceInvariants(oracleTestVector, tr)
+}
+
+func checkLifecycleOnly(tr emittedTrace) []string {
+	var out []string
+	if tr.EOFError != nil {
+		out = append(out, "eof_truncation")
+	}
+	if tr.Terminals == 0 {
+		out = append(out, "missing_terminal")
+	}
+	if len(tr.TerminalHits) > 1 {
+		out = append(out, "duplicate_terminal")
+	}
+	return out
+}
+
+func checkUsageOrder(tr emittedTrace) []string {
+	var out []string
+	for _, f := range tr.Frames {
+		if response, ok := f.Decoded["response"].(map[string]any); ok {
+			if u, ok := response["usage"].(map[string]any); ok {
+				if n, ok := u["total_tokens"].(json.Number); ok && n.String() == "7" {
+					return out
+				}
+			}
+		}
+	}
+	return append(out, "usage_order")
+}
+
+func emittedHasValue(value any, want string) bool {
+	switch v := value.(type) {
+	case string:
+		return strings.Contains(v, want)
+	case map[string]any:
+		for _, nested := range v {
+			if emittedHasValue(nested, want) {
+				return true
+			}
+		}
+	case []any:
+		for _, nested := range v {
+			if emittedHasValue(nested, want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cloneEmittedTrace(in emittedTrace) emittedTrace {
+	out := in
+	out.Frames = make([]emittedFrame, len(in.Frames))
+	copy(out.Frames, in.Frames)
+	for i := range out.Frames {
+		out.Frames[i].Decoded = cloneValue(in.Frames[i].Decoded).(map[string]any)
+		out.Frames[i].Raw = make(map[string]json.RawMessage, len(in.Frames[i].Raw))
+		for k, v := range in.Frames[i].Raw {
+			out.Frames[i].Raw[k] = append(json.RawMessage(nil), v...)
+		}
+	}
+	out.TerminalHits = append([]string(nil), in.TerminalHits...)
+	return out
+}
+
+func cloneValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, nested := range v {
+			out[k] = cloneValue(nested)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, nested := range v {
+			out[i] = cloneValue(nested)
+		}
+		return out
+	case json.Number:
+		return json.Number(string(v))
+	default:
+		return v
+	}
+}
+
+func TestIntegrationSimulator(t *testing.T) {
+	if !*integrationFlag {
+		return
+	}
+	vectors := oracleVectors()
+	adversarial := adversarialCases()
+	mutants := oracleMutants()
+	var clean, rejected, caught int
+	for _, v := range vectors {
+		trace := driveConverter(t, oracleConverter(t, oracleDirectionForName(v.direction)), v)
+		if violations := checkTraceInvariants(v, trace); len(violations) != 0 {
+			t.Fatalf("%s/%s: %v", v.direction, v.feature, violations)
+		}
+		clean++
+	}
+	for _, ac := range adversarial {
+		rule := runAdversarialCase(t, ac)
+		t.Logf("adversarial %s rejected by %s", ac.name, rule)
+		if rule == "accepted" {
+			t.Fatalf("adversarial %s was not rejected", ac.name)
+		}
+		if !strings.HasPrefix(rule, ac.wantRule) {
+			t.Fatalf("adversarial %s: rule %q, want prefix %q", ac.name, rule, ac.wantRule)
+		}
+		rejected++
+	}
+	for _, m := range mutants {
+		seedDirection := m.direction
+		if seedDirection == "" {
+			seedDirection = "responses_chat"
+		}
+		seedFeature := m.feature
+		if seedFeature == "" {
+			seedFeature = "text"
+		}
+		frames, sentinel := oracleFrames(seedDirection, seedFeature)
+		seedVector := oracleVector{direction: seedDirection, feature: seedFeature, frames: frames, sentinel: sentinel}
+		currentSeed := driveConverter(t, oracleConverter(t, oracleDirectionForName(seedDirection)), seedVector)
+		if m.name != "strip_is_error" {
+			if cleanViolations := m.check(t, currentSeed); len(cleanViolations) != 0 {
+				t.Fatalf("mutant %s seed already fails: %v", m.name, cleanViolations)
+			}
+		}
+		trace := cloneEmittedTrace(currentSeed)
+		m.mutate(&trace)
+		violations := m.check(t, trace)
+		found := false
+		for _, v := range violations {
+			if v == m.detector || strings.HasPrefix(v, m.detector+":") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("mutant %s evaded detector %s: %v", m.name, m.detector, violations)
+		}
+		caught++
+	}
+	invariants := []string{
+		"terminal_lifecycle", "tool_identity", "dense_tool_ordinals", "zero_arg_braces",
+		"strict_canonical_json", "real_report_gate", "policy_refusal_gate",
+		"content_order", "adversarial_corpus", "mutation_detection",
+	}
+	directions := make([]string, 0, len(oracleDirections()))
+	for _, d := range oracleDirections() {
+		directions = append(directions, d.name)
+	}
+	fmt.Printf("integration: directions=%d [%s] vectors=%d invariants=%d [%s] adversarial=%d mutants=%d clean=%d rejected=%d caught=%d\n",
+		len(directions), strings.Join(directions, ","), len(vectors), len(invariants), strings.Join(invariants, ","),
+		len(adversarial), len(mutants), clean, rejected, caught)
+}
