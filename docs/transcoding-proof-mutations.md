@@ -9,7 +9,7 @@ Mutation checks and rejection reasons:
 - `drop_close_block` -> `missing_terminal`: clears the terminal count.
 - `emit_success_before_close` -> `duplicate_terminal`: appends a second success terminal hit.
 - `shift_tool_ordinal` -> `sparse_tool_ordinal`: rewrites the emitted tool ordinal to a sparse value.
-- `strip_is_error` -> `policy_refusal`: removes the gate from a deep-cloned trace and confirms the real strict/permissive policy decisions still distinguish the loss.
+- `strip_is_error` -> `policy_refusal`: seeds a real permissive `ConversionReport` from `DecodeMessagesRequest` + `RenderChatRequest`, proves the clean report passes, deletes the `tool_result_error_status` entry, and requires the strict-policy refusal detector.
 - `reorder_usage_before_final_delta` -> `usage_order`: corrupts the terminal usage object so the required total is absent.
 - `lose_signature` -> `signature_lost`: removes emitted signature facts and the corresponding report entry from a real Gemini signature trace.
 - `duplicate_terminal` -> `duplicate_terminal`: appends a second terminal event.

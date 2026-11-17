@@ -755,6 +755,24 @@ const isErrorRequest = `{"model":"m","max_tokens":64,"messages":[{"role":"user",
 
 func assertIsErrorGate(t testing.TB, policy LossPolicy) string {
 	t.Helper()
+	_, rule := convertIsErrorRequest(t, policy)
+	switch {
+	case strings.HasPrefix(rule, "conversion_report:"):
+		if !policy.Allows(FeatureToolResultErrorStatus) {
+			t.Fatalf("strict policy recorded an unapproved loss: %s", rule)
+		}
+	case strings.HasPrefix(rule, "policy_refusal:"):
+		if policy.Allows(FeatureToolResultErrorStatus) {
+			t.Fatalf("permissive policy refused an approved loss: %s", rule)
+		}
+	default:
+		t.Fatalf("is_error gate missing from real ConversionReport: %s", rule)
+	}
+	return rule
+}
+
+func convertIsErrorRequest(t testing.TB, policy LossPolicy) (*ConversionReport, string) {
+	t.Helper()
 	result, err := DecodeMessagesRequest([]byte(isErrorRequest), policy)
 	if err != nil {
 		t.Fatalf("decode messages request: %v", err)
@@ -766,7 +784,7 @@ func assertIsErrorGate(t testing.TB, policy LossPolicy) string {
 		if policy.Allows(FeatureToolResultErrorStatus) {
 			t.Fatalf("permissive policy refused an approved loss: %v", err)
 		}
-		return "policy_refusal:tool_result_error_status"
+		return &result.Report, "policy_refusal:tool_result_error_status"
 	}
 	if err != nil {
 		t.Fatalf("unexpected is_error conversion error: %v", err)
@@ -776,11 +794,49 @@ func assertIsErrorGate(t testing.TB, policy LossPolicy) string {
 			if !policy.Allows(FeatureToolResultErrorStatus) {
 				t.Fatalf("strict policy recorded an unapproved loss: %+v", report.Losses)
 			}
-			return "conversion_report:tool_result_error_status at " + loss.Path
+			return &report, "conversion_report:tool_result_error_status at " + loss.Path
 		}
 	}
 	t.Fatalf("is_error gate missing from real ConversionReport: %+v", report.Losses)
-	return ""
+	return nil, ""
+}
+
+func hasIsErrorReportEntry(report *ConversionReport) bool {
+	if report == nil {
+		return false
+	}
+	for _, loss := range report.Losses {
+		if loss.Feature == FeatureToolResultErrorStatus && loss.Kind == LossRecord {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneConversionReport(in *ConversionReport) *ConversionReport {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.Losses = append([]ConversionLoss(nil), in.Losses...)
+	return &out
+}
+
+func stripIsErrorFromReport(report *ConversionReport) int {
+	if report == nil {
+		return 0
+	}
+	kept := report.Losses[:0]
+	removed := 0
+	for _, loss := range report.Losses {
+		if loss.Feature == FeatureToolResultErrorStatus && loss.Kind == LossRecord {
+			removed++
+			continue
+		}
+		kept = append(kept, loss)
+	}
+	report.Losses = kept
+	return removed
 }
 
 // ---------------------------------------------------------------------------
@@ -1038,17 +1094,18 @@ func oracleMutants() []oracleMutant {
 			}
 		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkTraceInvariantsForTesting(tr) }},
 		{name: "strip_is_error", detector: "policy_refusal", direction: "messages_chat", feature: "text", mutate: func(tr *emittedTrace) {
-			tr.ReportGate = false
-		}, check: func(t testing.TB, tr emittedTrace) []string {
-			var out []string
-			strictRule := assertIsErrorGate(t, StrictLossPolicy())
-			permissive := LossPolicy{Allowed: map[Feature]struct{}{FeatureToolResultErrorStatus: {}}}
-			permissiveRule := assertIsErrorGate(t, permissive)
-			if strictRule != "policy_refusal:tool_result_error_status" || !strings.HasPrefix(permissiveRule, "conversion_report:") ||
-				tr.ReportGate || !reportHasAny(tr.Report, FeatureToolResultErrorStatus) {
-				out = append(out, "policy_refusal")
+			if n := stripIsErrorFromReport(tr.Report); n == 0 {
+				panic("strip_is_error seed has no real is_error report entry to mutate")
 			}
-			return out
+		}, check: func(t testing.TB, tr emittedTrace) []string {
+			rule := assertIsErrorGate(t, StrictLossPolicy())
+			if !strings.HasPrefix(rule, "policy_refusal:") {
+				return []string{"policy_refusal"}
+			}
+			if !hasIsErrorReportEntry(tr.Report) {
+				return []string{"policy_refusal"}
+			}
+			return nil
 		}},
 		{name: "reorder_usage_before_final_delta", detector: "usage_order", direction: "responses_chat", feature: "finish_usage", mutate: func(tr *emittedTrace) {
 			for i := range tr.Frames {
@@ -1223,10 +1280,17 @@ func TestIntegrationSimulator(t *testing.T) {
 		frames, sentinel := oracleFrames(seedDirection, seedFeature)
 		seedVector := oracleVector{direction: seedDirection, feature: seedFeature, frames: frames, sentinel: sentinel}
 		currentSeed := driveConverter(t, oracleConverter(t, oracleDirectionForName(seedDirection)), seedVector)
-		if m.name != "strip_is_error" {
-			if cleanViolations := m.check(t, currentSeed); len(cleanViolations) != 0 {
-				t.Fatalf("mutant %s seed already fails: %v", m.name, cleanViolations)
-			}
+		if m.name == "strip_is_error" {
+			// The stream converters record no request-side loss for a stream
+			// text vector. This mutant must mutate a real ConversionReport, so
+			// seed it from the permissive request conversion that actually
+			// records the is_error loss under a named policy decision.
+			report, _ := convertIsErrorRequest(t, LossPolicy{Allowed: map[Feature]struct{}{FeatureToolResultErrorStatus: {}}})
+			currentSeed.Report = cloneConversionReport(report)
+			currentSeed.ReportGate = true
+		}
+		if cleanViolations := m.check(t, currentSeed); len(cleanViolations) != 0 {
+			t.Fatalf("mutant %s seed already fails: %v", m.name, cleanViolations)
 		}
 		trace := cloneEmittedTrace(currentSeed)
 		m.mutate(&trace)
