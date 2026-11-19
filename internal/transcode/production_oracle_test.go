@@ -221,7 +221,10 @@ func oracleChatFrames(feature string) []SSEEvent {
 		}
 	case "reasoning":
 		return []SSEEvent{
-			f(`{"role":"assistant","reasoning_content":"why"}`, "", ""),
+			// Two fragments so the capability-gated reasoning projection can
+			// be checked for ORDER, not just presence, by swapping them.
+			f(`{"role":"assistant","reasoning_content":"wh"}`, "", ""),
+			f(`{"reasoning_content":"y"}`, "", ""),
 			f(`{"content":"answer"}`, "", ""),
 			f(`{}`, "stop", ""),
 		}
@@ -728,6 +731,7 @@ func checkTraceInvariants(v oracleVector, trace emittedTrace) []string {
 	}
 	out = append(out, checkProtectedFeatures(v, trace)...)
 	out = append(out, checkContentOrder(v, trace)...)
+	out = append(out, checkReasoningOrder(v, trace)...)
 	out = append(out, checkToolIdentity(v, trace)...)
 	if v.feature == "zero_arg_tool" || v.feature == "parallel_tools" {
 		wantCalls := 1
@@ -814,6 +818,137 @@ func geminiTextTokens(dec map[string]any) []string {
 		}
 	}
 	return out
+}
+
+// sourceReasoningTokens extracts incremental provider reasoning from the
+// source fixture in wire order. Only delta-bearing fields are read; snapshot
+// fields are ignored so they cannot mask a reordered delta.
+func sourceReasoningTokens(v oracleVector) []string {
+	var out []string
+	if v.direction == "" {
+		return out
+	}
+	d := oracleDirectionForName(v.direction)
+	for _, f := range v.frames {
+		dec := decodeOracleJSON(f.Data)
+		if dec == nil {
+			continue
+		}
+		switch d.upstream {
+		case UpstreamChatCompletions:
+			choices, _ := dec["choices"].([]any)
+			for _, ch := range choices {
+				c, _ := ch.(map[string]any)
+				delta, _ := c["delta"].(map[string]any)
+				if s, ok := delta["reasoning_content"].(string); ok && s != "" {
+					out = append(out, s)
+				}
+				if s, ok := delta["reasoning"].(string); ok && s != "" {
+					out = append(out, s)
+				}
+			}
+		case UpstreamResponses:
+			if f.Event == "response.reasoning_summary_text.delta" {
+				if s, ok := dec["delta"].(string); ok && s != "" {
+					out = append(out, s)
+				}
+			}
+		case UpstreamGemini:
+			candidates, _ := dec["candidates"].([]any)
+			for _, ch := range candidates {
+				c, _ := ch.(map[string]any)
+				content, _ := c["content"].(map[string]any)
+				parts, _ := content["parts"].([]any)
+				for _, p := range parts {
+					part, _ := p.(map[string]any)
+					if thought, _ := part["thought"].(bool); !thought {
+						continue
+					}
+					if s, ok := part["text"].(string); ok && s != "" {
+						out = append(out, s)
+					}
+				}
+			}
+		case UpstreamMessages:
+			if f.Event == "content_block_delta" {
+				if delta, ok := dec["delta"].(map[string]any); ok {
+					if typ, _ := delta["type"].(string); typ == "thinking_delta" {
+						if s, ok := delta["thinking"].(string); ok && s != "" {
+							out = append(out, s)
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// emittedReasoningTokens extracts reasoning tokens from the emitted client
+// dialect in delivery order. A renderer that downgrades reasoning to ordinary
+// text intentionally emits no reasoning token here; that degradation is
+// covered by the named-loss gate in checkProtectedFeatures.
+func emittedReasoningTokens(trace emittedTrace, client ClientProtocol) []string {
+	var out []string
+	for _, f := range trace.Frames {
+		switch client {
+		case ClientResponses:
+			if f.Type == "response.reasoning_summary_text.delta" {
+				if s, ok := f.Decoded["delta"].(string); ok && s != "" {
+					out = append(out, s)
+				}
+			}
+		case ClientMessages:
+			if f.Type == "content_block_delta" {
+				if delta, ok := f.Decoded["delta"].(map[string]any); ok {
+					if typ, _ := delta["type"].(string); typ == "thinking_delta" {
+						if s, ok := delta["thinking"].(string); ok && s != "" {
+							out = append(out, s)
+						}
+					}
+				}
+			}
+		case ClientGemini:
+			candidates, _ := f.Decoded["candidates"].([]any)
+			for _, ch := range candidates {
+				c, _ := ch.(map[string]any)
+				content, _ := c["content"].(map[string]any)
+				parts, _ := content["parts"].([]any)
+				for _, p := range parts {
+					part, _ := p.(map[string]any)
+					if thought, _ := part["thought"].(bool); !thought {
+						continue
+					}
+					if s, ok := part["text"].(string); ok && s != "" {
+						out = append(out, s)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// checkReasoningOrder proves exact source-to-emitted reasoning order wherever
+// the renderer preserved reasoning as reasoning. Where a renderer legitimately
+// drops or downgrades reasoning, no reasoning token is emitted and the named
+// loss/note gate in checkProtectedFeatures carries the obligation instead;
+// this check deliberately does not fire there, because asserting order on an
+// absent projection would be vacuous.
+func checkReasoningOrder(v oracleVector, trace emittedTrace) []string {
+	if v.direction == "" || (v.feature != "reasoning" && v.feature != "signature_reasoning") {
+		return nil
+	}
+	d := oracleDirectionForName(v.direction)
+	src := sourceReasoningTokens(v)
+	got := emittedReasoningTokens(trace, d.client)
+	if len(got) == 0 {
+		return nil
+	}
+	if len(src) == 0 || strings.Join(src, "") != strings.Join(got, "") {
+		return []string{"content_order"}
+	}
+	return nil
 }
 
 // sourceTextTokens extracts incremental text from the source fixture in wire
@@ -1546,12 +1681,13 @@ func oracleFrames(direction, feature string) ([]SSEEvent, string) {
 }
 
 type oracleMutant struct {
-	name      string
-	detector  string
-	direction string
-	feature   string
-	mutate    func(*emittedTrace)
-	check     func(testing.TB, emittedTrace) []string
+	name         string
+	detector     string
+	direction    string
+	feature      string
+	capabilities ChatCapabilities
+	mutate       func(*emittedTrace)
+	check        func(testing.TB, emittedTrace) []string
 }
 
 // replaceOracleString rewrites every string equal to from, including nested
@@ -1748,6 +1884,34 @@ func oracleMutants() []oracleMutant {
 			check: func(_ testing.TB, tr emittedTrace) []string { return checkEmittedBrackets(tr) },
 		},
 		{
+			// Reverse the emitted reasoning fragments so their concatenation
+			// no longer matches the source. The seed is driven with the
+			// sanctioned ProviderReasoningThinking capability, so emitted
+			// reasoning tokens actually exist; the detector is the exact
+			// source-to-emitted reasoning projection.
+			name: "reorder_thinking_delta", detector: "content_order",
+			direction: "responses_chat", feature: "reasoning",
+			capabilities: ChatCapabilities{ProviderReasoningThinking: true},
+			mutate: func(tr *emittedTrace) {
+				idx := -1
+				for i := range tr.Frames {
+					if tr.Frames[i].Type == "response.reasoning_summary_text.delta" {
+						if idx >= 0 {
+							tr.Frames[idx].Decoded["delta"], tr.Frames[i].Decoded["delta"] =
+								tr.Frames[i].Decoded["delta"], tr.Frames[idx].Decoded["delta"]
+							return
+						}
+						idx = i
+					}
+				}
+			},
+			check: func(_ testing.TB, tr emittedTrace) []string {
+				seed := oracleVector{direction: "responses_chat", feature: "reasoning"}
+				seed.frames, seed.sentinel = oracleFrames(seed.direction, seed.feature)
+				return checkReasoningOrder(seed, tr)
+			},
+		},
+		{
 			// Swap two emitted text deltas. Every frame is still individually
 			// valid and a terminal is still present, so only the ordered
 			// source-to-emitted projection catches this.
@@ -1904,6 +2068,20 @@ func TestIntegrationSimulator(t *testing.T) {
 		}
 		clean++
 	}
+	// Reasoning preservation is capability-gated: the default strict profile
+	// drops provider reasoning under a named loss. Drive the reasoning
+	// fixtures again with the sanctioned capability so exact source-to-emitted
+	// reasoning order is actually exercised on the render paths that preserve
+	// it, rather than checked vacuously on traces with no reasoning tokens.
+	for _, v := range vectors {
+		if v.feature != "reasoning" && v.feature != "signature_reasoning" {
+			continue
+		}
+		trace := driveConverter(t, oracleConverterWithCapabilities(t, oracleDirectionForName(v.direction), ChatCapabilities{ProviderReasoningThinking: true}), v)
+		if violations := checkReasoningOrder(v, trace); len(violations) != 0 {
+			t.Fatalf("%s/%s capability reasoning: %v", v.direction, v.feature, violations)
+		}
+	}
 	for _, ac := range adversarial {
 		rule := runAdversarialCase(t, ac)
 		t.Logf("adversarial %s rejected by %s", ac.name, rule)
@@ -1926,7 +2104,7 @@ func TestIntegrationSimulator(t *testing.T) {
 		}
 		frames, sentinel := oracleFrames(seedDirection, seedFeature)
 		seedVector := oracleVector{direction: seedDirection, feature: seedFeature, frames: frames, sentinel: sentinel}
-		currentSeed := driveConverter(t, oracleConverter(t, oracleDirectionForName(seedDirection)), seedVector)
+		currentSeed := driveConverter(t, oracleConverterWithCapabilities(t, oracleDirectionForName(seedDirection), m.capabilities), seedVector)
 		if m.name == "strip_is_error" {
 			// The stream converters record no request-side loss for a stream
 			// text vector. This mutant must mutate a real ConversionReport, so

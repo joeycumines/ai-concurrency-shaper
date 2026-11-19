@@ -56,7 +56,7 @@ proof cannot silently lose an invariant.
 
 `production_oracle_test.go` constructs converters through `NewTranscodeHandler`
 and `newFrameConverter`, drives 8 directions x 7 feature families (56 vectors),
-and adds 8 adversarial cases and 15 non-vacuous mutants. `--integration` is
+and adds 8 adversarial cases and 16 non-vacuous mutants. `--integration` is
 registered in `TestMain`, default false, and has no effect on production code.
 Each mutant deep-clones a trace whose unmutated check first passes; the mutated
 trace must then emit the named detector. The mutant's `check` function *is* the
@@ -77,6 +77,11 @@ Mutation checks and rejection reasons:
   `response.output_text.delta` payloads. Every frame stays individually valid
   and a terminal is still present, so only the ordered source-to-emitted text
   projection detects it.
+- `reorder_thinking_delta` -> `content_order`: swaps the two emitted
+  `response.reasoning_summary_text.delta` payloads on a two-fragment reasoning
+  fixture driven with `ProviderReasoningThinking`. Only the ordered
+  source-to-emitted reasoning projection detects the swap; without the
+  capability the renderer drops the reasoning and this check would be vacuous.
 - `swap_tool_identity` -> `tool_identity`: consistently rewrites one emitted
   call id (including nested identity fields). Uniqueness and count checks still
   pass; only comparison against the source tool id detects it.
@@ -135,7 +140,7 @@ feature families, which have no sanctioned loss on those paths.
 
 Verified summary from `go test ./internal/transcode -v -args --integration`:
 
-`integration: directions=8 [responses_chat,gemini_chat,gemini_responses,gemini_messages,messages_responses,responses_gemini,messages_gemini,messages_chat] vectors=56 invariants=14 [terminal_lifecycle,tool_identity,dense_tool_ordinals,zero_arg_braces,strict_canonical_json,real_report_gate,policy_refusal_gate,content_order,source_text_order,source_tool_identity,emitted_bracket_balance,gemini_terminal_visibility,adversarial_corpus,mutation_detection] adversarial=8 mutants=15 clean=56 rejected=8 caught=15`
+`integration: directions=8 [responses_chat,gemini_chat,gemini_responses,gemini_messages,messages_responses,responses_gemini,messages_gemini,messages_chat] vectors=56 invariants=14 [terminal_lifecycle,tool_identity,dense_tool_ordinals,zero_arg_braces,strict_canonical_json,real_report_gate,policy_refusal_gate,content_order,source_text_order,source_tool_identity,emitted_bracket_balance,gemini_terminal_visibility,adversarial_corpus,mutation_detection] adversarial=8 mutants=16 clean=56 rejected=8 caught=16`
 
-All fifteen unmutated seeds pass their checks and all fifteen mutants are detected
+All sixteen unmutated seeds pass their checks and all sixteen mutants are detected
 by their named rules.
