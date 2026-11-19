@@ -1420,19 +1420,15 @@ reaches the rendered client output):
 go test ./internal/transcode/ -run TestFieldCapture
 ```
 
-To teach the transcoder a new provider shape, capture real gateway bytes
-first. Manual recapture targets exist in `project.mk` for this (never run
-against a shared instance; they cost real tokens and need a gateway you
-are authorized to use):
-
-```sh
-make field-recapture          # boot a throwaway shaper (FIELD_UPSTREAM=…)
-make field-recapture-probe    # save raw stream + non-stream bytes
-make field-recapture-stop     # stop it by exact PID
-```
-
-The bearer credential is read from the environment at runtime and fed to
-curl on stdin, so it is never persisted: the environment value is never expanded into make arguments, never shown in process listings (`make -n`, `/proc`), and the proxy never writes the secret to disk or to any captured log; only the reference name (`env:VAR`) appears in startup logs and in `project.mk`.
+To teach the transcoder a new provider shape, capture real gateway bytes first
+(never against a shared instance; this costs real tokens and needs a gateway
+you are authorized to use). The former `make field-recapture*` helpers were
+removed with the 2026-08-30 merge repair, so capture is a manual operation:
+start a shaper with the intended upstream/auth flags, save the raw stream and
+non-stream bytes from a test exchange, then stop it by exact PID. Keep the
+bearer credential out of command lines and captured logs — the proxy accepts
+credential references (`env:VAR`/`file:PATH`) so the secret itself never
+appears in process listings or startup logs.
 Refresh the fixtures from the captured bytes, add the extension to
 the wire shadows alongside its siblings, and extend the corpus
 test — the regression harness then holds the shape permanently.
