@@ -27,7 +27,7 @@ Status values: `covered` means a named test checks the behavior; `partial` means
 | Duplicate and post-terminal events | `anthropic_lifecycle_test.go` lifecycle error matrices, `chat_stream_repeated_terminal_test.go` repeated-terminal cases, `responses_stream_fsm.go` validation classes; `production_oracle_test.go` (`duplicate_terminal`, `reemit_terminal`) | covered | Mutation checks prove the detectors reject duplicated terminals. |
 | Content order and turn boundaries | `production_oracle_test.go` (`sourceTextTokens`, `emittedTextTokens`, `checkContentOrder`, `reorder_text_delta` mutant) | covered | Every `text` vector is checked for exact concatenated byte equality between source deltas and emitted client deltas; any reordering changes that concatenation, and the order mutant is caught by `content_order`. Reasoning/refusal remain gated by sanctioned-loss reports. |
 | Tool-call identity and dense ordinals | `stream_converters_test.go` (`TestChatToResponsesBufferedToolStartUntilIdentity`, `TestChatToAnthropicCompositionInMemory`, `TestChatToResponsesToolCallIndexCollision`), `anthropic_lifecycle_test.go`, `geministreamupstream_test.go`; `production_oracle_test.go` (`sourceToolIDs`, `emittedToolIDs`, `checkToolIdentity`, `swap_tool_identity` mutant); `verification/lifecycle.go` (`tool_ordinals_dense`, `tool_ordinals_stable`) | covered | The simulator compares source and emitted call ids in first-occurrence order and the abstract model proves ordinals are dense and immutable once assigned. Uniqueness/count alone no longer stands in for identity. |
-| Zero-argument tool arguments | `stream_converters_test.go` (`TestChatToResponsesEmptyToolArguments`), `chat_stream_lifecycle_test.go` (`TestChatStreamOutputItemAddedEmptyArguments`), `continuity_test.go` | covered | Include zero-argument calls in generated vectors. |
+| Zero-argument tool arguments | `stream_converters_test.go` (`TestChatToResponsesEmptyToolArguments`), `chat_stream_lifecycle_test.go` (`TestChatStreamOutputItemAddedEmptyArguments`), `continuity_test.go`; `verification/lifecycle.go` (`zero_arg_tool_synthesis`, `drop_braces_block_end` / `drop_braces_switch_block` mutants) | covered | The abstract model now proves that every close of a zero-argument tool block — at finish (`block_end`) and at a content phase switch (`switch_block`) — emits the synthesized `{}`. The `switch_block` rule originally omitted it; the invariant and two mutants catch that asymmetry. Generated vectors also include zero-argument calls. |
 | Signature preservation and marker-signature scrubbing | `geministreamupstream_test.go` (`TestGeminiUpstreamStreamFunctionCallStoresSignature`), `gemini_thinking_test.go`, `thinking_test.go`, `geminischema.go` tests | partial | Unit tests cover individual sites; no generated multi-turn trace proves every replay path scrubs or restores signatures correctly. Preservation task supplies the oracle. |
 | Usage arithmetic, clamp, and note gating | `usage_arithmetic_test.go`, `usage_clamp_e2e_test.go`, `chat_stream_repeated_terminal_test.go`, `anthropic_stream_test.go` | covered | Simulator must use the same known/unknown distinction rather than fabricating zeros. |
 | Budget saturation and failed mutation | `stream_bounds_test.go`, `stream_maximal_part_test.go`, `stream_fsm_test.go`, `upstream_classification_test.go` | covered | Exhaustive model must charge budgets before state mutation and prove mutants fail. |
@@ -46,11 +46,35 @@ Status values: `covered` means a named test checks the behavior; `partial` means
 ## Current proof status
 
 Both layers are implemented and enforced. The abstract lifecycle model proves
-nine invariants over 17,183 reachable states x 12 inputs, with nine mutants and
+ten invariants over 17,183 reachable states x 12 inputs, with eleven mutants and
 a coverage check that fails if any property loses its mutant. The production
-oracle proves twelve invariants over 56 vectors, six adversarial cases, and ten
-mutants. Exact rejection reasons and mutant/detector pairs are recorded in
+oracle proves fourteen invariants over 56 vectors, eight adversarial cases, and
+fourteen mutants. Exact rejection reasons and mutant/detector pairs are recorded in
 `docs/transcoding-proof-mutations.md`.
+
+The same validation-class-14 bracket rule is now enforced on every render
+machine that consumes the shared Responses FSM. `gateTerminalEnvelope` covers
+the Messages render (including an open thinking block); `terminalChunk` in
+`geministreamclient.go` now rejects an open output item at both `completed` and
+`incomplete` envelopes, using the shared `firstOpenItem` helper. The regression
+suite is `reasoning_terminal_bracket_test.go` and
+`gemini_terminal_bracket_test.go`, plus the
+`unclosed_thinking_block_at_success` and `incomplete_with_open_item`
+integration cases. An unterminated *reasoning summary* is deliberately NOT an
+open-item defect: reasoning items auto-register as closed, and the render drops
+the summary under a named loss; `TestGeminiUnterminatedReasoningIsObservable`
+pins that ruling so a future over-tightening cannot reject legitimate streams.
+
+The bracket-balance invariant from the verified research is now bound to a
+production defect: the Responses-to-Messages terminal gate previously omitted
+its open-thinking-block dimension, so a reasoning item whose
+`reasoning_summary_part.done` was cut off reached `message_stop` with an
+unsigned thinking block. `gateTerminalEnvelope` in
+`anthropicresponsesterminal.go` now checks `reasoningBlockIndex`; the regression
+is covered by `reasoning_terminal_bracket_test.go` and by the
+`unclosed_thinking_block_at_success` integration adversarial case. Official
+provider docs confirm the real consequence is an HTTP 400 on later tool-use
+replay, not an immediate SDK stream-assembly exception.
 
 The terminal count in the simulator counts terminal *batches*, not terminal
 frames. `convertingReader.Read` (stream_reader.go) calls `FinalizeEOF` in the

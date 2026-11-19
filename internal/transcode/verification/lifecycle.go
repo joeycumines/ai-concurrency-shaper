@@ -275,8 +275,21 @@ func primaryRules() []rule {
 				return canCharge(s, 1, 1, extra, 2+extra, 0)
 			},
 			apply: func(s ModelState, in inputKind) Transition {
-				s.OpenMask &^= bit(s.Active)
-				s.ClosedMask |= bit(s.Active)
+				old := s.Active
+				oldKind := s.ActiveKind
+				s.OpenMask &^= bit(old)
+				s.ClosedMask |= bit(old)
+				// A tool block that received no argument bytes synthesizes the
+				// empty object before its close, exactly as block_end does.
+				// This mirrors chatResponsesStreamState.closePendingToolCalls
+				// -> toolCallClosure, which is invoked at a content phase
+				// transition as well as at finish. The read of ArgBytes[old]
+				// precedes any write: the newly opened block has a different
+				// index (index = NextBlock > old).
+				outputs := []outputKind{outBlockEnd}
+				if oldKind == blockTool && s.ArgBytes[old] == 0 {
+					outputs = []outputKind{outToolDeltaEmpty, outBlockEnd}
+				}
 				index := s.NextBlock
 				s.NextBlock++
 				s.OpenedMask |= bit(index)
@@ -286,7 +299,6 @@ func primaryRules() []rule {
 				s.Parts++
 				s.StateEntries += 2
 				s.Events++
-				outputs := []outputKind{outBlockEnd, outBlockStart}
 				if in == inToolStart {
 					ordinal := s.NextToolOrdinal
 					s.NextToolOrdinal++
@@ -295,7 +307,9 @@ func primaryRules() []rule {
 					s.ArgBytes[index] = 0
 					s.ToolCalls++
 					s.StateEntries++
-					outputs[1] = outToolStart
+					outputs = append(outputs, outToolStart)
+				} else {
+					outputs = append(outputs, outBlockStart)
 				}
 				return Transition{Next: s, Outputs: outputs}
 			},
@@ -552,6 +566,9 @@ func AllProperties() []Property {
 		{Name: "tool_ordinals_stable", Check: func(rs relationStates) bool {
 			return toolOrdinalsStable(rs.relation, rs.states)
 		}},
+		{Name: "zero_arg_tool_synthesis", Check: func(rs relationStates) bool {
+			return zeroArgToolSynthesis(rs.relation, rs.states)
+		}},
 		{Name: "within_budget", Check: func(rs relationStates) bool {
 			return withinBudget(rs.states)
 		}},
@@ -675,6 +692,48 @@ func toolOrdinalsStable(rel Relation, states []ModelState) bool {
 		}
 	}
 	return true
+}
+
+// zeroArgToolSynthesis proves that every transition closing a tool block that
+// received no argument bytes emits the synthesized empty object before the
+// close. Production does this in chatResponsesStreamState.toolCallClosure
+// (chatstreamtools.go): an empty argument accumulation becomes "{}". That
+// closure is invoked both at finish and at a content phase transition via
+// closePendingToolCalls (chatstreamdelta.go), so the client must never see a
+// tool block close without its arguments event. The check is over transitions
+// rather than states, so a close path that forgot the synthesis — as the
+// switch_block rule originally did — is caught as a counterexample.
+func zeroArgToolSynthesis(rel Relation, states []ModelState) bool {
+	for _, s := range states {
+		for _, in := range AllInputs() {
+			for _, tr := range rel(s, in) {
+				for i := int8(0); i < maxAbstractBlocks; i++ {
+					mask := bit(i)
+					if s.OpenMask&mask == 0 || s.ToolMask&mask == 0 || s.ArgBytes[i] != 0 {
+						continue
+					}
+					// This tool block was open with no argument bytes. If the
+					// transition closes it, the empty object must be emitted.
+					if tr.Next.OpenMask&mask != 0 {
+						continue
+					}
+					if !containsOutput(tr.Outputs, outToolDeltaEmpty) {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
+func containsOutput(outputs []outputKind, want outputKind) bool {
+	for _, o := range outputs {
+		if o == want {
+			return true
+		}
+	}
+	return false
 }
 
 func withinBudget(states []ModelState) bool {

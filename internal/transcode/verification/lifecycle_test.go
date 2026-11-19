@@ -138,6 +138,39 @@ func mutants() []mutant {
 			detector: "tool_ordinals_stable",
 		},
 		{
+			// A zero-argument tool block closed at finish (the block_end path)
+			// loses the synthesized "{}" arguments event.
+			name: "drop_braces_block_end",
+			relation: func(s ModelState, in inputKind) []Transition {
+				tr := CorrectRelation(s, in)[0]
+				if in == inBlockEnd && s.Active >= 0 && s.ActiveKind == blockTool && s.ArgBytes[s.Active] == 0 {
+					if len(tr.Outputs) > 0 && tr.Outputs[0] == outToolDeltaEmpty {
+						tr.Outputs = tr.Outputs[1:]
+					}
+				}
+				return []Transition{tr}
+			},
+			detector: "zero_arg_tool_synthesis",
+		},
+		{
+			// A zero-argument tool block closed at a content phase switch (the
+			// switch_block path, production's closePendingToolCalls) loses the
+			// synthesized "{}". This is the path the original model missed.
+			name: "drop_braces_switch_block",
+			relation: func(s ModelState, in inputKind) []Transition {
+				tr := CorrectRelation(s, in)[0]
+				if s.Active >= 0 && s.Started && s.Terminal == terminalNone &&
+					isContentStart(in) && kindOf(in) != s.ActiveKind &&
+					s.ActiveKind == blockTool && s.ArgBytes[s.Active] == 0 {
+					if len(tr.Outputs) > 0 && tr.Outputs[0] == outToolDeltaEmpty {
+						tr.Outputs = tr.Outputs[1:]
+					}
+				}
+				return []Transition{tr}
+			},
+			detector: "zero_arg_tool_synthesis",
+		},
+		{
 			name: "exceed_budget",
 			relation: func(s ModelState, in inputKind) []Transition {
 				tr := CorrectRelation(s, in)[0]
@@ -166,6 +199,36 @@ func TestMutantsAreDetected(t *testing.T) {
 				t.Fatalf("mutant %q evaded detector %q; caught by %v", m.name, m.detector, keys(caughtBy))
 			}
 		})
+	}
+}
+
+func TestZeroArgToolClosePathsAreReachable(t *testing.T) {
+	// Both close paths must actually occur on reachable states; otherwise a
+	// mutant dropping the synthesis on one path could evade the detector
+	// vacuously because that path is never taken.
+	var sawBlockEnd, sawSwitch bool
+	for _, s := range Reachable(CorrectRelation) {
+		for _, in := range AllInputs() {
+			for _, tr := range CorrectRelation(s, in) {
+				for i := int8(0); i < maxAbstractBlocks; i++ {
+					mask := bit(i)
+					if s.OpenMask&mask == 0 || s.ToolMask&mask == 0 || s.ArgBytes[i] != 0 {
+						continue
+					}
+					if tr.Next.OpenMask&mask != 0 {
+						continue
+					}
+					if in == inBlockEnd {
+						sawBlockEnd = true
+					} else {
+						sawSwitch = true
+					}
+				}
+			}
+		}
+	}
+	if !sawBlockEnd || !sawSwitch {
+		t.Fatalf("zero-arg tool close paths not both reachable: block_end=%v switch=%v", sawBlockEnd, sawSwitch)
 	}
 }
 

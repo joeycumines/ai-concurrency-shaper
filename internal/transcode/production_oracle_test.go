@@ -123,14 +123,26 @@ func oracleHandler(t testing.TB, d oracleDirection) *TranscodeHandler {
 // oracleConverter is the only construction path used by every vector. The
 // context fields are exactly those newFrameConverter reads.
 func oracleConverter(t testing.TB, d oracleDirection) frameConverter {
+	return oracleConverterWithCapabilities(t, d, ChatCapabilities{})
+}
+
+// oracleConverterWithCapabilities builds the same production converter with an
+// explicit capability profile. It exists so an adversarial case can exercise a
+// capability-gated render path (for example provider_reasoning_thinking) that
+// the default strict profile would drop with a named loss before rendering.
+func oracleConverterWithCapabilities(t testing.TB, d oracleDirection, caps ChatCapabilities) frameConverter {
 	t.Helper()
 	h := oracleHandler(t, d)
+	// newFrameConverter reads the mapping's capability profile when it builds
+	// the render state (e.g. Messages->Responses reads
+	// h.cfg.Mapping.ChatCapabilities), so set both it and the exchange context.
+	h.cfg.Mapping.ChatCapabilities = caps
 	ctx := &ExchangeContext{
 		IDs:                  NewExchangeIDs(),
 		RequestedClientModel: "m",
 		UpstreamModel:        "m",
 		LossPolicy:           h.cfg.Mapping.LossPolicy,
-		Capabilities:         h.cfg.Mapping.ChatCapabilities,
+		Capabilities:         caps,
 		GeminiSignatures:     NewGeminiSignatureStore(GeminiSignatureConfig{}),
 		GeminiSignatureScope: "oracle",
 	}
@@ -507,6 +519,49 @@ func assertGateFromRealReport(report *ConversionReport) bool {
 	return report != nil && reportHasAny(report, FeatureToolResultErrorStatus, FeatureUsageUnknown, FeatureProviderReasoningText, FeatureAuthenticatedThinking)
 }
 
+// emittedTerminalLabel names a terminal frame in every emitted dialect. SSE
+// dialects carry an event name; Gemini chunks are data-only, so their terminal
+// is the candidate that carries a non-empty finishReason. Without this branch
+// the single-terminal invariant is vacuous on all 21 Gemini-client vectors.
+func emittedTerminalLabel(f emittedFrame) string {
+	if terminalEventTypes[f.Type] {
+		return f.Type
+	}
+	candidates, ok := f.Decoded["candidates"].([]any)
+	if !ok {
+		return ""
+	}
+	for _, candidate := range candidates {
+		cm, ok := candidate.(map[string]any)
+		if !ok {
+			continue
+		}
+		if reason, ok := cm["finishReason"].(string); ok && reason != "" {
+			return "gemini.finishReason:" + reason
+		}
+	}
+	return ""
+}
+
+// checkEmittedTerminals is shared by the clean-vector check and the terminal
+// mutants so a detector cannot be asserted without being exercised.
+func checkEmittedTerminals(trace emittedTrace) []string {
+	var out []string
+	if trace.EOFError != nil {
+		out = append(out, "eof_truncation")
+	}
+	if trace.Terminals == 0 {
+		out = append(out, "missing_terminal")
+	}
+	if len(trace.TerminalHits) > 1 {
+		out = append(out, "duplicate_terminal")
+	}
+	if trace.Terminals > 0 && len(trace.TerminalHits) == 0 {
+		out = append(out, "terminal_unobserved")
+	}
+	return out
+}
+
 func appendBatch(t testing.TB, v oracleVector, trace *emittedTrace, batch convertedBatch) {
 	t.Helper()
 	if batch.Terminal {
@@ -518,25 +573,148 @@ func appendBatch(t testing.TB, v oracleVector, trace *emittedTrace, batch conver
 	for _, e := range batch.Events {
 		f := decodeEmittedFrame(t, v, e)
 		trace.Frames = append(trace.Frames, f)
-		if terminalEventTypes[f.Type] {
-			trace.TerminalHits = append(trace.TerminalHits, f.Type)
+		if label := emittedTerminalLabel(f); label != "" {
+			trace.TerminalHits = append(trace.TerminalHits, label)
 		}
 	}
 }
 
 // checkTraceInvariants returns the names of violated rules. No caller
 // booleans decide a gate: every rule reads emitted facts or the real report.
+// oracleBracketKey canonicalizes the representations an emitted index can take
+// so a numeric index and its string or float rendering cannot silently evade
+// the bracket check. An empty key means no usable index was present.
+func oracleBracketKey(value any) string {
+	switch v := value.(type) {
+	case json.Number:
+		return v.String()
+	case string:
+		return v
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case int:
+		return strconv.Itoa(v)
+	default:
+		return ""
+	}
+}
+
+// oracleItemKey identifies an emitted Responses output item. A done event's
+// identity lives in its nested item, a part event carries item_id directly;
+// output_index is the fallback for a frame that omits the id.
+func oracleItemKey(f emittedFrame) string {
+	if id, ok := f.Decoded["item_id"].(string); ok && id != "" {
+		return id
+	}
+	if item, ok := f.Decoded["item"].(map[string]any); ok {
+		if id, ok := item["id"].(string); ok && id != "" {
+			return id
+		}
+	}
+	if key := oracleBracketKey(f.Decoded["output_index"]); key != "" {
+		return "idx:" + key
+	}
+	return ""
+}
+
+// checkEmittedBrackets binds the abstract no_success_while_block_open and
+// bracket-discipline properties to EMITTED client frames. The two dialects
+// with explicit brackets are covered: Anthropic content_block_start/stop
+// (indexed) and Responses output_item.added/done plus content_part.added/done
+// (keyed by item id and content index). A terminal may not be emitted with an
+// open bracket, a close may not target an unopened bracket, and no bracket may
+// open after a terminal. Gemini client chunks carry no bracket lifecycle — the
+// FSM terminal gate guards that direction upstream; the adversarial corpus
+// covers it on the emitted side. Both real production defects were success
+// terminals over an open bracket, so every bracket-bearing vector (33 of the
+// 56; the rest carry no emitted bracket lifecycle) is checked mechanically
+// rather than only by the cases that first exposed them.
+func checkEmittedBrackets(trace emittedTrace) []string {
+	var out []string
+	blocks := map[string]bool{}
+	items := map[string]bool{}
+	parts := map[string]bool{}
+	terminal := false
+	for _, f := range trace.Frames {
+		isBracket := f.Type == "content_block_start" || f.Type == "content_block_stop" ||
+			f.Type == "response.output_item.added" || f.Type == "response.output_item.done" ||
+			f.Type == "response.content_part.added" || f.Type == "response.content_part.done"
+		if terminal && isBracket {
+			out = append(out, "bracket_after_terminal")
+			continue
+		}
+		switch f.Type {
+		case "content_block_start", "content_block_stop":
+			key := oracleBracketKey(f.Decoded["index"])
+			if key == "" {
+				continue
+			}
+			if f.Type == "content_block_start" {
+				if blocks[key] {
+					out = append(out, "bracket_reopen:"+key)
+				}
+				blocks[key] = true
+			} else {
+				if !blocks[key] {
+					out = append(out, "bracket_close_unopened:"+key)
+				}
+				delete(blocks, key)
+			}
+		case "response.output_item.added", "response.output_item.done":
+			key := oracleItemKey(f)
+			if key == "" {
+				continue
+			}
+			if f.Type == "response.output_item.added" {
+				if items[key] {
+					out = append(out, "bracket_reopen:"+key)
+				}
+				items[key] = true
+			} else {
+				if !items[key] {
+					out = append(out, "bracket_close_unopened:"+key)
+				}
+				delete(items, key)
+			}
+		case "response.content_part.added", "response.content_part.done":
+			key := oracleItemKey(f) + ":" + oracleBracketKey(f.Decoded["content_index"])
+			if oracleItemKey(f) == "" {
+				continue
+			}
+			if f.Type == "response.content_part.added" {
+				if parts[key] {
+					out = append(out, "bracket_reopen:"+key)
+				}
+				parts[key] = true
+			} else {
+				if !parts[key] {
+					out = append(out, "bracket_close_unopened:"+key)
+				}
+				delete(parts, key)
+			}
+		}
+		if emittedTerminalLabel(f) != "" {
+			terminal = true
+			for key := range blocks {
+				out = append(out, "bracket_open_at_terminal:"+key)
+			}
+			for key := range items {
+				out = append(out, "bracket_open_at_terminal:"+key)
+			}
+			for key := range parts {
+				out = append(out, "bracket_open_at_terminal:"+key)
+			}
+		}
+	}
+	return out
+}
+
 func checkTraceInvariants(v oracleVector, trace emittedTrace) []string {
 	var out []string
-	if trace.EOFError != nil {
-		out = append(out, "eof_truncation")
-	}
-	if trace.Terminals == 0 {
-		out = append(out, "missing_terminal")
-	}
-	if len(trace.TerminalHits) > 1 {
-		out = append(out, "duplicate_terminal")
-	}
+	out = append(out, checkEmittedBrackets(trace)...)
+	out = append(out, checkEmittedTerminals(trace)...)
 	var exact struct {
 		Value int64 `json:"value"`
 	}
@@ -1151,6 +1329,10 @@ type adversarialCase struct {
 	direction string
 	mutate    func([]SSEEvent) []SSEEvent
 	wantRule  string
+	// capabilities is the capability profile for the converter driving this
+	// case. The zero value models the strict default; a capability-gated
+	// render path must be enabled explicitly to be exercised.
+	capabilities ChatCapabilities
 }
 
 func adversarialCases() []adversarialCase {
@@ -1201,6 +1383,41 @@ func adversarialCases() []adversarialCase {
 			},
 			wantRule: "converter_rejection",
 		},
+		{
+			// An incomplete envelope with an output item that was never closed
+			// must not emit a Gemini finishReason chunk: the FSM deliberately
+			// tolerates open items at an incomplete envelope and relies on the
+			// render machine to enforce validation class 14.
+			name: "incomplete_with_open_item", feature: "text", direction: "gemini_responses",
+			mutate: func(_ []SSEEvent) []SSEEvent {
+				ev := func(name, data string) SSEEvent { return SSEEvent{Event: name, Data: []byte(data)} }
+				return []SSEEvent{
+					oracleResponsesEvent("response.created", 0, "in_progress", "null"),
+					ev("response.output_item.added", `{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"msg_o","type":"message","status":"in_progress","role":"assistant","content":[]}}`),
+					ev("response.incomplete", `{"type":"response.incomplete","sequence_number":2,"response":{"id":"resp_o","object":"response","created_at":1710000000,"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"error":null,"model":"m","output":[],"usage":null}}`),
+				}
+			},
+			wantRule: "converter_rejection",
+		},
+		{
+			// A reasoning item whose reasoning_summary_part.done was cut off
+			// must not reach a success terminal while its thinking block is
+			// open. This is the production bracket-balance regression for the
+			// Responses-to-Messages terminal gate.
+			name: "unclosed_thinking_block_at_success", feature: "reasoning", direction: "messages_responses",
+			mutate: func(frames []SSEEvent) []SSEEvent {
+				out := make([]SSEEvent, 0, len(frames))
+				for _, f := range frames {
+					if bytes.Contains(f.Data, []byte(`"type":"response.reasoning_summary_part.done"`)) {
+						continue
+					}
+					out = append(out, f)
+				}
+				return out
+			},
+			wantRule:     "converter_rejection",
+			capabilities: ChatCapabilities{ProviderReasoningThinking: true},
+		},
 	}
 }
 
@@ -1242,7 +1459,7 @@ func runAdversarialCase(t testing.TB, ac adversarialCase) string {
 		}
 	}
 	v := oracleVector{ac.direction, ac.feature, ac.mutate(frames), sentinel}
-	converter := oracleConverter(t, oracleDirectionForName(ac.direction))
+	converter := oracleConverterWithCapabilities(t, oracleDirectionForName(ac.direction), ac.capabilities)
 	trace := emittedTrace{}
 	for i, f := range v.frames {
 		batch, err := converter.Convert(f)
@@ -1426,6 +1643,93 @@ func oracleMutants() []oracleMutant {
 			tr.TerminalHits = append(tr.TerminalHits, "response.completed")
 		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
 		{name: "bypass_budget", detector: "eof_truncation", mutate: func(tr *emittedTrace) { tr.EOFError = errors.New("budget") }, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
+		{
+			// Drop a content_block_stop from an emitted Anthropic trace. Every
+			// remaining frame is individually valid and a terminal is present,
+			// so only the emitted bracket-balance invariant detects the open
+			// block at the terminal — the property both real defects violated.
+			name: "drop_content_block_stop", detector: "bracket_open_at_terminal",
+			direction: "messages_responses", feature: "text",
+			mutate: func(tr *emittedTrace) {
+				kept := tr.Frames[:0]
+				for _, f := range tr.Frames {
+					if f.Type == "content_block_stop" {
+						continue
+					}
+					kept = append(kept, f)
+				}
+				tr.Frames = kept
+			},
+			check: func(_ testing.TB, tr emittedTrace) []string { return checkEmittedBrackets(tr) },
+		},
+		{
+			// Gemini chunks are data-only: before dialect-aware terminal
+			// detection, a second finishReason chunk was invisible to the
+			// single-terminal invariant. Duplicate the emitted terminal frame.
+			name: "gemini_duplicate_terminal", detector: "duplicate_terminal",
+			direction: "gemini_chat", feature: "text",
+			mutate: func(tr *emittedTrace) {
+				var terminal emittedFrame
+				for _, f := range tr.Frames {
+					if emittedTerminalLabel(f) != "" {
+						terminal = f
+					}
+				}
+				if terminal.Type == "" && len(terminal.Decoded) == 0 {
+					panic("gemini_duplicate_terminal seed has no emitted terminal")
+				}
+				tr.Frames = append(tr.Frames, terminal)
+				tr.TerminalHits = append(tr.TerminalHits, emittedTerminalLabel(terminal))
+			},
+			check: func(_ testing.TB, tr emittedTrace) []string { return checkEmittedTerminals(tr) },
+		},
+		{
+			// Remove the finishReason from the emitted Gemini terminal. The
+			// terminal batch still exists, so only the dialect-aware label
+			// reveals that no client-visible terminal was observed.
+			name: "gemini_terminal_unobserved", detector: "terminal_unobserved",
+			direction: "gemini_responses", feature: "text",
+			mutate: func(tr *emittedTrace) {
+				found := false
+				for i := range tr.Frames {
+					if emittedTerminalLabel(tr.Frames[i]) == "" {
+						continue
+					}
+					candidates, _ := tr.Frames[i].Decoded["candidates"].([]any)
+					for _, c := range candidates {
+						if cm, ok := c.(map[string]any); ok {
+							delete(cm, "finishReason")
+							found = true
+						}
+					}
+				}
+				if !found {
+					panic("gemini_terminal_unobserved seed has no finishReason to mutate")
+				}
+				// The recorded hit described the now-removed marker.
+				tr.TerminalHits = nil
+			},
+			check: func(_ testing.TB, tr emittedTrace) []string { return checkEmittedTerminals(tr) },
+		},
+		{
+			// Same class-14 corruption on the Responses client dialect: drop
+			// output_item.done so the item is still open at response.completed.
+			// This proves the bracket check covers emitted Responses frames,
+			// not just Anthropic content blocks.
+			name: "drop_output_item_done", detector: "bracket_open_at_terminal",
+			direction: "responses_chat", feature: "text",
+			mutate: func(tr *emittedTrace) {
+				kept := tr.Frames[:0]
+				for _, f := range tr.Frames {
+					if f.Type == "response.output_item.done" {
+						continue
+					}
+					kept = append(kept, f)
+				}
+				tr.Frames = kept
+			},
+			check: func(_ testing.TB, tr emittedTrace) []string { return checkEmittedBrackets(tr) },
+		},
 		{
 			// Swap two emitted text deltas. Every frame is still individually
 			// valid and a terminal is still present, so only the ordered
@@ -1636,7 +1940,7 @@ func TestIntegrationSimulator(t *testing.T) {
 		"terminal_lifecycle", "tool_identity", "dense_tool_ordinals", "zero_arg_braces",
 		"strict_canonical_json", "real_report_gate", "policy_refusal_gate",
 		"content_order", "source_text_order", "source_tool_identity",
-		"adversarial_corpus", "mutation_detection",
+		"emitted_bracket_balance", "gemini_terminal_visibility", "adversarial_corpus", "mutation_detection",
 	}
 	directions := make([]string, 0, len(oracleDirections()))
 	for _, d := range oracleDirections() {

@@ -416,6 +416,17 @@ func (s *geminiStreamClientState) functionCallChunk(item *ResponsesFunctionCallO
 // empty text part when no content was ever sent. The stream is finished after
 // it.
 func (s *geminiStreamClientState) terminalChunk(response ResponseEnvelope, status string) ([]geminiResponse, error) {
+	// Validation class 14 applies to the render side at both completed and
+	// incomplete terminals: the FSM deliberately accepts open items at an
+	// incomplete envelope (an upstream abort may cut the stream at any point)
+	// and relies on the render machine to reject them. The check must precede
+	// any loss/note decision so a refused terminal leaves nothing behind.
+	if itemID := s.fsm.firstOpenItem(); itemID != "" {
+		return nil, s.wireError(fmt.Errorf(
+			"responses stream terminal while item %q is still open (missing output_item.done)",
+			itemID,
+		))
+	}
 	stop := CanonicalStopEndTurn
 	if status == "incomplete" {
 		// An incomplete response must map to a truthful finish reason: a
