@@ -52,6 +52,45 @@ oracle proves fourteen invariants over 56 vectors, eight adversarial cases, and
 sixteen mutants. Exact rejection reasons and mutant/detector pairs are recorded in
 `docs/transcoding-proof-mutations.md`.
 
+### Three-encoding soundness argument
+
+The lifecycle abstraction is now checked by three independent encodings:
+
+1. **Z3, symbolic and unbounded.** `lifecycle_guards.smt2` proves the 12-guard
+   disjunction is total over every symbolic state and input, and that all 66
+   guard pairs are disjoint. `lifecycle_invariants.smt2` proves the ten concrete
+   properties (with strengthening lemmas S1-S4) inductive from the initial
+   state in one step, with budget caps left as arbitrary positive parameters —
+   so `within_budget` holds for the production constants as well as the small
+   abstract ones. Zero-argument tool synthesis is proved per closing rule.
+   All queries return `unsat`.
+2. **Quint/TLC, independently encoded exhaustive model checking.**
+   `lifecycle.qnt` encodes the same machine with set-valued block registers and
+   ghost output fields; TLC verifies 12 named invariants over 180,844 distinct
+   reachable states. Runtime mutants of the spec must fail with their named
+   invariant, so a broken detector cannot pass silently.
+3. **Go, original encoding.** Exhaustive BFS over the same 10 invariants with
+   11 mutants, plus the production oracle over real converters.
+
+The encodings are *bound*, not merely run side by side: Quint model-based
+testing emits ITF traces whose every transition is replayed against Go's
+`CorrectRelation` with exact successor-state equality (60 transitions in the
+verified run), and corrupted variants of both external artifacts must fail
+their named detectors. The external tools are auto-detected and skipped
+visibly when absent, documented in the README, and installed in a separate CI
+proof job; they never become Go dependencies.
+
+**Honest obligations.** All three encodings are hand-written and cross-checked
+by trace replay, sampling and mutation — none is extracted from another. The
+abstraction-to-production binding remains empirical: the oracle's 56 vectors,
+16 mutants and 8 adversarial cases exercise real converters but do not cover a
+converter's full input space. Gemini-client vectors carry no emitted bracket
+lifecycle and stay guarded by the FSM terminal gate plus an adversarial case;
+request-side loss coverage is limited to the `is_error` gate mutant. The
+reasoning-summary bracket pair is upstream-only and is bound by the terminal
+gates and the `unclosed_thinking_block_at_success` case, not by emitted-frame
+checks. These are stated here rather than claimed as proven.
+
 The same validation-class-14 bracket rule is now enforced on every render
 machine that consumes the shared Responses FSM. `gateTerminalEnvelope` covers
 the Messages render (including an open thinking block); `terminalChunk` in

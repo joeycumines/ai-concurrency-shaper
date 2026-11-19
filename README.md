@@ -472,6 +472,31 @@ ai-concurrency-shaper \
 
 Run `gmake proof-integration` to execute the deterministic transcoding proof simulator. It builds the project, then runs `go test ./internal/transcode -args --integration`. The simulator drives 8 supported directions x 7 feature families through production converters and checks lifecycle, identity, usage, policy-gated loss, adversarial, and mutation invariants. Ordinary `gmake test` does not run the simulator. The mutation rejection report is in [docs/transcoding-proof-mutations.md](docs/transcoding-proof-mutations.md).
 
+#### External proof tools (system dependencies)
+
+The same `--integration` harness also drives two external verifiers when they
+are installed. They are **not** Go dependencies and are never imported by the
+proxy:
+
+- **Quint 0.33.1** with the TLC backend (exhaustively model-checks the
+  independently encoded lifecycle spec). Install with
+  `bun install --bun -g @informalsystems/quint@0.33.1` or
+  `npm install -g @informalsystems/quint@0.33.1`; the version is pinned in
+  `.tool-versions` and consumed by CI. TLC needs a JVM (JDK 21 or newer).
+- **Z3** (symbolic totality/determinism and inductive-invariant proofs).
+  Install with `brew install z3` on macOS or `apt-get install z3` on Debian/Ubuntu.
+
+When a tool is absent the integration tests print a visible skip notice and
+still run every other check; nothing fails merely because a tool is missing.
+Run only the external proofs with `gmake proof-external`, or everything with
+`gmake proof-integration`. CI installs both tools in a separate `proof` job so
+the main build/lint/test gate stays dependency-free. The proof artifacts live
+in `internal/transcode/verification/` (`lifecycle.qnt`,
+`lifecycle_guards.smt2`, `lifecycle_invariants.smt2`); the ITF trace replay and
+runtime mutants bind them to the Go model rather than trusting each encoding
+separately. See [docs/transcoding-verification-gaps.md](docs/transcoding-verification-gaps.md)
+for what is and is not proven.
+
 The proxy can transcode requests between the OpenAI Responses API
 (`/v1/responses`), the OpenAI Chat Completions API (`/v1/chat/completions`,
 upstream only), the Anthropic Messages API (`/v1/messages`), and the Gemini
