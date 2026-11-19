@@ -11,7 +11,7 @@ enumerates every reachable state and checks ten invariants: `totality`,
 `determinism`, `closed_blocks_previously_opened`, `at_most_one_open_block`,
 `no_success_while_block_open`, `at_most_one_terminal`, `tool_ordinals_dense`,
 `tool_ordinals_stable`, `zero_arg_tool_synthesis`, and `within_budget`.
-Exhaustive BFS visits 17,183 reachable states x 12 inputs.
+Exhaustive BFS visits 15,623 reachable states x 12 inputs.
 
 `tool_ordinals_dense` proves that the ordinals assigned to opened tool blocks are
 exactly `0..n-1` with no gap or collision. `tool_ordinals_stable` proves that no

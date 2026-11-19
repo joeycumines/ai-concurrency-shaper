@@ -419,12 +419,20 @@ func primaryRules() []rule {
 		{
 			// Abstracts an error terminal from a converted upstream error frame
 			// or a local truncation. An error may cut an open block; no success
-			// terminal may follow it.
+			// terminal may follow it. Production charges addEvent before every
+			// event, including error terminals (responses_stream_fsm.Validate),
+			// so the abstract rule charges too. The guard stays unconditional:
+			// when the budget is exhausted production still latches an error
+			// terminal (as a budget error), so the abstract machine must not
+			// model that path as a fallback reject.
 			name: "error_terminal",
 			guard: func(s ModelState, in inputKind) bool {
 				return in == inError && s.Terminal == terminalNone
 			},
 			apply: func(s ModelState, _ inputKind) Transition {
+				if canCharge(s, 1, 0, 0, 0, 0) {
+					s.Events++
+				}
 				s.Terminal = terminalError
 				s.TerminalsEmitted++
 				return Transition{Next: s, Outputs: []outputKind{outError}}
