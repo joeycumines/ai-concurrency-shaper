@@ -82,6 +82,13 @@ their named detectors. The external tools are auto-detected and skipped
 visibly when absent, documented in the README, and installed in a separate CI
 proof job; they never become Go dependencies.
 
+A canonical IR round-trip analogue (`roundtrip_contract_test.go`) decodes a
+Messages request, renders it to Messages/Responses/Gemini request dialects and
+decodes back, comparing an explicitly declared protected set (model where the
+dialect carries it, text sequence, tool names). Gemini's path-authoritative
+model is excluded by contract; a continuity miss must return no retained turns.
+This mirrors LLM-Rosetta's scoped `≡_s` rather than claiming general wire identity.
+
 **Honest obligations.** All three encodings are hand-written and cross-checked
 by trace replay, sampling and mutation — none is extracted from another. The
 abstraction-to-production binding remains empirical: the oracle's 56 vectors,
