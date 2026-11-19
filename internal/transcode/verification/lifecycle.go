@@ -754,3 +754,62 @@ func withinBudget(states []ModelState) bool {
 	}
 	return true
 }
+
+// InputIndex maps a Quint/ITF input name to the abstract alphabet index used
+// by the Go model. It exists solely so the integration harness can replay
+// model-checker traces against CorrectRelation without duplicating the
+// alphabet encoding in a second package.
+func InputIndex(name string) (int, bool) {
+	for i, candidate := range inputNames {
+		if candidate == name {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// FireNamed applies the correct relation by alphabet index and returns the
+// successor state plus the emitted output labels by name. A nil result means
+// the input name was outside the finite alphabet.
+func FireNamed(s ModelState, inputIndex int) (ModelState, []string) {
+	if inputIndex < 0 || inputIndex >= int(inputCount) {
+		return s, nil
+	}
+	transitions := CorrectRelation(s, inputKind(inputIndex))
+	if len(transitions) != 1 {
+		return s, nil
+	}
+	tr := transitions[0]
+	names := make([]string, 0, len(tr.Outputs))
+	for _, o := range tr.Outputs {
+		names = append(names, outputName(o))
+	}
+	return tr.Next, names
+}
+
+func outputName(o outputKind) string {
+	switch o {
+	case outStart:
+		return "start"
+	case outBlockStart:
+		return "block_start"
+	case outToolStart:
+		return "tool_start"
+	case outDelta:
+		return "delta"
+	case outToolDeltaEmpty:
+		return "tool_delta_empty"
+	case outBlockEnd:
+		return "block_end"
+	case outDeferred:
+		return "deferred"
+	case outSuccess:
+		return "success"
+	case outError:
+		return "error"
+	case outReject:
+		return "reject"
+	default:
+		return "unknown"
+	}
+}
