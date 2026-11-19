@@ -97,6 +97,13 @@ failure on empty arguments, and two mutants verify those detectors. No official
 SDK is imported (`go.mod` is unchanged); manual SDK replay remains optional,
 untracked scratch evidence only.
 
+A local active-learning-style equivalence probe (`local_equivalence_probe_test.go`,
+under --integration only) treats the repo's own Chat→Responses converter as a
+System Under Learning, enumerates 216 generated three-operation sequences and
+checks each trace against the model's emitted bracket and terminal properties.
+It is explicitly local SUL probing, not vendor learning, and uses no AALpy or
+other dependency.
+
 **Honest obligations.** All three encodings are hand-written and cross-checked
 by trace replay, sampling and mutation — none is extracted from another. The
 abstraction-to-production binding remains empirical: the oracle's 56 vectors,

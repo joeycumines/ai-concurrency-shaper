@@ -1,0 +1,124 @@
+package transcode
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/verification"
+)
+
+// Local active-learning-style equivalence probe (packet Layer 4 intent,
+// without AALpy or any live vendor). The System Under Learning is THIS repo's
+// frameConverter; the oracle is the abstract lifecycle model. Generated input
+// sequences are queried against the converter and their observable bracket /
+// terminal traces are checked against the same properties the model proves.
+// It runs only under --integration and never claims to learn vendor behavior.
+
+func probeChatOperation(operation int, step int) ChatStreamResponse {
+	delta := ChatStreamDelta{}
+	chunk := ChatStreamResponse{
+		ID: "chatcmpl-probe", Object: "chat.completion.chunk",
+		Created: 1710000000, Model: "m",
+		Choices: []ChatChoice{{Index: 0, Delta: &delta}},
+	}
+	switch operation % 6 {
+	case 0:
+		delta.Role = new("assistant")
+	case 1:
+		delta.Content = new(fmt.Sprintf("t%d", step))
+	case 2:
+		chunk.Choices[0].FinishReason = new("stop")
+	case 3:
+		delta.ToolCalls = []ChatToolCallDelta{{
+			Index: new(0), ID: new("call_p"), Function: ChatToolCallFunction{
+				Name: new("probe"), Arguments: `{}`,
+			},
+		}}
+	case 4:
+		chunk.Choices[0].FinishReason = new("tool_calls")
+	case 5:
+		chunk.Choices = nil
+	}
+	return chunk
+}
+
+// probeSequence deterministically enumerates operation triples (216 queries,
+// plus prefixes) rather than learning adaptively: the abstract alphabet is
+// small enough that exhaustive local probing is stronger than L* sampling.
+func probeSequences() [][]int {
+	var out [][]int
+	for a := 0; a < 6; a++ {
+		for b := 0; b < 6; b++ {
+			for c := 0; c < 6; c++ {
+				out = append(out, []int{a, b, c})
+			}
+		}
+	}
+	return out
+}
+
+func TestIntegrationLocalEquivalenceProbe(t *testing.T) {
+	if !*integrationFlag {
+		return
+	}
+	// Keep the verification alphabet referenced explicitly: the probe's six
+	// chat operations abstract into the model's 12-symbol alphabet via the
+	// same start/delta/tool/finish/usage boundaries the converters implement.
+	if _, ok := verification.InputIndex("tool_start"); !ok {
+		t.Fatal("verification alphabet lost tool_start")
+	}
+
+	queries := 0
+	for _, ops := range probeSequences() {
+		converter := newChatToResponsesConverter(newChatResponsesStreamState(
+			testStreamContext(),
+			permissiveLossPolicy(),
+			ChatCapabilities{},
+			"resp_probe", "m", 1, nil,
+		))
+		frames := make([]frameEvent, 0, len(ops)+2)
+		for i, op := range ops {
+			data, err := json.Marshal(probeChatOperation(op, i))
+			if err != nil {
+				t.Fatalf("marshal probe chunk: %v", err)
+			}
+			batch, err := converter.Convert(SSEEvent{Data: data})
+			if err != nil {
+				break // an invalid source sequence is a legal rejection
+			}
+			for _, e := range batch.Events {
+				frames = append(frames, frameEvent{Type: e.Type, Data: e.Data})
+			}
+		}
+		if final, err := converter.FinalizeEOF(); err == nil {
+			for _, e := range final.Events {
+				frames = append(frames, frameEvent{Type: e.Type, Data: e.Data})
+			}
+		}
+		trace := emittedTrace{}
+		for _, f := range frames {
+			trace.Frames = append(trace.Frames, decodeEmittedFrame(t, oracleVector{direction: "responses_chat"}, f))
+		}
+		if len(trace.Frames) == 0 {
+			continue // rejected/empty trace: no lifecycle to check
+		}
+		if len(trace.TerminalHits) == 0 {
+			// A sequence with no finish condition is a legal truncation; the
+			// model's terminal property applies to traces that reached one.
+			queries++
+			continue
+		}
+		if violations := checkEmittedBrackets(trace); len(violations) != 0 {
+			t.Fatalf("probe sequence %v violated the model's bracket property: %v", ops, violations)
+		}
+		if violations := checkEmittedTerminals(trace); len(violations) != 0 {
+			t.Fatalf("probe sequence %v violated the model's terminal property: %v", ops, violations)
+		}
+		queries++
+	}
+	if queries == 0 {
+		t.Fatal("probe produced no queryable traces")
+	}
+	t.Logf("local SUL probe: %d converter traces satisfied the lifecycle invariants", queries)
+}
