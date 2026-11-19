@@ -1,0 +1,3 @@
+# External verification tool versions, shared by local setup and CI.
+# quint is a system dependency of the --integration proof layer, not a Go dependency.
+quint 0.33.1
