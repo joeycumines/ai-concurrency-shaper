@@ -143,6 +143,60 @@ func main() {
 		fmt.Fprintf(os.Stderr, "production_go_file_count %d != distinct files %d\n", l.ProductionGoFileCount, len(files))
 		invalid++
 	}
+	// Independently enumerate the real production surface. A ledger that
+	// silently drops a file (or a loss key) and adjusts its own counts must
+	// still fail: the tree, not the ledger metadata, is the authority.
+	expectedFiles := map[string]bool{}
+	for _, scan := range []string{"internal/transcode", "internal/config", "internal/proxy"} {
+		filepath.Walk(filepath.Join(root, scan), func(path string, info os.FileInfo, err error) error {
+			if err != nil || info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, path)
+			expectedFiles[filepath.ToSlash(rel)] = true
+			return nil
+		})
+	}
+	for f := range expectedFiles {
+		if !files[f] {
+			fmt.Fprintf(os.Stderr, "production file missing from ledger: %s\n", f)
+			invalid++
+		}
+	}
+	lossSrc, err := os.ReadFile(filepath.Join(root, "internal/transcode/losses.go"))
+	if err == nil {
+		text := string(lossSrc)
+		if i := strings.Index(text, "var lossRegistry = []lossEntry{"); i >= 0 {
+			block := text[i:]
+			if j := strings.Index(block, "\n}"); j >= 0 {
+				block = block[:j]
+			}
+			keys := map[string]bool{}
+			for _, tok := range strings.FieldsFunc(block, func(r rune) bool {
+				return !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_')
+			}) {
+				if strings.HasPrefix(tok, "Feature") {
+					keys[tok] = true
+				}
+			}
+			ledgerKeys := map[string]bool{}
+			for _, r := range l.Rows {
+				if r.ProductionFile == "internal/transcode/losses.go" {
+					ledgerKeys[r.SymbolOrBranch] = true
+				}
+			}
+			for k := range keys {
+				if !ledgerKeys[k] {
+					fmt.Fprintf(os.Stderr, "registered loss key missing from ledger: %s\n", k)
+					invalid++
+				}
+			}
+			if l.RegisteredLossKeyCount != len(keys) {
+				fmt.Fprintf(os.Stderr, "registered_loss_key_count %d != %d\n", l.RegisteredLossKeyCount, len(keys))
+				invalid++
+			}
+		}
+	}
 	for area, count := range counts {
 		if l.AreaCounts[area] != count {
 			fmt.Fprintf(os.Stderr, "area %s count %d != %d\n", area, l.AreaCounts[area], count)
