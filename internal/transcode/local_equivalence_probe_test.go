@@ -78,6 +78,7 @@ func TestIntegrationLocalEquivalenceProbe(t *testing.T) {
 			"resp_probe", "m", 1, nil,
 		))
 		frames := make([]frameEvent, 0, len(ops)+2)
+		terminalBatches := 0
 		for i, op := range ops {
 			data, err := json.Marshal(probeChatOperation(op, i))
 			if err != nil {
@@ -87,38 +88,46 @@ func TestIntegrationLocalEquivalenceProbe(t *testing.T) {
 			if err != nil {
 				break // an invalid source sequence is a legal rejection
 			}
+			if batch.Terminal {
+				terminalBatches++
+			}
 			for _, e := range batch.Events {
 				frames = append(frames, frameEvent{Type: e.Type, Data: e.Data})
 			}
 		}
 		if final, err := converter.FinalizeEOF(); err == nil {
+			if final.Terminal {
+				terminalBatches++
+			}
 			for _, e := range final.Events {
 				frames = append(frames, frameEvent{Type: e.Type, Data: e.Data})
 			}
 		}
-		trace := emittedTrace{}
+		trace := emittedTrace{Terminals: terminalBatches}
 		for _, f := range frames {
-			trace.Frames = append(trace.Frames, decodeEmittedFrame(t, oracleVector{direction: "responses_chat"}, f))
+			frame := decodeEmittedFrame(t, oracleVector{direction: "responses_chat"}, f)
+			if label := emittedTerminalLabel(frame); label != "" {
+				trace.TerminalHits = append(trace.TerminalHits, label)
+			}
+			trace.Frames = append(trace.Frames, frame)
 		}
 		if len(trace.Frames) == 0 {
 			continue // rejected/empty trace: no lifecycle to check
 		}
-		if len(trace.TerminalHits) == 0 {
-			// A sequence with no finish condition is a legal truncation; the
-			// model's terminal property applies to traces that reached one.
-			queries++
-			continue
-		}
 		if violations := checkEmittedBrackets(trace); len(violations) != 0 {
 			t.Fatalf("probe sequence %v violated the model's bracket property: %v", ops, violations)
 		}
-		if violations := checkEmittedTerminals(trace); len(violations) != 0 {
-			t.Fatalf("probe sequence %v violated the model's terminal property: %v", ops, violations)
+		if len(trace.TerminalHits) != 0 {
+			if violations := checkEmittedTerminals(trace); len(violations) != 0 {
+				t.Fatalf("probe sequence %v violated the model's terminal property: %v", ops, violations)
+			}
 		}
 		queries++
 	}
-	if queries == 0 {
-		t.Fatal("probe produced no queryable traces")
+	// Anti-vacuity: most generated sequences include a stop/tool_calls finish,
+	// so a materially large number of traces must actually reach the checks.
+	if queries < 100 {
+		t.Fatalf("local SUL probe checked only %d traces, want at least 100 of 216", queries)
 	}
 	t.Logf("local SUL probe: %d converter traces satisfied the lifecycle invariants", queries)
 }

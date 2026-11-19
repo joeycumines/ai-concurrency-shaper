@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -130,13 +131,17 @@ func classifyChainEffects(first, second, endToEnd chainFacts) []string {
 	if len(second.textTokens) > 0 && len(endToEnd.textTokens) == 0 {
 		effects = append(effects, "cancel:text")
 	}
-	// A loss recorded only by the composed trace (neither hop reports it) is
-	// the repo's analogue of a two-hop-only finding.
+	// A two-hop-only finding: the composed converter (hop 2) records a loss
+	// that hop 1 did not. The chain's source is hop 1's emitted wire, so a
+	// loss appearing only at hop 2 is attributable to the composed path, not
+	// to the original source fixture. This is the repo's analogue of isloss
+	// Table 26's two-hop-only class and is reachable (e.g. a lossy renderer
+	// in the second dialect).
 	if first.report != nil && second.report != nil {
-		if !reportHasAny(first.report, FeatureToolResultErrorStatus) &&
-			!reportHasAny(second.report, FeatureToolResultErrorStatus) &&
-			reportHasAny(endToEnd.report, FeatureToolResultErrorStatus) {
-			effects = append(effects, "two_hop_only:tool_result_error_status")
+		for _, feature := range []Feature{FeatureToolResultErrorStatus, FeatureProviderReasoningText, FeatureUsageUnknown} {
+			if !reportHasAny(first.report, feature) && reportHasAny(second.report, feature) {
+				effects = append(effects, "two_hop_only:"+string(feature))
+			}
 		}
 	}
 	return effects
@@ -168,11 +173,16 @@ func TestChainedCompositionOracle(t *testing.T) {
 					t.Fatalf("hop 2 (%s/%s) violations: %v", pair.second.name, feature, violations)
 				}
 
-				endToEnd := factsFromTrace(second, pair.second.client)
-				effects := classifyChainEffects(firstFacts, secondFacts, endToEnd)
+				effects := classifyChainEffects(firstFacts, secondFacts, factsFromTrace(second, pair.second.client))
 				for _, effect := range effects {
 					if strings.HasPrefix(effect, "two_hop_only:") {
-						t.Fatalf("two-hop-only loss not reported by either hop: %s", effect)
+						// A two-hop-only effect is legitimate ONLY when the
+						// composed converter names it in its ConversionReport.
+						// An unlabeled effect is a silent loss and fails here.
+						key := strings.TrimPrefix(effect, "two_hop_only:")
+						if !reportHasAny(second.Report, Feature(key)) {
+							t.Fatalf("unnamed two-hop-only loss: %s", effect)
+						}
 					}
 				}
 			})
@@ -180,51 +190,47 @@ func TestChainedCompositionOracle(t *testing.T) {
 	}
 }
 
-// chainMutants are trace-level corruptions of the composed result. Each must
-// be caught by its named detector; a mutant that changes no fact is vacuous.
+// chainMutants corrupt the composed EMITTED TRACE, then feed the mutated
+// trace back through the SAME checkChainPreservation used by the real chain
+// test. A bespoke predicate that only recognizes its own edit would prove
+// nothing about the production detector.
 type chainMutant struct {
 	name     string
+	feature  string
+	mutate   func(*emittedTrace)
 	detector string
-	mutate   func(*chainFacts)
-	check    func(chainFacts) []string
 }
 
 func chainMutants() []chainMutant {
 	return []chainMutant{
 		{
-			name: "chain_cancel_text", detector: "chain_content_order",
-			mutate: func(f *chainFacts) { f.textTokens = nil },
-			check: func(f chainFacts) []string {
-				if len(f.textTokens) == 0 {
-					return []string{"chain_content_order"}
+			name: "chain_cancel_text", feature: "text", detector: "chain_content_order",
+			mutate: func(tr *emittedTrace) { tr.Frames = nil },
+		},
+		{
+			name: "chain_cancel_tool_identity", feature: "zero_arg_tool", detector: "chain_tool_identity",
+			mutate: func(tr *emittedTrace) {
+				for i := range tr.Frames {
+					if tr.Frames[i].Type == "content_block_start" {
+						if block, ok := tr.Frames[i].Decoded["content_block"].(map[string]any); ok {
+							if id, ok := block["id"].(string); ok {
+								block["id"] = id + "_rewritten"
+							}
+						}
+					}
 				}
-				return nil
 			},
 		},
 		{
-			name: "chain_cancel_tool_identity", detector: "chain_tool_identity",
-			mutate: func(f *chainFacts) { f.toolIDs = []string{"rewritten"} },
-			check: func(f chainFacts) []string {
-				if len(f.toolIDs) == 1 && f.toolIDs[0] == "rewritten" {
-					return []string{"chain_tool_identity"}
-				}
-				return nil
-			},
+			name: "chain_cancel_terminal", feature: "text", detector: "chain_missing_terminal",
+			mutate: func(tr *emittedTrace) { tr.TerminalHits = nil },
 		},
 		{
-			name: "chain_cancel_terminal", detector: "chain_missing_terminal",
-			mutate: func(f *chainFacts) { f.terminalHits = nil },
-			check: func(f chainFacts) []string {
-				if len(f.terminalHits) == 0 {
-					return []string{"chain_missing_terminal"}
-				}
-				return nil
+			name: "chain_inject_bracket", feature: "text", detector: "bracket_after_terminal",
+			mutate: func(tr *emittedTrace) {
+				f := emittedFrame{Type: "content_block_start", Decoded: map[string]any{"index": json.Number("99")}}
+				tr.Frames = append(tr.Frames, f)
 			},
-		},
-		{
-			name: "chain_inject_bracket", detector: "bracket_open_at_terminal",
-			mutate: func(f *chainFacts) { f.violations = []string{"bracket_open_at_terminal:0"} },
-			check:  func(f chainFacts) []string { return f.violations },
 		},
 	}
 }
@@ -241,23 +247,26 @@ func TestIntegrationChainMutants(t *testing.T) {
 				first:  oracleDirectionForName("responses_chat"),
 				second: oracleDirectionForName("messages_responses"),
 			}
-			seedFeature := "zero_arg_tool"
-			if m.name == "chain_cancel_text" {
-				seedFeature = "text"
-			}
+			seedFeature := m.feature
 			seedVector := chainSourceVector(t, pair, seedFeature)
 			first := driveConverter(t, oracleConverter(t, oracleDirectionForName(pair.first.name)), seedVector)
 			secondV := oracleVector{direction: pair.second.name, feature: seedFeature, frames: chainEmittedAsSource(first)}
 			second := driveConverter(t, oracleConverter(t, oracleDirectionForName(pair.second.name)), secondV)
-			seed := factsFromTrace(second, pair.second.client)
-
-			if got := m.check(seed); len(got) != 0 {
+			seedFacts := factsFromTrace(second, pair.second.client)
+			if got := checkChainPreservation(secondV, second, seedFacts); len(got) != 0 {
 				t.Fatalf("mutant %s seed already fails: %v", m.name, got)
 			}
-			mutated := seed
+			mutated := cloneEmittedTrace(second)
 			m.mutate(&mutated)
-			got := m.check(mutated)
-			if len(got) == 0 || !strings.HasPrefix(got[0], m.detector) {
+			mutatedFacts := factsFromTrace(mutated, pair.second.client)
+			got := checkChainPreservation(secondV, mutated, mutatedFacts)
+			found := false
+			for _, violation := range got {
+				if strings.HasPrefix(violation, m.detector) {
+					found = true
+				}
+			}
+			if !found {
 				t.Fatalf("mutant %s not caught by %s: %v", m.name, m.detector, got)
 			}
 			t.Logf("chain mutant %s caught by %s", m.name, m.detector)

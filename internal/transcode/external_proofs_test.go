@@ -92,16 +92,20 @@ func externalMutants() []externalMutant {
 			detector: "InvOneTerminal",
 		},
 		{
+			// Removing the fallback from guardCount makes Q1 (totality) genuinely
+			// sat: states/inputs with no primary guard now have zero transitions.
 			name: "z3_totality_hole", artifact: guardsSMTName,
-			from:     "(define-fun gStart () Bool\n  (and (= in 0) (not started) (= terminal 0) (canCharge 1 0 0 1 0)))",
-			to:       "(define-fun gStart () Bool false)",
-			detector: "sat",
+			from:     "(define-fun guardCount () Int (+ guardCountPrimary (ite gFallback 1 0)))",
+			to:       "(define-fun guardCount () Int guardCountPrimary)",
+			detector: "Q1 totality: expect unsat",
 		},
 		{
-			name: "z3_budget_guard_dropped", artifact: guardsSMTName,
-			from:     "(define-fun gDeltaSameBlock () Bool\n  (and isDelta started (= terminal 0) (>= active 0) deltaCompatible\n       (canCharge 1 0 0 0 1)))",
-			to:       "(define-fun gDeltaSameBlock () Bool\n  (and isDelta started (= terminal 0) (>= active 0) deltaCompatible true))",
-			detector: "sat",
+			// Removing the Domain strengthening from Inv makes the one-step
+			// induction query Q_STEP genuinely sat over symbolic states.
+			name: "z3_induction_not_inductive", artifact: invariantsSMTName,
+			from:     "(define-fun Inv ((x State)) Bool\n  (and (Domain x)",
+			to:       "(define-fun Inv ((x State)) Bool\n  (and true",
+			detector: "Q_STEP: expect unsat",
 		},
 	}
 }
@@ -162,8 +166,24 @@ func TestIntegrationExternalMutants(t *testing.T) {
 			if err != nil {
 				t.Fatalf("z3 mutant failed to run: %v\n%s", err, stderr)
 			}
-			if !strings.Contains(stdout, m.detector) {
-				t.Fatalf("mutant %s did not produce %s: %s", m.name, m.detector, stdout)
+			// Match the named query's labeled echo to its EXACT solver verdict.
+			// substring matching on "sat" would also match "unsat" and be vacuous.
+			lines := strings.Split(stdout, "\n")
+			found := false
+			for i, line := range lines {
+				if strings.TrimSpace(line) != m.detector {
+					continue
+				}
+				for _, following := range lines[i+1:] {
+					verdict := strings.TrimSpace(following)
+					if verdict == "sat" {
+						found = true
+					}
+					break // the verdict immediately follows the echo line
+				}
+			}
+			if !found {
+				t.Fatalf("mutant %s did not turn its named query %q sat: %s", m.name, m.detector, stdout)
 			}
 			t.Logf("mutant %s caught by %s", m.name, m.detector)
 		})
