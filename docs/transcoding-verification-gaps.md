@@ -89,6 +89,14 @@ dialect carries it, text sequence, tool names). Gemini's path-authoritative
 model is excluded by contract; a continuity miss must return no retained turns.
 This mirrors LLM-Rosetta's scoped `≡_s` rather than claiming general wire identity.
 
+Official-client conformance is checked as **wire-shape conformance against
+documented client consumption rules**, not as an SDK pass:
+`official_client_wire_test.go` drives all 56 vectors through a local accumulator
+model that implements openai-python's list.insert clamping and the `json.loads`
+failure on empty arguments, and two mutants verify those detectors. No official
+SDK is imported (`go.mod` is unchanged); manual SDK replay remains optional,
+untracked scratch evidence only.
+
 **Honest obligations.** All three encodings are hand-written and cross-checked
 by trace replay, sampling and mutation — none is extracted from another. The
 abstraction-to-production binding remains empirical: the oracle's 56 vectors,
