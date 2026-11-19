@@ -49,7 +49,7 @@ Both layers are implemented and enforced. The abstract lifecycle model proves
 ten invariants over 15,623 reachable states x 12 inputs, with eleven mutants and
 a coverage check that fails if any property loses its mutant. The production
 oracle proves fourteen invariants over 56 vectors, eight adversarial cases, and
-fourteen mutants. Exact rejection reasons and mutant/detector pairs are recorded in
+fifteen mutants. Exact rejection reasons and mutant/detector pairs are recorded in
 `docs/transcoding-proof-mutations.md`.
 
 The same validation-class-14 bracket rule is now enforced on every render
@@ -64,6 +64,17 @@ integration cases. An unterminated *reasoning summary* is deliberately NOT an
 open-item defect: reasoning items auto-register as closed, and the render drops
 the summary under a named loss; `TestGeminiUnterminatedReasoningIsObservable`
 pins that ruling so a future over-tightening cannot reject legitimate streams.
+
+The emitted bracket checker also treats a bracket frame with no usable
+identity as a violation rather than silently skipping it; the
+`drop_block_identity` mutant proves that detector is exercised. The
+`response.reasoning_summary_part.added/done` pair is deliberately NOT checked
+there: a survey of all 56 vectors found zero emitted instances — that pair is
+an upstream Responses event, converted into client thinking blocks rather than
+forwarded. Its source-side binding is the Messages terminal gate and the
+`unclosed_thinking_block_at_success` adversarial case; an empirical check
+confirmed the Gemini render accepts a dropped source `.done` as the documented
+named loss, so asserting rejection there would contradict that ruling.
 
 The bracket-balance invariant from the verified research is now bound to a
 production defect: the Responses-to-Messages terminal gate previously omitted

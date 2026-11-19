@@ -617,13 +617,18 @@ func oracleItemKey(f emittedFrame) string {
 // with explicit brackets are covered: Anthropic content_block_start/stop
 // (indexed) and Responses output_item.added/done plus content_part.added/done
 // (keyed by item id and content index). A terminal may not be emitted with an
-// open bracket, a close may not target an unopened bracket, and no bracket may
-// open after a terminal. Gemini client chunks carry no bracket lifecycle — the
-// FSM terminal gate guards that direction upstream; the adversarial corpus
-// covers it on the emitted side. Both real production defects were success
-// terminals over an open bracket, so every bracket-bearing vector (33 of the
-// 56; the rest carry no emitted bracket lifecycle) is checked mechanically
-// rather than only by the cases that first exposed them.
+// open bracket, a close may not target an unopened bracket, no bracket may
+// open after a terminal, and a bracket frame with no usable identity is a
+// violation rather than a silent skip. Gemini client chunks carry no bracket
+// lifecycle — the FSM terminal gate guards that direction upstream; the
+// adversarial corpus covers it on the emitted side. The Responses
+// reasoning_summary_part bracket exists only on the UPSTREAM surface: a
+// survey of all 56 vectors found zero emitted instances, so binding it here
+// would be vacuous; the terminal gates and the source-side adversarial cases
+// enforce it. Both real production defects were success terminals over an
+// open bracket, so every bracket-bearing vector (33 of the 56; the rest carry
+// no emitted bracket lifecycle) is checked mechanically rather than only by
+// the cases that first exposed them.
 func checkEmittedBrackets(trace emittedTrace) []string {
 	var out []string
 	blocks := map[string]bool{}
@@ -642,6 +647,7 @@ func checkEmittedBrackets(trace emittedTrace) []string {
 		case "content_block_start", "content_block_stop":
 			key := oracleBracketKey(f.Decoded["index"])
 			if key == "" {
+				out = append(out, "bracket_frame_without_identity:"+f.Type)
 				continue
 			}
 			if f.Type == "content_block_start" {
@@ -658,6 +664,7 @@ func checkEmittedBrackets(trace emittedTrace) []string {
 		case "response.output_item.added", "response.output_item.done":
 			key := oracleItemKey(f)
 			if key == "" {
+				out = append(out, "bracket_frame_without_identity:"+f.Type)
 				continue
 			}
 			if f.Type == "response.output_item.added" {
@@ -672,10 +679,12 @@ func checkEmittedBrackets(trace emittedTrace) []string {
 				delete(items, key)
 			}
 		case "response.content_part.added", "response.content_part.done":
-			key := oracleItemKey(f) + ":" + oracleBracketKey(f.Decoded["content_index"])
-			if oracleItemKey(f) == "" {
+			itemKey := oracleItemKey(f)
+			if itemKey == "" || oracleBracketKey(f.Decoded["content_index"]) == "" {
+				out = append(out, "bracket_frame_without_identity:"+f.Type)
 				continue
 			}
+			key := itemKey + ":" + oracleBracketKey(f.Decoded["content_index"])
 			if f.Type == "response.content_part.added" {
 				if parts[key] {
 					out = append(out, "bracket_reopen:"+key)
@@ -1718,6 +1727,23 @@ func oracleMutants() []oracleMutant {
 					kept = append(kept, f)
 				}
 				tr.Frames = kept
+			},
+			check: func(_ testing.TB, tr emittedTrace) []string { return checkEmittedBrackets(tr) },
+		},
+		{
+			// Strip the identity from an emitted content_block_start. The frame
+			// is otherwise valid and all brackets still balance, so only the
+			// no-silent-skip rule catches it: a converter that omitted `index`
+			// used to evade bracket accounting entirely.
+			name: "drop_block_identity", detector: "bracket_frame_without_identity",
+			direction: "messages_responses", feature: "text",
+			mutate: func(tr *emittedTrace) {
+				for i := range tr.Frames {
+					if tr.Frames[i].Type == "content_block_start" {
+						delete(tr.Frames[i].Decoded, "index")
+						return
+					}
+				}
 			},
 			check: func(_ testing.TB, tr emittedTrace) []string { return checkEmittedBrackets(tr) },
 		},
