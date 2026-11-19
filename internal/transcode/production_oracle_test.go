@@ -439,7 +439,6 @@ type emittedTrace struct {
 	Frames       []emittedFrame
 	TerminalHits []string
 	Report       *ConversionReport
-	ReportGate   bool
 	Terminals    int
 	EOFError     error
 }
@@ -502,7 +501,6 @@ func driveConverter(t testing.TB, converter frameConverter, v oracleVector) emit
 		// calls FinalizeEOF on that path, even if the upstream body stays
 		// open after the sentinel.
 		trace.Report = converter.ConversionReport()
-		trace.ReportGate = assertGateFromRealReport(trace.Report)
 		return trace
 	}
 	batch, err := converter.FinalizeEOF()
@@ -511,12 +509,7 @@ func driveConverter(t testing.TB, converter frameConverter, v oracleVector) emit
 	}
 	appendBatch(t, v, &trace, batch)
 	trace.Report = converter.ConversionReport()
-	trace.ReportGate = assertGateFromRealReport(trace.Report)
 	return trace
-}
-
-func assertGateFromRealReport(report *ConversionReport) bool {
-	return report != nil && reportHasAny(report, FeatureToolResultErrorStatus, FeatureUsageUnknown, FeatureProviderReasoningText, FeatureAuthenticatedThinking)
 }
 
 // emittedTerminalLabel names a terminal frame in every emitted dialect. SSE
@@ -1283,8 +1276,6 @@ func TestProductionConverterVectorMatrix(t *testing.T) {
 		v := v
 		t.Run(v.direction+"/"+v.feature, func(t *testing.T) {
 			trace := driveConverter(t, oracleConverter(t, oracleDirectionForName(v.direction)), v)
-			if v.feature == "signature_reasoning" {
-			}
 			if violations := checkTraceInvariants(v, trace); len(violations) != 0 {
 				t.Fatalf("invariant violations: %v", violations)
 			}
@@ -1917,7 +1908,6 @@ func TestIntegrationSimulator(t *testing.T) {
 			// records the is_error loss under a named policy decision.
 			report, _ := convertIsErrorRequest(t, LossPolicy{Allowed: map[Feature]struct{}{FeatureToolResultErrorStatus: {}}})
 			currentSeed.Report = cloneConversionReport(report)
-			currentSeed.ReportGate = true
 		}
 		if cleanViolations := m.check(t, currentSeed); len(cleanViolations) != 0 {
 			t.Fatalf("mutant %s seed already fails: %v", m.name, cleanViolations)
