@@ -47,6 +47,16 @@ func FuzzChatToResponsesStateMachine(f *testing.F) {
 		}
 
 		assertValidResponsesTrace(t, events)
+
+		var frames []frameEvent
+		for _, event := range events {
+			data, err := json.Marshal(event)
+			if err != nil {
+				t.Fatalf("marshal emitted event: %v", err)
+			}
+			frames = append(frames, frameEvent{Type: event.EventType(), Data: data})
+		}
+		assertEmittedBracketsInFuzz(t, "responses_chat", frames)
 	})
 }
 
@@ -114,6 +124,20 @@ func fuzzChatChunk(operation byte, index int) ChatStreamResponse {
 	}
 
 	return base
+}
+
+// assertEmittedBracketsInFuzz runs the production oracle's emitted bracket
+// checker over a fuzz-generated typed trace, so fuzzing and the oracle share
+// one detector instead of each carrying a separate bracket assertion.
+func assertEmittedBracketsInFuzz(t *testing.T, direction string, frames []frameEvent) {
+	t.Helper()
+	trace := emittedTrace{}
+	for _, f := range frames {
+		trace.Frames = append(trace.Frames, decodeEmittedFrame(t, oracleVector{direction: direction}, f))
+	}
+	if violations := checkEmittedBrackets(trace); len(violations) != 0 {
+		t.Fatalf("emitted bracket violations: %v", violations)
+	}
 }
 
 // assertValidResponsesTrace checks the invariants of a Responses SSE trace:
@@ -320,6 +344,16 @@ func FuzzResponsesToAnthropicStateMachine(f *testing.F) {
 		}
 
 		assertValidAnthropicTrace(t, trace)
+
+		var frames []frameEvent
+		for _, event := range trace {
+			data, err := json.Marshal(event)
+			if err != nil {
+				t.Fatalf("marshal emitted event: %v", err)
+			}
+			frames = append(frames, frameEvent{Type: string(event.Type), Data: data})
+		}
+		assertEmittedBracketsInFuzz(t, "messages_responses", frames)
 	})
 }
 
