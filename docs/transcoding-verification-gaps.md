@@ -49,7 +49,9 @@ Both layers are implemented and enforced. The abstract lifecycle model proves
 ten invariants over 15,623 reachable states x 12 inputs, with eleven mutants and
 a coverage check that fails if any property loses its mutant. The production
 oracle proves fourteen invariants over 56 vectors, eight adversarial cases, and
-sixteen mutants. Exact rejection reasons and mutant/detector pairs are recorded in
+sixteen mutants. A chained composition oracle adds 13 legal two-hop pairs x 4
+feature families (52 subtests) with per-hop and end-to-end preservation checks,
+plus four effect-class mutants under --integration. Exact rejection reasons and mutant/detector pairs are recorded in
 `docs/transcoding-proof-mutations.md`.
 
 ### Three-encoding soundness argument

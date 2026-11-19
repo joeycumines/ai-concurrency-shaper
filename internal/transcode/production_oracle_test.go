@@ -434,6 +434,7 @@ func oracleMessagesFrames(feature string) []SSEEvent {
 
 type emittedFrame struct {
 	Type    string
+	Data    []byte // exact emitted wire bytes, retained for chained composition
 	Raw     map[string]json.RawMessage
 	Decoded map[string]any
 }
@@ -481,7 +482,7 @@ func decodeEmittedFrame(t testing.TB, v oracleVector, f frameEvent) emittedFrame
 	if err := dec.Decode(&numbered); err != nil {
 		t.Fatalf("UseNumber re-decode: %v", err)
 	}
-	return emittedFrame{Type: f.Type, Raw: raw, Decoded: numbered}
+	return emittedFrame{Type: f.Type, Data: append([]byte(nil), f.Data...), Raw: raw, Decoded: numbered}
 }
 
 func driveConverter(t testing.TB, converter frameConverter, v oracleVector) emittedTrace {
