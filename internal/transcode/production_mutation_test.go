@@ -366,6 +366,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestA2FSMHelperClasses", detectorID: "fsm_class8",
 		},
 		{
+			name: "a3_gem_upstream_convert", file: "geministreamupstream.go",
+			from:     "func (s *geminiResponsesStreamState) Convert(chunk geminigeneratecontent.GenerateContentResponse) ([]ResponsesSSEEvent, error) {",
+			to:       "func (s *geminiResponsesStreamState) Convert(chunk geminigeneratecontent.GenerateContentResponse) ([]ResponsesSSEEvent, error) { return nil, nil // MUTANT",
+			detector: "TestGeminiUpstreamStreamTextThenFinishThenUsage", detectorID: "gem_upstream_convert",
+		},
+		{
+			name: "a3_gem_client_convert", file: "geministreamclient.go",
+			from:     "func (s *geminiStreamClientState) Convert(event ResponsesSSEEvent) ([]geminiResponse, error) {",
+			to:       "func (s *geminiStreamClientState) Convert(event ResponsesSSEEvent) ([]geminiResponse, error) { return nil, nil // MUTANT",
+			detector: "TestGeminiStreamResponsesToGeminiStateLatchHoldsAtEOF", detectorID: "gem_client_convert",
+		},
+		{
+			name: "a3_gem_eof", file: "geministreamterminal.go",
+			from:     "func (s *geminiResponsesStreamState) FinalizeEOF() ([]ResponsesSSEEvent, error) {",
+			to:       "func (s *geminiResponsesStreamState) FinalizeEOF() ([]ResponsesSSEEvent, error) { return nil, nil // MUTANT",
+			detector: "TestGeminiUpstreamStreamEOFWithoutFinishIsTruncation", detectorID: "gem_eof",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
