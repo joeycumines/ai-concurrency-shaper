@@ -414,6 +414,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestRenderResponsesRequestFromMessages", detectorID: "render_responses",
 		},
 		{
+			name: "e1_continuity_resolve", file: "continuity.go",
+			from:     "func (s *ContinuityStore) Resolve(mappingKey, responseID string) (turns []CanonicalTurn, depth int, ok bool) {",
+			to:       "func (s *ContinuityStore) Resolve(mappingKey, responseID string) (turns []CanonicalTurn, depth int, ok bool) { return nil, 0, false // MUTANT",
+			detector: "TestContinuityTwoTurnReplay", detectorID: "continuity_resolve",
+		},
+		{
+			name: "e1_sig_put", file: "geminisignatures.go",
+			from:     "func (s *GeminiSignatureStore) Put(scope, callID, signature string) {",
+			to:       "func (s *GeminiSignatureStore) Put(scope, callID, signature string) { return // MUTANT",
+			detector: "TestGeminiSignatureStorePutGet", detectorID: "signature_put",
+		},
+		{
+			name: "e1_sig_get", file: "geminisignatures.go",
+			from:     "func (s *GeminiSignatureStore) Get(scope, callID string) (string, bool) {",
+			to:       "func (s *GeminiSignatureStore) Get(scope, callID string) (string, bool) { return \"\", false // MUTANT",
+			detector: "TestGeminiSignatureStorePutGet", detectorID: "signature_get",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
