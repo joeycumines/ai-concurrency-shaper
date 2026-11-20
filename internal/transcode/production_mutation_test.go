@@ -4531,6 +4531,42 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "canonicalPartsToFunctionOutput",
 		},
 		{
+			name: "cfgnarrow_00", pkg: "./internal/config", file: "transcodecli.go",
+			from:     "\t\t\tname, negative := strings.CutPrefix(part, \"!\")",
+			to:       "\t\t\tname, negative := part, false",
+			detector: "TestParseNegatedLosses", detectorID: "splitFlagNegations",
+		},
+		{
+			name: "cfgnarrow_01", pkg: "./internal/config", file: "transcodecli.go",
+			from:     "\t\t\tif name == \"\" {",
+			to:       "\t\t\tif false {",
+			detector: "TestParseNegatedLosses", detectorID: "splitFlagNegations",
+		},
+		{
+			name: "cfgnarrow_02", pkg: "./internal/config", file: "transcodecli.go",
+			from:     "\tfor name := range negated {",
+			to:       "\tfor name := range positiveSet {",
+			detector: "TestParseNegatedLosses", detectorID: "splitFlagNegations",
+		},
+		{
+			name: "cfgnarrow2_00", pkg: "./internal/config", file: "transcodecli.go",
+			from:     "\t\t\t\t*entry.field(&out) = true",
+			to:       "\t\t\t\t*entry.field(&out) = false",
+			detector: "TestParseChatCapabilities", detectorID: "parseChatCapabilities",
+		},
+		{
+			name: "cfgnarrow2_01", pkg: "./internal/config", file: "transcodecli.go",
+			from:     "\tnegated[transcode.Feature(name)] = struct{}{}",
+			to:       "\t_ = name",
+			detector: "TestParseNegatedLosses", detectorID: "parseNegatedLosses",
+		},
+		{
+			name: "cfgnarrow2_02", pkg: "./internal/config", file: "transcodecli.go",
+			from:     "\t\tif c < 0x21 || c == 0x7f || strings.ContainsRune(\"=%&#?\", rune(c)) {",
+			to:       "\t\tif c < 0x21 || c == 0x7f {",
+			detector: "TestParseClientQuery", detectorID: "validClientQueryName",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
