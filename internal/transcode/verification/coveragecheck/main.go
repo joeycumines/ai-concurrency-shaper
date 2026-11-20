@@ -149,6 +149,10 @@ func main() {
 			if err != nil || info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
+			rel0, _ := filepath.Rel(root, path)
+			if strings.Contains(filepath.ToSlash(rel0), "/verification/") || strings.Contains(filepath.ToSlash(rel0), "/testcorpus/") {
+				return nil // proof/test-only packages tracked in D1 refinement
+			}
 			rel, _ := filepath.Rel(root, path)
 			expectedFiles[filepath.ToSlash(rel)] = true
 			return nil
