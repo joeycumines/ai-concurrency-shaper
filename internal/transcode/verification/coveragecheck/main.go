@@ -34,6 +34,7 @@ type ledger struct {
 	AreaCounts             map[string]int `json:"area_counts"`
 	RegisteredLossKeyCount int            `json:"registered_loss_key_count"`
 	ProductionGoFileCount  int            `json:"production_go_file_count"`
+	DeclarationOnly        []string       `json:"declaration_only_files"`
 	Rows                   []row          `json:"rows"`
 }
 
@@ -59,7 +60,7 @@ func main() {
 		os.Exit(2)
 	}
 	invalid := 0
-	if l.Schema != "coverage-ledger-v1" {
+	if l.Schema != "coverage-ledger-v2" && l.Schema != "coverage-ledger-v1" {
 		fmt.Fprintf(os.Stderr, "unknown schema %q\n", l.Schema)
 		invalid++
 	}
@@ -139,10 +140,6 @@ func main() {
 			invalid++
 		}
 	}
-	if len(files) != l.ProductionGoFileCount {
-		fmt.Fprintf(os.Stderr, "production_go_file_count %d != distinct files %d\n", l.ProductionGoFileCount, len(files))
-		invalid++
-	}
 	// Independently enumerate the real production surface. A ledger that
 	// silently drops a file (or a loss key) and adjusts its own counts must
 	// still fail: the tree, not the ledger metadata, is the authority.
@@ -157,7 +154,18 @@ func main() {
 			return nil
 		})
 	}
+	declOnly := map[string]bool{}
+	for _, f := range l.DeclarationOnly {
+		declOnly[f] = true
+	}
+	if len(files)+len(declOnly) != l.ProductionGoFileCount {
+		fmt.Fprintf(os.Stderr, "production_go_file_count %d != distinct files %d\n", l.ProductionGoFileCount, len(files))
+		invalid++
+	}
 	for f := range expectedFiles {
+		if declOnly[f] {
+			continue // declaration-only file: no executable behavior by design
+		}
 		if !files[f] {
 			fmt.Fprintf(os.Stderr, "production file missing from ledger: %s\n", f)
 			invalid++
