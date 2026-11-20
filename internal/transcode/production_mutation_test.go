@@ -456,6 +456,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestSealedSSEWriterWritesCompleteEvents", detectorID: "writer_write",
 		},
 		{
+			name: "losses_allows", file: "losses.go",
+			from:     "\t_, ok := p.Allowed[feature]",
+			to:       "\t_, ok := map[Feature]struct{}{}[feature]",
+			detector: "TestLossRegistryPolicyReportBehavior", detectorID: "loss_allows",
+		},
+		{
+			name: "losses_absorb", file: "losses.go",
+			from:     "\tfor _, loss := range other.Losses {",
+			to:       "\tfor _, loss := range []ConversionLoss{} {",
+			detector: "TestLossRegistryPolicyReportBehavior", detectorID: "loss_absorb",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
