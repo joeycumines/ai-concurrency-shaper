@@ -444,6 +444,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHandlerResponsesToChatJSON", detectorID: "handler_serve",
 		},
 		{
+			name: "a4_reader", file: "stream_reader.go",
+			from:     "func (r *convertingReader) Read(p []byte) (int, error) {",
+			to:       "func (r *convertingReader) Read(p []byte) (int, error) { return 0, nil // MUTANT",
+			detector: "TestConvertingReaderDrainsTerminal", detectorID: "reader_read",
+		},
+		{
+			name: "a4_writer", file: "stream_writer.go",
+			from:     "func (w *sealedSSEWriter) Write(p []byte) (int, error) {",
+			to:       "func (w *sealedSSEWriter) Write(p []byte) (int, error) { return 0, nil // MUTANT",
+			detector: "TestSealedSSEWriterWritesCompleteEvents", detectorID: "writer_write",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
