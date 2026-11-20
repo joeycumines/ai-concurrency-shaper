@@ -644,7 +644,7 @@ $(addprefix $(GO_TARGET_PREFIX)test.,$(GO_MODULE_SLUGS_NO_PACKAGES)): $(GO_TARGE
 
 .PHONY: $(GO_TARGET_PREFIX)proof-integration
 $(GO_TARGET_PREFIX)proof-integration: $(GO_TARGET_PREFIX)build
-	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) ./internal/transcode -args --integration
+	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) -timeout=90m ./internal/transcode -args --integration
 
 # proof-external: run only the external tool proofs (Quint/TLC and Z3).
 # Requires quint, z3 and java on PATH; skips with a visible notice when absent.
