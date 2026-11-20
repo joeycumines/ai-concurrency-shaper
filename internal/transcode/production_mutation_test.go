@@ -20,6 +20,7 @@ import (
 
 type productionMutation struct {
 	name       string
+	pkg        string // optional; defaults to ./internal/transcode
 	file       string
 	from       string
 	to         string
@@ -468,6 +469,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestLossRegistryPolicyReportBehavior", detectorID: "loss_absorb",
 		},
 		{
+			name: "f_opencode_option", pkg: "./internal/proxy", file: "internal/proxy/options.go",
+			from:     "func WithOpencodePreset(preset transcode.OpencodePreset) *OpencodePresetOption {",
+			to:       "func WithOpencodePreset(preset transcode.OpencodePreset) *OpencodePresetOption { return &OpencodePresetOption{} // MUTANT",
+			detector: "TestProxyPresetPassthroughHeaders", detectorID: "opencode_option",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
@@ -485,7 +492,10 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join(root, "internal/transcode", m.file)
+	src := m.file
+	if !filepath.IsAbs(src) {
+		src = filepath.Join(root, src)
+	}
 	original, err := os.ReadFile(src)
 	if err != nil {
 		t.Fatal(err)
@@ -494,7 +504,7 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 		t.Fatalf("mutation %s target not found in %s", m.name, m.file)
 	}
 	dir := t.TempDir()
-	mutated := filepath.Join(dir, m.file)
+	mutated := filepath.Join(dir, filepath.Base(m.file))
 	if err := os.WriteFile(mutated, []byte(strings.Replace(string(original), m.from, m.to, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +518,11 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "test", "-overlay", overlayPath, "./internal/transcode", "-run", "^"+m.detector+"$", "-count=1")
+	pkg := m.pkg
+	if pkg == "" {
+		pkg = "./internal/transcode"
+	}
+	cmd := exec.CommandContext(ctx, "go", "test", "-overlay", overlayPath, pkg, "-run", "^"+m.detector+"$", "-count=1")
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	// A mutation that prevents compilation is a harness error, never a
