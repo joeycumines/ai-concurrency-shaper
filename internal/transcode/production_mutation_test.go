@@ -3037,6 +3037,48 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "finalOutputItems",
 		},
 		{
+			name: "batch14_0", pkg: "./internal/proxy", file: "internal/proxy/mappingvalidate.go",
+			from:     "func MaxIdleConnsPerHost(globalConcurrency, concurrency int, patterns []route.Pattern, routeLimiters map[string]*queue.Limiter, limitAll bool) int {",
+			to:       "func MaxIdleConnsPerHost(globalConcurrency, concurrency int, patterns []route.Pattern, routeLimiters map[string]*queue.Limiter, limitAll bool) int { return 0 // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "MaxIdleConnsPerHost",
+		},
+		{
+			name: "batch14_1", pkg: "./internal/proxy", file: "internal/proxy/mappingvalidate.go",
+			from:     "func (m TranscodeMapping) Validate() error {",
+			to:       "func (m TranscodeMapping) Validate() error { return nil // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Validate",
+		},
+		{
+			name: "batch14_2", pkg: "./internal/proxy", file: "internal/proxy/mappingvalidate.go",
+			from:     "func cloneLimiterMap(m map[string]*queue.Limiter) map[string]*queue.Limiter {",
+			to:       "func cloneLimiterMap(m map[string]*queue.Limiter) map[string]*queue.Limiter { return nil // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "cloneLimiterMap",
+		},
+		{
+			name: "batch14_3", pkg: "./internal/proxy", file: "internal/proxy/mappingvalidate.go",
+			from:     "func cloneMatcher(m *route.Matcher) *route.Matcher {",
+			to:       "func cloneMatcher(m *route.Matcher) *route.Matcher { return nil // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "cloneMatcher",
+		},
+		{
+			name: "batch14_4", pkg: "./internal/proxy", file: "internal/proxy/mappingvalidate.go",
+			from:     "func cloneURL(u *url.URL) *url.URL {",
+			to:       "func cloneURL(u *url.URL) *url.URL { return nil // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "cloneURL",
+		},
+		{
+			name: "batch14_5", pkg: "./internal/proxy", file: "internal/proxy/mappingvalidate.go",
+			from:     "func validQueryName(s string) bool {",
+			to:       "func validQueryName(s string) bool { return false // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "validQueryName",
+		},
+		{
+			name: "batch14_6", pkg: "./internal/proxy", file: "internal/proxy/proxy.go",
+			from:     "func (p *Proxy) Metrics() *metrics.Collector {",
+			to:       "func (p *Proxy) Metrics() *metrics.Collector { return nil // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Metrics",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
