@@ -3439,6 +3439,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "classifyTranscodeExchange",
 		},
 		{
+			name: "batch18_0", pkg: "./internal/proxy", file: "internal/proxy/classify.go",
+			from:     "return false",
+			to:       "return true",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "isBreakerSuccessStatus",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
