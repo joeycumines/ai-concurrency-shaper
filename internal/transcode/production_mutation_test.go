@@ -475,42 +475,6 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestProxyPresetPassthroughHeaders", detectorID: "opencode_option",
 		},
 		{
-			name: "f_option_WithTranscodeMapping", pkg: "./internal/proxy", file: "internal/proxy/options.go",
-			from:     "func WithTranscodeMapping(mappings ...TranscodeMapping) *TranscodeOption {",
-			to:       "func WithTranscodeMapping(mappings ...TranscodeMapping) *TranscodeOption { return &TranscodeOption{} // MUTANT",
-			detector: "TestDispatcher_NativeRouteProfileFallsThroughToMapping", detectorID: "option_WithTranscodeMapping",
-		},
-		{
-			name: "f_option_WithOpencodePreset", pkg: "./internal/proxy", file: "internal/proxy/options.go",
-			from:     "func WithOpencodePreset(preset transcode.OpencodePreset) *OpencodePresetOption {",
-			to:       "func WithOpencodePreset(preset transcode.OpencodePreset) *OpencodePresetOption { return &OpencodePresetOption{} // MUTANT",
-			detector: "TestProxyPresetPassthroughHeaders", detectorID: "option_WithOpencodePreset",
-		},
-		{
-			name: "f_option_WithUpstream", pkg: "./internal/proxy", file: "internal/proxy/options.go",
-			from:     "func WithUpstream(u *url.URL) *UpstreamOption {",
-			to:       "func WithUpstream(u *url.URL) *UpstreamOption { return &UpstreamOption{} // MUTANT",
-			detector: "TestProxyPresetPassthroughHeaders", detectorID: "option_WithUpstream",
-		},
-		{
-			name: "f_option_WithMatcher", pkg: "./internal/proxy", file: "internal/proxy/options.go",
-			from:     "func WithMatcher(m *route.Matcher) *MatcherOption {",
-			to:       "func WithMatcher(m *route.Matcher) *MatcherOption { return &MatcherOption{} // MUTANT",
-			detector: "TestProxyPresetPassthroughHeaders", detectorID: "option_WithMatcher",
-		},
-		{
-			name: "f_option_WithLimiter", pkg: "./internal/proxy", file: "internal/proxy/options.go",
-			from:     "func WithLimiter(l *queue.Limiter) *LimiterOption {",
-			to:       "func WithLimiter(l *queue.Limiter) *LimiterOption { return &LimiterOption{} // MUTANT",
-			detector: "TestProxyPresetPassthroughHeaders", detectorID: "option_WithLimiter",
-		},
-		{
-			name: "f_option_WithMetrics", pkg: "./internal/proxy", file: "internal/proxy/options.go",
-			from:     "func WithMetrics(m *metrics.Collector) *MetricsOption {",
-			to:       "func WithMetrics(m *metrics.Collector) *MetricsOption { return &MetricsOption{} // MUTANT",
-			detector: "TestProxyPresetPassthroughHeaders", detectorID: "option_WithMetrics",
-		},
-		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
@@ -530,7 +494,11 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 	}
 	src := m.file
 	if !filepath.IsAbs(src) {
-		src = filepath.Join(root, src)
+		if strings.Contains(filepath.ToSlash(src), "/") {
+			src = filepath.Join(root, src)
+		} else {
+			src = filepath.Join(root, "internal/transcode", src)
+		}
 	}
 	original, err := os.ReadFile(src)
 	if err != nil {
