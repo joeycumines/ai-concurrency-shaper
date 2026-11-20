@@ -432,6 +432,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestGeminiSignatureStorePutGet", detectorID: "signature_get",
 		},
 		{
+			name: "c1_render_gemini", file: "geminiresponserender.go",
+			from:     "func RenderGeminiResponse(\n\tresponse CanonicalResponse,\n\tcontext *ExchangeContext,\n) ([]byte, ConversionReport, error) {",
+			to:       "func RenderGeminiResponse(\n\tresponse CanonicalResponse,\n\tcontext *ExchangeContext,\n) ([]byte, ConversionReport, error) { return nil, ConversionReport{}, nil // MUTANT",
+			detector: "TestRenderGeminiResponseFinishReasons", detectorID: "render_gemini_response",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
