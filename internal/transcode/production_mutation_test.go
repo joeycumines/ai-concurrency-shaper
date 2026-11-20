@@ -1027,6 +1027,42 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "validCatalogModel",
 		},
 		{
+			name: "lossstr_0", file: "losses.go",
+			from:     "\"previous_response_id\"",
+			to:       "\"MUTANT previous_response_id\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "previous_response_id",
+		},
+		{
+			name: "lossstr_1", file: "losses.go",
+			from:     "\"mid_conversation_system\"",
+			to:       "\"MUTANT mid_conversation_system\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "mid_conversation_system",
+		},
+		{
+			name: "lossstr_2", file: "losses.go",
+			from:     "\"usage_cache_read_unknown\"",
+			to:       "\"MUTANT usage_cache_read_unknown\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "usage_cache_read_unknown",
+		},
+		{
+			name: "lossstr_3", file: "losses.go",
+			from:     "\"usage_cache_write_unknown\"",
+			to:       "\"MUTANT usage_cache_write_unknown\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "usage_cache_write_unknown",
+		},
+		{
+			name: "lossstr_4", file: "losses.go",
+			from:     "\"usage_reasoning_unknown\"",
+			to:       "\"MUTANT usage_reasoning_unknown\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "usage_reasoning_unknown",
+		},
+		{
+			name: "lossstr_5", file: "losses.go",
+			from:     "\"provider_reasoning_text\"",
+			to:       "\"MUTANT provider_reasoning_text\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "provider_reasoning_text",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
