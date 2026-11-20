@@ -438,6 +438,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestRenderGeminiResponseFinishReasons", detectorID: "render_gemini_response",
 		},
 		{
+			name: "c2_handler_disabled", file: "handler.go",
+			from:     "func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {",
+			to:       "func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) { return // MUTANT",
+			detector: "TestHandlerResponsesToChatJSON", detectorID: "handler_serve",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
