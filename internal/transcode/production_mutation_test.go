@@ -2653,6 +2653,42 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "loseReasoningOnce",
 		},
 		{
+			name: "batch11_0", pkg: "./internal/transcode", file: "internal/transcode/messagesrequest.go",
+			from:     "func renderMessagesTurns(\n\trequest CanonicalRequest,\n\tcontext *ExchangeContext,\n\tout *anthropicmessages.Request,\n\treport *ConversionReport,\n) error {",
+			to:       "func renderMessagesTurns(\n\trequest CanonicalRequest,\n\tcontext *ExchangeContext,\n\tout *anthropicmessages.Request,\n\treport *ConversionReport,\n) error { return nil // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "renderMessagesTurns",
+		},
+		{
+			name: "batch11_1", pkg: "./internal/transcode", file: "internal/transcode/messagesrequest.go",
+			from:     "func renderMessagesTools(\n\trequest CanonicalRequest,\n\tcontext *ExchangeContext,\n\tout *anthropicmessages.Request,\n\treport *ConversionReport,\n) error {",
+			to:       "func renderMessagesTools(\n\trequest CanonicalRequest,\n\tcontext *ExchangeContext,\n\tout *anthropicmessages.Request,\n\treport *ConversionReport,\n) error { return nil // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "renderMessagesTools",
+		},
+		{
+			name: "batch11_2", pkg: "./internal/transcode", file: "internal/transcode/handlerresponse.go",
+			from:     "func conversionProvenance(err error) ExchangeProvenance {",
+			to:       "func conversionProvenance(err error) ExchangeProvenance { return 0 // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "conversionProvenance",
+		},
+		{
+			name: "batch11_3", pkg: "./internal/transcode", file: "internal/transcode/handlerresponse.go",
+			from:     "func isAllowedResponseHeader(name string) bool {",
+			to:       "func isAllowedResponseHeader(name string) bool { return false // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "isAllowedResponseHeader",
+		},
+		{
+			name: "batch11_4", pkg: "./internal/transcode", file: "internal/transcode/handlerresponse.go",
+			from:     "func isEventStream(resp *http.Response) bool {",
+			to:       "func isEventStream(resp *http.Response) bool { return false // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "isEventStream",
+		},
+		{
+			name: "batch11_5", pkg: "./internal/transcode", file: "internal/transcode/handlerresponse.go",
+			from:     "func isJSON(resp *http.Response) bool {",
+			to:       "func isJSON(resp *http.Response) bool { return false // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "isJSON",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
