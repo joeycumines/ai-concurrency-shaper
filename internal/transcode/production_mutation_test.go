@@ -354,6 +354,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestGeminiStreamResponsesUnrenderedOutputMetadataIsGated", detectorID: "gemini_lose_reason",
 		},
 		{
+			name: "a2_class6", file: "responses_stream_fsm.go",
+			from:     "\tif item.kind != \"message\" {",
+			to:       "\tif false && item.kind != \"message\" {",
+			detector: "TestA2FSMHelperClasses", detectorID: "fsm_class6",
+		},
+		{
+			name: "a2_class8", file: "responses_stream_fsm.go",
+			from:     "\tif part.kind != wantKind {",
+			to:       "\tif false && part.kind != wantKind {",
+			detector: "TestA2FSMHelperClasses", detectorID: "fsm_class8",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
