@@ -342,6 +342,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestAnthropicUsageStreamNonStreamAgree", detectorID: "anth_usage_mapping",
 		},
 		{
+			name: "a2_lose_phase", file: "geministreamclient.go",
+			from:     "func (s *geminiStreamClientState) losePhase(message *ResponsesOutputMessage) error {",
+			to:       "func (s *geminiStreamClientState) losePhase(message *ResponsesOutputMessage) error { return nil // MUTANT",
+			detector: "TestGeminiStreamResponsesUnrenderedOutputMetadataIsGated", detectorID: "gemini_lose_phase",
+		},
+		{
+			name: "a2_lose_reason", file: "geministreamclient.go",
+			from:     "func (s *geminiStreamClientState) loseReasoning(item *ResponsesReasoningOutputItem) error {",
+			to:       "func (s *geminiStreamClientState) loseReasoning(item *ResponsesReasoningOutputItem) error { return nil // MUTANT",
+			detector: "TestGeminiStreamResponsesUnrenderedOutputMetadataIsGated", detectorID: "gemini_lose_reason",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
