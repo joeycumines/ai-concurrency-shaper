@@ -653,6 +653,15 @@ $(GO_TARGET_PREFIX)proof-integration: $(GO_TARGET_PREFIX)build
 $(GO_TARGET_PREFIX)proof-external: $(GO_TARGET_PREFIX)build
 	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) ./internal/transcode -run 'TestIntegrationExternal' -args --integration
 
+# proof-coverage: validate the 100% behavior ledger and production mutation harness.
+# Requires the gitignored scratch/coverage-ledger.json generated from the production tree.
+
+.PHONY: $(GO_TARGET_PREFIX)proof-coverage
+$(GO_TARGET_PREFIX)proof-coverage: $(GO_TARGET_PREFIX)build
+	$(GO) -C . build -o /tmp/coveragecheck ./internal/transcode/verification/coveragecheck
+	COVERAGE_REPO_ROOT=. /tmp/coveragecheck scratch/coverage-ledger.json
+	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) ./internal/transcode -run 'TestIntegrationProductionMutationHarness' -args --integration
+
 # cover, cover.<go module slug>
 
 $(eval $(GO_MK_VAR_PREFIX)COVER_TARGETS := $$(addprefix $$(GO_TARGET_PREFIX)cover.,$$(GO_MODULE_SLUGS)))
