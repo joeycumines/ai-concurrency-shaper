@@ -300,6 +300,48 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestResponsesStreamFSMTransitionTable", detectorID: "fsm_class12",
 		},
 		{
+			name: "a2_fsm_class7", file: "responses_stream_fsm.go",
+			from:     "\tif _, exists := item.parts[event.ContentIndex]; exists {\n\t\treturn upstreamWireError(",
+			to:       "\tif _, exists := item.parts[event.ContentIndex]; exists {\n\t\treturn nil // MUTANT\n\t\t_ = upstreamWireError(",
+			detector: "TestResponsesStreamFSMTransitionTable", detectorID: "fsm_class7",
+		},
+		{
+			name: "a2_fsm_class10", file: "responses_stream_fsm.go",
+			from:     "\tif part.partPhase != partPhaseAdded {\n\t\t// 10:",
+			to:       "\tif false && part.partPhase != partPhaseAdded {\n\t\t// 10:",
+			detector: "TestResponsesStreamFSMTransitionTable", detectorID: "fsm_class10",
+		},
+		{
+			name: "a2_fsm_class11", file: "responses_stream_fsm.go",
+			from:     "\tif part.partPhase != partPhaseValueDone {\n\t\t// 11:",
+			to:       "\tif false && part.partPhase != partPhaseValueDone {\n\t\t// 11:",
+			detector: "TestResponsesStreamFSMTransitionTable", detectorID: "fsm_class11",
+		},
+		{
+			name: "a2_anth_completed", file: "anthropicresponsesterminal.go",
+			from:     "func (s *anthropicResponsesStreamState) completed(\n\tenvelope ResponseEnvelope,\n) ([]AnthropicStreamEvent, error) {",
+			to:       "func (s *anthropicResponsesStreamState) completed(\n\tenvelope ResponseEnvelope,\n) ([]AnthropicStreamEvent, error) { return nil, nil // MUTANT",
+			detector: "TestAnthropicStreamStopReasons", detectorID: "terminal_completed",
+		},
+		{
+			name: "a2_gemini_terminal_status", file: "geministreamclient.go",
+			from:     "if status == \"incomplete\" {",
+			to:       "if false && status == \"incomplete\" {",
+			detector: "TestGeminiStreamClientIncompleteReasonMustBeKnown", detectorID: "gemini_incomplete_status",
+		},
+		{
+			name: "a2_stop_reason", file: "anthropicresponsesterminal.go",
+			from:     "func stopReasonToAnthropic(stop CanonicalStopReason) AnthropicStopReason {\n",
+			to:       "func stopReasonToAnthropic(stop CanonicalStopReason) AnthropicStopReason { return \"MUTANT\"\n",
+			detector: "TestAnthropicStreamStopReasons", detectorID: "stop_reason_mapping",
+		},
+		{
+			name: "a2_usage_mapping", file: "anthropicresponsesterminal.go",
+			from:     "func responsesUsageToAnthropicUsage(usage *ResponsesUsage, presence usagePresence) (*AnthropicUsage, usageClamp, error) {\n",
+			to:       "func responsesUsageToAnthropicUsage(usage *ResponsesUsage, presence usagePresence) (*AnthropicUsage, usageClamp, error) { return nil, usageClamp{}, nil // MUTANT\n",
+			detector: "TestAnthropicUsageStreamNonStreamAgree", detectorID: "anth_usage_mapping",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
