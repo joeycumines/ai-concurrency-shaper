@@ -384,6 +384,36 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestGeminiUpstreamStreamEOFWithoutFinishIsTruncation", detectorID: "gem_eof",
 		},
 		{
+			name: "b1_decode_responses", file: "responsesrequest.go",
+			from:     ") (DecodeResult, *ResponsesRequestEcho, error) {",
+			to:       ") (DecodeResult, *ResponsesRequestEcho, error) { return DecodeResult{}, nil, nil // MUTANT",
+			detector: "TestDecodeResponsesRequestFixture", detectorID: "decode_responses",
+		},
+		{
+			name: "b1_decode_messages", file: "messagesrequestdecode.go",
+			from:     ") (DecodeResult, error) {\n\tvar envelope anthropicmessages.Request",
+			to:       ") (DecodeResult, error) { return DecodeResult{}, nil // MUTANT\n\tvar envelope anthropicmessages.Request",
+			detector: "TestDecodeMessagesRequestFixture", detectorID: "decode_messages",
+		},
+		{
+			name: "b1_decode_gemini", file: "geminirequest.go",
+			from:     ") (DecodeResult, GeminiRequestFacts, error) {",
+			to:       ") (DecodeResult, GeminiRequestFacts, error) { return DecodeResult{}, GeminiRequestFacts{}, nil // MUTANT",
+			detector: "TestDecodeGeminiRequestTurnsAndText", detectorID: "decode_gemini",
+		},
+		{
+			name: "b2_render_chat", file: "chatrequest.go",
+			from:     ") ([]byte, ConversionReport, error) {\n\tvar report ConversionReport",
+			to:       ") ([]byte, ConversionReport, error) { return nil, ConversionReport{}, nil // MUTANT\n\tvar report ConversionReport",
+			detector: "TestRenderChatRequestFromResponses", detectorID: "render_chat",
+		},
+		{
+			name: "b2_render_responses", file: "responsesrequestrender.go",
+			from:     ") ([]byte, ConversionReport, error) {\n\tvar report ConversionReport",
+			to:       ") ([]byte, ConversionReport, error) { return nil, ConversionReport{}, nil // MUTANT\n\tvar report ConversionReport",
+			detector: "TestRenderResponsesRequestFromMessages", detectorID: "render_responses",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
@@ -427,7 +457,15 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 	cmd := exec.CommandContext(ctx, "go", "test", "-overlay", overlayPath, "./internal/transcode", "-run", "^"+m.detector+"$", "-count=1")
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
-	if err != nil && (strings.Contains(string(out), "build failed") || strings.Contains(string(out), "overlay")) {
+	// A mutation that prevents compilation is a harness error, never a
+	// detection: only a real behavioral test failure counts.
+	if err != nil && (strings.Contains(string(out), "build failed") ||
+		strings.Contains(string(out), "undefined:") ||
+		strings.Contains(string(out), "not enough arguments") ||
+		strings.Contains(string(out), "imported and not used") ||
+		strings.Contains(string(out), "declared and not used") ||
+		strings.Contains(string(out), "syntax error") ||
+		strings.Contains(string(out), "no required module provides package")) {
 		t.Fatalf("mutation %s did not compile: %v\n%s", m.name, err, out)
 	}
 	return string(out), err != nil
