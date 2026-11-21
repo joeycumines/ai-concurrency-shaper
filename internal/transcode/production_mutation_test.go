@@ -6469,6 +6469,48 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Read",
 		},
 		{
+			name: "struct_000", pkg: "./internal/config", file: "internal/config/flags.go",
+			from:     "\n\tr.fs.StringVar(p, name, value, usage)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "stringVar",
+		},
+		{
+			name: "struct_001", pkg: "./internal/config", file: "internal/config/flags.go",
+			from:     "\n\tr.fs.IntVar(p, name, value, usage)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "intVar",
+		},
+		{
+			name: "struct_002", pkg: "./internal/config", file: "internal/config/flags.go",
+			from:     "\n\tr.fs.BoolVar(p, name, value, usage)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "boolVar",
+		},
+		{
+			name: "struct_003", pkg: "./internal/config", file: "internal/config/config.go",
+			from:     "\n\tc.Server.rcServerConfig = nil",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Close",
+		},
+		{
+			name: "struct_004", pkg: "./internal/config", file: "internal/config/usage.go",
+			from:     "\n\t\tregisterServerFlags(&registrar{fs: fs, meta: meta}, &Server{})",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "printScopeDefaults",
+		},
+		{
+			name: "struct_005", pkg: "./internal/config", file: "internal/config/flags.go",
+			from:     "\n\tr.stringVar(&s.Bind, \"bind\", defaultBind, \"listen address\")",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "registerServerFlags",
+		},
+		{
+			name: "struct_006", pkg: "./internal/config", file: "internal/config/usage.go",
+			from:     "\n\tfmt.Fprintln(w, \"Server flags:\")",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "PrintUsage",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
