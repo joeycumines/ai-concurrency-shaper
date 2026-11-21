@@ -7135,6 +7135,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_FinalPureBatch", detectorID: "CommittedStreamFromContext",
 		},
 		{
+			name: "cfgacc_000", pkg: "./internal/config", file: "internal/config/config.go",
+			from:     "\treturn p.opencodePreset",
+			to:       "\treturn transcode.OpencodePreset{}",
+			detector: "TestConfigAccessorDetectors", detectorID: "OpencodePreset",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
