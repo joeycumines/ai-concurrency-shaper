@@ -5677,6 +5677,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "servePassthrough",
 		},
 		{
+			name: "agg2_000", pkg: "./internal/proxy", file: "internal/proxy/limited.go",
+			from:     "\"Content-Type\"",
+			to:       "\"MUTANT_Content-Type\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "startQueueComments",
+		},
+		{
+			name: "agg2_001", pkg: "./internal/proxy", file: "internal/proxy/limited.go",
+			from:     "\"Content-Type\"",
+			to:       "\"MUTANT_Content-Type\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "writeQueueRejected",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
