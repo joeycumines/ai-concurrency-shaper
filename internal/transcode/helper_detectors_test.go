@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"strings"
@@ -113,5 +114,41 @@ func TestHelperDetectors_Context(t *testing.T) {
 	q, _ := parseClientQuery("beta,api-version foo")
 	if len(q) == 0 {
 		t.Fatal("parseClientQuery returned no query keys")
+	}
+}
+
+func TestHelperDetectors_WireAndSchema(t *testing.T) {
+	// TopLevelModel extracts the model member, rejects illegal nulls, and
+	// distinguishes absence from empty via TopLevelModelPresent.
+	if m, err := TopLevelModel([]byte(`{"model":"m1"}`)); err != nil || m != "m1" {
+		t.Fatalf("TopLevelModel = %q %v", m, err)
+	}
+	if m, present, err := TopLevelModelPresent([]byte(`{"model":""}`)); err != nil || !present || m != "" {
+		t.Fatalf("TopLevelModelPresent(empty) = %q %v %v", m, present, err)
+	}
+	if _, _, err := TopLevelModelPresent([]byte(`{"model":null}`)); err == nil {
+		t.Fatal("TopLevelModelPresent accepted an illegal null model")
+	}
+	// Gemini schema conversion maps the documented type vocabulary and
+	// rejects unknown members (never silently drops).
+	out, err := ConvertGeminiSchema(json.RawMessage(`{"type":"STRING"}`))
+	if err != nil || !strings.Contains(string(out), `"type"`) {
+		t.Fatalf("ConvertGeminiSchema = %s %v", out, err)
+	}
+	if _, err := ConvertGeminiSchema(json.RawMessage(`{"unknown":1}`)); err == nil {
+		t.Fatal("ConvertGeminiSchema accepted an unknown member")
+	}
+	// wire.Field presence is authoritative for omitempty.
+	var absent wire.Field[string]
+	if !absent.IsZero() {
+		t.Fatal("absent Field should be zero")
+	}
+	absent.Present = true
+	if absent.IsZero() {
+		t.Fatal("present Field should not be zero")
+	}
+	// trimSpaceJSON removes JSON whitespace only.
+	if got := string(wire.TrimSpace([]byte(" \n\t{}\r "))); got != "{}" {
+		t.Fatalf("wire.TrimSpace = %q", got)
 	}
 }

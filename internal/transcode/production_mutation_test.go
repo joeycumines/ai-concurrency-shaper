@@ -6955,6 +6955,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_PureHelpers", detectorID: "derefInt",
 		},
 		{
+			name: "wiredet_000", pkg: "./internal/transcode", file: "internal/transcode/catalog.go",
+			from:     "\tmodel, _, err := TopLevelModelPresent(body)",
+			to:       "\tmodel, _, err := \"\", false, error(nil)",
+			detector: "TestHelperDetectors_WireAndSchema", detectorID: "TopLevelModel",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
