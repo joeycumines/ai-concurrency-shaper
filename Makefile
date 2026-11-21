@@ -659,7 +659,7 @@ $(GO_TARGET_PREFIX)proof-external: $(GO_TARGET_PREFIX)build
 .PHONY: $(GO_TARGET_PREFIX)proof-coverage
 $(GO_TARGET_PREFIX)proof-coverage: $(GO_TARGET_PREFIX)build
 	$(GO) -C . build -o /tmp/coveragecheck ./internal/transcode/verification/coveragecheck
-	COVERAGE_REPO_ROOT=. /tmp/coveragecheck scratch/coverage-ledger.json
+	COVERAGE_REPO_ROOT=. /tmp/coveragecheck scratch/coverage-ledger.json --require-covered
 	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) -timeout=90m ./internal/transcode -run 'TestIntegrationProductionMutationHarness' -args --integration
 
 # cover, cover.<go module slug>
