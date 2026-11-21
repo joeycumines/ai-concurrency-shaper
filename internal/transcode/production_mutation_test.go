@@ -839,7 +839,7 @@ func a1ProductionMutations() []productionMutation {
 			name: "batch3_classify_30", pkg: "./internal/proxy", file: "internal/proxy/classify.go",
 			from:     "func isUpstreamFailureStatus(rec *statusRecorder, now time.Time, ctxErr error) bool {",
 			to:       "func isUpstreamFailureStatus(rec *statusRecorder, now time.Time, ctxErr error) bool { return false // MUTANT",
-			detector: "__FULL_PACKAGE_SUITE__", detectorID: "isUpstreamFailureStatus",
+			detector: "TestPanicClassificationAfterCommit", detectorID: "isUpstreamFailureStatus",
 		},
 		{
 			name: "batch3_classify_31", pkg: "./internal/proxy", file: "internal/proxy/classify.go",
@@ -1883,7 +1883,7 @@ func a1ProductionMutations() []productionMutation {
 			name: "batch7_23", pkg: "./internal/proxy", file: "internal/proxy/classify.go",
 			from:     "func isUpstreamFailureStatus(rec *statusRecorder, now time.Time, ctxErr error) bool {",
 			to:       "func isUpstreamFailureStatus(rec *statusRecorder, now time.Time, ctxErr error) bool { return false // MUTANT",
-			detector: "__FULL_PACKAGE_SUITE__", detectorID: "isUpstreamFailureStatus",
+			detector: "TestPanicClassificationAfterCommit", detectorID: "isUpstreamFailureStatus",
 		},
 		{
 			name: "batch7_24", pkg: "./internal/proxy", file: "internal/proxy/classify.go",
