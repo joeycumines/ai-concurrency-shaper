@@ -5749,6 +5749,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "convertEvent",
 		},
 		{
+			name: "agg6_000", pkg: "./internal/transcode", file: "internal/transcode/anthropicresponsesstate.go",
+			from:     "\n\tif err != nil {",
+			to:       "\n\tif false && err != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "messageStart",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
