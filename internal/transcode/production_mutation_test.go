@@ -5929,6 +5929,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "serveLimited",
 		},
 		{
+			name: "agg16_000", pkg: "./internal/transcode", file: "internal/transcode/geministreamterminal.go",
+			from:     "\n\tif incompleteReason != \"\" {",
+			to:       "\n\tif false && incompleteReason != \"\" {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "terminalEnvelope",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
