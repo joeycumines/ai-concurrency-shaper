@@ -6121,6 +6121,30 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "DecodeMessagesResponse",
 		},
 		{
+			name: "agg36_000", pkg: "./internal/transcode", file: "internal/transcode/messagesresponse.go",
+			from:     "== nil",
+			to:       "!= nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "messagesUsage",
+		},
+		{
+			name: "agg36_001", pkg: "./internal/transcode", file: "internal/transcode/models.go",
+			from:     "\n\t\tif mapping.ClientResponseModel == \"\" {",
+			to:       "\n\t\tif false && mapping.ClientResponseModel == \"\" {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Resolve",
+		},
+		{
+			name: "agg36_002", pkg: "./internal/transcode", file: "internal/transcode/multiagentpriming.go",
+			from:     "return true",
+			to:       "return false",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "declaresMultiAgentTools",
+		},
+		{
+			name: "agg36_003", pkg: "./internal/transcode", file: "internal/transcode/multiagentpriming.go",
+			from:     "\n\tif len(messages) > 0 && (messages[0].Role == ChatMessageRoleSystem || messages[0].Role == ChatMessageRoleDeveloper) {",
+			to:       "\n\tif false && len(messages) > 0 && (messages[0].Role == ChatMessageRoleSystem || messages[0].Role == ChatMessageRoleDeveloper) {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "applyMultiAgentPriming",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
