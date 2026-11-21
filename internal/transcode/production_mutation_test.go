@@ -7692,7 +7692,15 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 		if strings.Contains(filepath.ToSlash(src), "/") {
 			src = filepath.Join(root, src)
 		} else {
-			src = filepath.Join(root, "internal/transcode", src)
+			// Bare filenames belong to the package named by pkg; most
+			// cross-package mutations use them. Falling back to the default
+			// internal/transcode directory here silently made those mutants
+			// fail to open instead of exercising their detector.
+			pkgDir := m.pkg
+			if pkgDir == "" {
+				pkgDir = "./internal/transcode"
+			}
+			src = filepath.Join(root, strings.TrimPrefix(pkgDir, "./"), src)
 		}
 	}
 	original, err := os.ReadFile(src)
