@@ -6223,6 +6223,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "IsNonRetryable",
 		},
 		{
+			name: "agg41_000", pkg: "./internal/transcode", file: "internal/transcode/stream_reader.go",
+			from:     "\n\tif staged.Len() > r.generatedBatchMax {",
+			to:       "\n\tif false && staged.Len() > r.generatedBatchMax {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "admit",
+		},
+		{
+			name: "agg41_001", pkg: "./internal/transcode", file: "internal/transcode/toolchoice.go",
+			from:     "\n\tif choice.Named != nil {",
+			to:       "\n\tif false && choice.Named != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "canonicalizeResponsesToolChoice",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
