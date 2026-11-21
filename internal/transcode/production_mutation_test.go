@@ -6031,6 +6031,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "convertResponse",
 		},
 		{
+			name: "agg28_000", pkg: "./internal/transcode", file: "internal/transcode/handlerrequest.go",
+			from:     "\n\t\tif err != nil {",
+			to:       "\n\t\tif false && err != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "buildUpstreamRequest",
+		},
+		{
+			name: "agg28_001", pkg: "./internal/transcode", file: "internal/transcode/handlerresponse.go",
+			from:     "\n\t\tif !isAllowedResponseHeader(name) {",
+			to:       "\n\t\tif false && !isAllowedResponseHeader(name) {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "copyResponseHeaders",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
