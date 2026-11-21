@@ -7237,6 +7237,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestUnionMarkerDetectors", detectorID: "InputContentPart",
 		},
 		{
+			name: "wrapfinal_000", pkg: "./internal/transcode", file: "internal/transcode/stream_run.go",
+			from:     "\treturn s.response.Write(p)",
+			to:       "\treturn len(p), nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "streamLocal",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",

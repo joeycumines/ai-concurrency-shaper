@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -345,5 +346,28 @@ func TestHelperDetectors_FinalBehavior(t *testing.T) {
 	// Gemini raw payload presence is false for an empty part.
 	if geminiRawPayloadPresent(geminigeneratecontent.Part{}) {
 		t.Fatal("empty Gemini part reported raw payload")
+	}
+}
+
+func TestHelperDetectors_CanonicalUnionMarkers(t *testing.T) {
+	cp := reflect.TypeOf((*CanonicalPart)(nil)).Elem()
+	ci := reflect.TypeOf((*CanonicalResponseItem)(nil)).Elem()
+	for _, tc := range []struct {
+		iface reflect.Type
+		impl  any
+		name  string
+	}{
+		{cp, CanonicalText{}, "CanonicalText"},
+		{cp, CanonicalRefusal{}, "CanonicalRefusal"},
+		{cp, CanonicalThinkingPart{}, "CanonicalThinkingPart"},
+		{cp, CanonicalImage{}, "CanonicalImage"},
+		{cp, CanonicalDocument{}, "CanonicalDocument"},
+		{cp, CanonicalFunctionCall{}, "CanonicalFunctionCall"},
+		{cp, CanonicalFunctionResult{}, "CanonicalFunctionResult"},
+		{ci, &CanonicalMessageItem{}, "CanonicalMessageItem"},
+	} {
+		if !reflect.TypeOf(tc.impl).Implements(tc.iface) {
+			t.Fatalf("%s lost its canonical union marker", tc.name)
+		}
 	}
 }
