@@ -6511,6 +6511,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "PrintUsage",
 		},
 		{
+			name: "struct2_000", pkg: "./internal/proxy", file: "internal/proxy/catalog.go",
+			from:     "\n\tp.catalog.ServeHTTP(rec, r)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "serveCatalog",
+		},
+		{
+			name: "struct2_001", pkg: "./internal/proxy", file: "internal/proxy/transcodedispatcher.go",
+			from:     "\n\tslices.Sort(out)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "sortedDialects",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
