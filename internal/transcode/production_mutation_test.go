@@ -6163,6 +6163,42 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "wireName",
 		},
 		{
+			name: "agg38_000", pkg: "./internal/transcode", file: "internal/transcode/responses_input.go",
+			from:     "\n\tif !errors.As(err, &unsupported) {",
+			to:       "\n\tif false && !errors.As(err, &unsupported) {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "wireUnsupportedToFeature",
+		},
+		{
+			name: "agg38_001", pkg: "./internal/transcode", file: "internal/transcode/opencode.go",
+			from:     "\n\tif !p.Enabled {",
+			to:       "\n\tif false && !p.Enabled {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "ApplyHeaders",
+		},
+		{
+			name: "agg38_002", pkg: "./internal/transcode", file: "internal/transcode/responsesecho.go",
+			from:     "\n\tif context == nil || context.OriginalResponsesRequest == nil {",
+			to:       "\n\tif false && context == nil || context.OriginalResponsesRequest == nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "responsesEchoLosses",
+		},
+		{
+			name: "agg38_003", pkg: "./internal/transcode", file: "internal/transcode/paralleltoolsdecision.go",
+			from:     "== 0",
+			to:       "!= 0",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "chargeParallelToolsInert",
+		},
+		{
+			name: "agg38_004", pkg: "./internal/transcode", file: "internal/transcode/namespacetools.go",
+			from:     "\n\tif namedChoicePlainOwner(names, tools, name) {",
+			to:       "\n\tif false && namedChoicePlainOwner(names, tools, name) {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "resolveNamedToolChoice",
+		},
+		{
+			name: "agg38_005", pkg: "./internal/transcode", file: "internal/transcode/requestpositions.go",
+			from:     "\n\tif index >= 0 && index < request.RetainedTurns {",
+			to:       "\n\tif false && index >= 0 && index < request.RetainedTurns {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "chargePosition",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
