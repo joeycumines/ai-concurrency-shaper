@@ -6775,6 +6775,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "withNativeMiss",
 		},
 		{
+			name: "third2_000", pkg: "./internal/proxy", file: "internal/proxy/native.go",
+			from:     "return context.WithValue(ctx, nativeAliasKey{}, alias)",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "withNativeAlias",
+		},
+		{
+			name: "third2_001", pkg: "./internal/proxy", file: "internal/proxy/recorder.go",
+			from:     "return r.ResponseWriter ",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Unwrap",
+		},
+		{
+			name: "third2_002", pkg: "./internal/transcode", file: "internal/transcode/errors.go",
+			from:     "return e.Cause ",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Unwrap",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
