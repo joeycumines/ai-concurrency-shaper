@@ -7039,6 +7039,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestProxyAccessorDetectors", detectorID: "HandlerForRouteKey",
 		},
 		{
+			name: "puredet2_000", pkg: "./internal/transcode", file: "internal/transcode/protocol.go",
+			from:     "\tcase NativeResponses, NativeMessages, NativeChat, NativeGemini:\n\t\treturn NativeProtocol(value), nil",
+			to:       "\tcase NativeResponses, NativeMessages, NativeChat, NativeGemini:\n\t\treturn \"\", nil",
+			detector: "TestHelperDetectors_PureHelpers", detectorID: "ParseNativeProtocol",
+		},
+		{
+			name: "puredet2_001", pkg: "./internal/transcode", file: "internal/transcode/usage_clamp.go",
+			from:     "\treturn int(diff)",
+			to:       "\treturn 0",
+			detector: "TestHelperDetectors_PureHelpers", detectorID: "saturatingUsageDifference",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
