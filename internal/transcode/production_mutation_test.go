@@ -6643,6 +6643,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "writeLocalError",
 		},
 		{
+			name: "struct10_000", pkg: "./internal/transcode", file: "internal/transcode/handlererrors.go",
+			from:     "\n\t\tStatus:  http.StatusServiceUnavailable,",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "writeCircuitOpenError",
+		},
+		{
+			name: "struct10_001", pkg: "./internal/proxy", file: "internal/proxy/proxy.go",
+			from:     "\n\t\tp.m.IncPassThrough()",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "completionCounter",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
