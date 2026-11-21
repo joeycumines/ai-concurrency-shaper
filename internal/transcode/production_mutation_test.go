@@ -7243,6 +7243,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "streamLocal",
 		},
 		{
+			name: "callsite_000", pkg: "./internal/transcode", file: "internal/transcode/handlerlog.go",
+			from:     "\treturn BoundErrorMessage(message, h.cfg.BodyLimits.ErrorMessageBytes)",
+			to:       "\treturn message",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "boundErrorMessage",
+		},
+		{
+			name: "callsite_001", pkg: "./internal/transcode", file: "internal/transcode/handlerlog.go",
+			from:     "\th.logRequestError(r, fmt.Errorf(\"[%s] convert stream response: %s\", ProvenanceLocalResponseConversionError, detail))",
+			to:       "\t_ = fmt.Errorf(\"[%s] convert stream response: %s\", ProvenanceLocalResponseConversionError, detail)",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "logRequestError",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
