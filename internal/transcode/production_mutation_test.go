@@ -6619,6 +6619,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "newGeminiResponsesStreamState",
 		},
 		{
+			name: "struct8_000", pkg: "./internal/transcode", file: "internal/transcode/geminirequestparts.go",
+			from:     "\n\td.open = append(d.open[:i], d.open[i+1:]...)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "removeOpen",
+		},
+		{
+			name: "struct8_001", pkg: "./internal/transcode", file: "internal/transcode/geminisignatures.go",
+			from:     "\n\tdelete(s.entries, key)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "removeLocked",
+		},
+		{
+			name: "struct8_002", pkg: "./internal/transcode", file: "internal/transcode/geministreamterminal.go",
+			from:     "\n\ts.terminalDone = true",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "releaseTerminal",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
