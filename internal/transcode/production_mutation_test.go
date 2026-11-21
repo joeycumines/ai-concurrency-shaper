@@ -7273,6 +7273,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "ErrorEvent",
 		},
 		{
+			name: "nullstr_000_UnmarshalJSON", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/null_string.go",
+			from:     "\t*n = NullOmitString(s)\n\treturn nil",
+			to:       "\treturn nil // MUTANT",
+			detector: "TestHelperDetectorNullString", detectorID: "UnmarshalJSON",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
