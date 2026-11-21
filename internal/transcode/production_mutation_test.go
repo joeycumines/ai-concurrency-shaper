@@ -6607,6 +6607,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "ambiguousProfileRefusal",
 		},
 		{
+			name: "struct7_000", pkg: "./internal/transcode", file: "internal/transcode/geministreamclient.go",
+			from:     "\n\t\t\tContent:      geminiContent{Role: \"model\", Parts: parts},",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "chunk",
+		},
+		{
+			name: "struct7_001", pkg: "./internal/transcode", file: "internal/transcode/geministreamupstream.go",
+			from:     "\n\t\tctx:          ctx,",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "newGeminiResponsesStreamState",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
