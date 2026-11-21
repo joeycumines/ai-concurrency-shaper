@@ -7141,6 +7141,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestConfigAccessorDetectors", detectorID: "OpencodePreset",
 		},
 		{
+			name: "purefinal_000", pkg: "./internal/transcode", file: "internal/transcode/signing_transport.go",
+			from:     "\"signing: \"",
+			to:       "\"MUTANT\"",
+			detector: "TestHelperDetectors_FinalPureBatch", detectorID: "Error",
+		},
+		{
+			name: "purefinal_001", pkg: "./internal/transcode", file: "internal/transcode/signing_transport.go",
+			from:     "return e.Cause ",
+			to:       "return nil",
+			detector: "TestHelperDetectors_FinalPureBatch", detectorID: "Unwrap",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
