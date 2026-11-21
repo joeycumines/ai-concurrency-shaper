@@ -7021,6 +7021,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_PureHelpers", detectorID: "fieldBoolPtr",
 		},
 		{
+			name: "proxyacc_000", pkg: "./internal/proxy", file: "internal/proxy/proxy.go",
+			from:     "\treturn p.journal",
+			to:       "\treturn nil",
+			detector: "TestProxyAccessorDetectors", detectorID: "Journal",
+		},
+		{
+			name: "proxyacc_001", pkg: "./internal/proxy", file: "internal/proxy/proxy.go",
+			from:     "\treturn p.catalog",
+			to:       "\treturn &transcode.CatalogHandler{}",
+			detector: "TestProxyAccessorDetectors", detectorID: "Catalog",
+		},
+		{
+			name: "proxyacc_002", pkg: "./internal/proxy", file: "internal/proxy/proxy.go",
+			from:     "\treturn p.transcodeHandlerMap[key]",
+			to:       "\treturn nil",
+			detector: "TestProxyAccessorDetectors", detectorID: "HandlerForRouteKey",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
