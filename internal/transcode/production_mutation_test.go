@@ -5917,6 +5917,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "geminiResponseParts",
 		},
 		{
+			name: "agg15_000", pkg: "./internal/transcode", file: "internal/transcode/errors.go",
+			from:     "== 0",
+			to:       "!= 0",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "normalizeCanonicalError",
+		},
+		{
+			name: "agg15_001", pkg: "./internal/proxy", file: "internal/proxy/limited.go",
+			from:     "\"Accept\"",
+			to:       "\"MUTANT_Accept\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "serveLimited",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
