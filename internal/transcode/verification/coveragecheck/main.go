@@ -73,6 +73,30 @@ func main() {
 		invalid++
 	}
 	harnessSrc := string(harness)
+	// Map every mutation ID to its target file. A row that resolves to a
+	// mutation in a different file is not evidence for that row: the
+	// reviewer found seven such bindings despite name-only resolution.
+	mutationFile := map[string]string{}
+	for _, line := range strings.Split(harnessSrc, "\n") {
+		trim := strings.TrimSpace(line)
+		if !strings.HasPrefix(trim, `name: "`) {
+			continue
+		}
+		rest := trim[len(`name: "`):]
+		q := strings.IndexByte(rest, '"')
+		if q < 0 {
+			continue
+		}
+		name := rest[:q]
+		for _, field := range strings.Split(trim, ",") {
+			field = strings.TrimSpace(field)
+			if strings.HasPrefix(field, `file: "`) {
+				f := strings.TrimSuffix(strings.TrimPrefix(field, `file: "`), `"`)
+				mutationFile[name] = f
+				break
+			}
+		}
+	}
 	if l.Schema != "coverage-ledger-v2" && l.Schema != "coverage-ledger-v1" {
 		fmt.Fprintf(os.Stderr, "unknown schema %q\n", l.Schema)
 		invalid++
@@ -150,6 +174,11 @@ func main() {
 						!strings.Contains(harnessSrc, `detectorID: "`+id+`"`) {
 						fmt.Fprintf(os.Stderr, "row %d (%s/%s) names unresolved detector %q\n",
 							i, r.ProductionFile, r.SymbolOrBranch, id)
+						invalid++
+					}
+					if mf, ok := mutationFile[id]; ok && filepath.Base(mf) != filepath.Base(r.ProductionFile) {
+						fmt.Fprintf(os.Stderr, "row %d (%s/%s) names detector %q which mutates %s\n",
+							i, r.ProductionFile, r.SymbolOrBranch, id, mf)
 						invalid++
 					}
 				}
