@@ -6463,6 +6463,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "checkedSub",
 		},
 		{
+			name: "aggfinal_000", pkg: "./internal/transcode", file: "internal/transcode/stream_reader.go",
+			from:     "\n\t\tif sourceEvent.Data != nil {",
+			to:       "\n\t\tif false && sourceEvent.Data != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Read",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
