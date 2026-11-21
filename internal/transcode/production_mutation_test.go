@@ -6103,6 +6103,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "DecodeMessagesRequest",
 		},
 		{
+			name: "agg35_000", pkg: "./internal/transcode", file: "internal/transcode/messagesresponse.go",
+			from:     "== nil",
+			to:       "!= nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "derefString",
+		},
+		{
+			name: "agg35_001", pkg: "./internal/transcode", file: "internal/transcode/handlerstream.go",
+			from:     "\"Content-Type\"",
+			to:       "\"MUTANT_Content-Type\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "streamResponse",
+		},
+		{
+			name: "agg35_002", pkg: "./internal/transcode", file: "internal/transcode/messagesresponse.go",
+			from:     "\n\tif err != nil {",
+			to:       "\n\tif false && err != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "DecodeMessagesResponse",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
