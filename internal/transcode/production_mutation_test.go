@@ -6001,6 +6001,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "writeUpstreamBodyError",
 		},
 		{
+			name: "agg26_000", pkg: "./internal/transcode", file: "internal/transcode/handlerrequest.go",
+			from:     "\n\tif h.cfg.Mapping.UpstreamProtocol != UpstreamGemini {",
+			to:       "\n\tif false && h.cfg.Mapping.UpstreamProtocol != UpstreamGemini {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "geminiClientQueryLosses",
+		},
+		{
+			name: "agg26_001", pkg: "./internal/transcode", file: "internal/transcode/handlerrequest.go",
+			from:     "\n\t\t\tif err != nil {",
+			to:       "\n\t\t\tif false && err != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "convertRequest",
+		},
+		{
+			name: "agg26_002", pkg: "./internal/transcode", file: "internal/transcode/handlerrequest.go",
+			from:     "\n\tif err != nil {",
+			to:       "\n\tif false && err != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "readRequestBody",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
