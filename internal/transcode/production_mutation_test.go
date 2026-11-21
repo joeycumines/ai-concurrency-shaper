@@ -6997,6 +6997,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_Clones", detectorID: "cloneQuerySet",
 		},
 		{
+			name: "contextdet_000", pkg: "./internal/transcode", file: "internal/transcode/outcome.go",
+			from:     "\treturn context.WithValue(ctx, outcomeContextKey{}, sink), sink",
+			to:       "\treturn context.WithValue(ctx, outcomeContextKey{}, (*OutcomeSink)(nil)), sink",
+			detector: "TestHelperDetectors_Context", detectorID: "WithOutcomeSink",
+		},
+		{
+			name: "contextdet_001", pkg: "./internal/transcode", file: "internal/transcode/outcome.go",
+			from:     "\t\tLocalFailure:   true,",
+			to:       "\t\tLocalFailure:   false,",
+			detector: "TestHelperDetectors_Context", detectorID: "LocalFailureOutcome",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
