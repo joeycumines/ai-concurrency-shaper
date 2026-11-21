@@ -5521,6 +5521,30 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Validate",
 		},
 		{
+			name: "cfgacc_00_UpstreamURL", pkg: "./internal/config", file: "config.go",
+			from:     "func (p *Provider) UpstreamURL() *url.URL { return p.upstream }",
+			to:       "func (p *Provider) UpstreamURL() *url.URL { return nil }",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "UpstreamURL",
+		},
+		{
+			name: "cfgacc_01_Matcher", pkg: "./internal/config", file: "config.go",
+			from:     "func (p *Provider) Matcher() *route.Matcher { return p.matcher }",
+			to:       "func (p *Provider) Matcher() *route.Matcher { return nil }",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Matcher",
+		},
+		{
+			name: "cfgacc_02_DefaultLimiter", pkg: "./internal/config", file: "config.go",
+			from:     "func (p *Provider) DefaultLimiter() *queue.Limiter { return p.defaultLimiter }",
+			to:       "func (p *Provider) DefaultLimiter() *queue.Limiter { return nil }",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "DefaultLimiter",
+		},
+		{
+			name: "cfgacc_03_MaxIdleConnsPerHost", pkg: "./internal/config", file: "config.go",
+			from:     "func (p *Provider) MaxIdleConnsPerHost() int { return p.maxIdlePerHost }",
+			to:       "func (p *Provider) MaxIdleConnsPerHost() int { return 0 }",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "MaxIdleConnsPerHost",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
