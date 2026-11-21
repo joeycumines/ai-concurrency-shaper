@@ -6925,6 +6925,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "checkedInt64ToInt",
 		},
 		{
+			name: "fifth_000", pkg: "./internal/transcode", file: "internal/transcode/handler.go",
+			from:     "{",
+			to:       "{\n\treturn \"MUTANT\"\n\t// MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "ClientPath",
+		},
+		{
+			name: "fifth_001", pkg: "./internal/proxy", file: "internal/proxy/copystate.go",
+			from:     "\n\tb.state.recordUpstreamReadError(err)",
+			to:       "\n\t\t// MUTANT removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Read",
+		},
+		{
+			name: "fifth_002", pkg: "./internal/transcode", file: "internal/transcode/handlerlog.go",
+			from:     "{",
+			to:       "{\n\treturn false\n\t// MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "isContextCancellationError",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
