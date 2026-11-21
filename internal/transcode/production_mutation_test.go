@@ -6739,6 +6739,42 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "installDelivery",
 		},
 		{
+			name: "third_000", pkg: "./internal/config", file: "internal/config/config.go",
+			from:     "return p.authPolicy ",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "AuthPolicy",
+		},
+		{
+			name: "third_001", pkg: "./internal/config", file: "internal/config/config.go",
+			from:     "return s.rcServerConfig ",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "RCServerConfig",
+		},
+		{
+			name: "third_002", pkg: "./internal/config", file: "internal/config/config.go",
+			from:     "return p.breaker ",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Breaker",
+		},
+		{
+			name: "third_003", pkg: "./internal/config", file: "internal/config/config.go",
+			from:     "return p.globalLimiter ",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "GlobalLimiter",
+		},
+		{
+			name: "third_004", pkg: "./internal/config", file: "internal/config/modeltable.go",
+			from:     "9",
+			to:       "0",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "parseModelTableTags",
+		},
+		{
+			name: "third_005", pkg: "./internal/proxy", file: "internal/proxy/native.go",
+			from:     "return context.WithValue(ctx, nativeMissKey{}, info)",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "withNativeMiss",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
