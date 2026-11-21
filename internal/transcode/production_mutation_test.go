@@ -6523,6 +6523,30 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "sortedDialects",
 		},
 		{
+			name: "struct3_000", pkg: "./internal/transcode", file: "internal/transcode/anthropicresponsesitems.go",
+			from:     "\n\t\tType:  AnthropicStreamEventTypeContentBlockStart,",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "toolBlockStartEvent",
+		},
+		{
+			name: "struct3_001", pkg: "./internal/transcode", file: "internal/transcode/anthropicresponsesterminal.go",
+			from:     "\n\t\t\tType: AnthropicStreamEventTypeMessageDelta,",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "terminalEvents",
+		},
+		{
+			name: "struct3_002", pkg: "./internal/transcode", file: "internal/transcode/anthropicresponsesterminal.go",
+			from:     "\n\ts.sawTerminal = true",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "errorEvent",
+		},
+		{
+			name: "struct3_003", pkg: "./internal/transcode", file: "internal/transcode/continuity.go",
+			from:     "\n\t_ = s.RecordEvicted(mappingKey, responseID, turns, depth, storeFalse)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Record",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
