@@ -7255,6 +7255,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "logRequestError",
 		},
 		{
+			name: "callsitefinal_000", pkg: "./internal/transcode", file: "internal/transcode/geminirequest.go",
+			from:     "\t\t!geminiRawPayloadPresent(part)",
+			to:       "\t\tfalse",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "geminiRawPayloadPresent",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
