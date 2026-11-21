@@ -6547,6 +6547,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Record",
 		},
 		{
+			name: "struct4_000", pkg: "./internal/transcode", file: "internal/transcode/anthropicresponsesterminal.go",
+			from:     "\n\terrorType = anthropicErrorTypeFromCode(errorType)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "buildErrorEvent",
+		},
+		{
+			name: "struct4_001", pkg: "./internal/transcode", file: "internal/transcode/flowlog.go",
+			from:     "\n\tc.mu.Lock()",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "snapshot",
+		},
+		{
+			name: "struct4_002", pkg: "./internal/transcode", file: "internal/transcode/chatreasoning.go",
+			from:     "\n\tcase nonEmpty(reasoningContent):",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "resolveChatReasoningSpelling",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
