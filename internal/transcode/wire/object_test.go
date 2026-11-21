@@ -335,3 +335,17 @@ func TestUnsupportedTypeError(t *testing.T) {
 		t.Fatalf("Error() = %q", e.Error())
 	}
 }
+
+func TestHelperDetectorWireObject(t *testing.T) {
+	var absent Field[string]
+	if !absent.IsZero() {
+		t.Fatal("absent field must be zero for omitempty")
+	}
+	absent.Present = true
+	if absent.IsZero() {
+		t.Fatal("present field must not be zero")
+	}
+	if got := string(TrimSpace([]byte(" \n\t{}\r "))); got != "{}" {
+		t.Fatalf("TrimSpace = %q", got)
+	}
+}
