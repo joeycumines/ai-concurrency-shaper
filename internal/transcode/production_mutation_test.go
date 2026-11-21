@@ -6943,6 +6943,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "isContextCancellationError",
 		},
 		{
+			name: "narrow_000", pkg: "./internal/transcode", file: "internal/transcode/handlerlog.go",
+			from:     "\treturn float64(time.Now().Unix())",
+			to:       "\t_ = time.Now()\n\treturn 0",
+			detector: "TestHelperDetectors_PureHelpers", detectorID: "nowUnix",
+		},
+		{
+			name: "narrow_001", pkg: "./internal/transcode", file: "internal/transcode/handlerlog.go",
+			from:     "\tif v == nil {",
+			to:       "\tif v == nil && false {",
+			detector: "TestHelperDetectors_PureHelpers", detectorID: "derefInt",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",

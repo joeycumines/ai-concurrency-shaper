@@ -1,0 +1,117 @@
+package transcode
+
+import (
+	"context"
+	"errors"
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
+)
+
+// Direct behavioral detectors for small production helpers whose output is
+// not observed by the broader converter tests. Each assertion names the real
+// contract so a source mutation of that helper fails by name.
+
+func TestHelperDetectors_PureHelpers(t *testing.T) {
+	now := nowUnix()
+	if now != math.Trunc(now) || now <= 0 {
+		t.Fatalf("nowUnix() = %v, want positive whole seconds", now)
+	}
+	if got := derefInt(nil); got != 0 {
+		t.Fatalf("derefInt(nil) = %d", got)
+	}
+	n := 42
+	if got := derefInt(&n); got != 42 {
+		t.Fatalf("derefInt(&42) = %d", got)
+	}
+	if got, err := ParseNativeProtocol("gemini"); err != nil || got != NativeGemini {
+		t.Fatalf("ParseNativeProtocol(gemini) = %q %v", got, err)
+	}
+	if _, err := ParseNativeProtocol("bogus"); err == nil {
+		t.Fatal("ParseNativeProtocol accepted unknown protocol")
+	}
+	if !ReservedHeaderName("authorization") || !ReservedHeaderName("Authorization") {
+		t.Fatal("ReservedHeaderName missed authorization")
+	}
+	if ReservedHeaderName("x-custom-header") {
+		t.Fatal("ReservedHeaderName accepted a reserved name")
+	}
+	if got := saturatingUsageDifference(10, 3); got != 7 {
+		t.Fatalf("saturatingUsageDifference(10,3) = %d", got)
+	}
+	if got := saturatingUsageDifference(3, 10); got != 0 {
+		t.Fatalf("saturatingUsageDifference(3,10) = %d", got)
+	}
+	if !isContextCancellationError(context.Canceled) || !isContextCancellationError(context.DeadlineExceeded) {
+		t.Fatal("isContextCancellationError missed a context error")
+	}
+	if isContextCancellationError(errors.New("other")) {
+		t.Fatal("isContextCancellationError accepted a non-cancellation error")
+	}
+	if got := BoundErrorMessage(strings.Repeat("x", 4096), 64); len(got) > 64 {
+		t.Fatalf("BoundErrorMessage returned %d bytes, over the 64 bound", len(got))
+	}
+	var present wire.Field[bool]
+	present.Present = true
+	present.Value = true
+	if p := fieldBoolPtr(present); p == nil || !*p {
+		t.Fatalf("fieldBoolPtr did not preserve true: %v", p)
+	}
+	if p := fieldBoolPtr(wire.Field[bool]{}); p != nil {
+		t.Fatalf("fieldBoolPtr on absent field = %v, want nil", p)
+	}
+	cause := errors.New("cause")
+	se := &SigningError{Cause: cause}
+	if !errors.Is(se, cause) || !strings.Contains(se.Error(), "signing:") {
+		t.Fatalf("SigningError = %q, unwrapped = %v", se.Error(), errors.Unwrap(se))
+	}
+	te := truncatedError{text: "truncated", err: cause}
+	if te.Error() != "truncated" || !errors.Is(te, cause) {
+		t.Fatalf("truncatedError = %q %v", te.Error(), errors.Unwrap(te))
+	}
+	sbe := &SSEBoundError{Bound: 100}
+	if !strings.Contains(sbe.Error(), "100") {
+		t.Fatalf("SSEBoundError = %q", sbe.Error())
+	}
+}
+
+func TestHelperDetectors_Clones(t *testing.T) {
+	loss := map[Feature]struct{}{FeatureTopK: {}}
+	lossClone := cloneLossSet(loss)
+	delete(loss, FeatureTopK)
+	if _, ok := lossClone[FeatureTopK]; !ok {
+		t.Fatal("cloneLossSet aliased the source map")
+	}
+	models := ModelMap{Exact: map[string]ModelMapping{"m": {}}}
+	modelsClone := cloneModelMapValues(models)
+	delete(models.Exact, "m")
+	if _, ok := modelsClone.Exact["m"]; !ok {
+		t.Fatal("cloneModelMapValues aliased the source map")
+	}
+	query := map[string]struct{}{"k": {}}
+	queryClone := cloneQuerySet(query)
+	delete(query, "k")
+	if _, ok := queryClone["k"]; !ok {
+		t.Fatal("cloneQuerySet aliased the source map")
+	}
+}
+
+func TestHelperDetectors_Context(t *testing.T) {
+	ctx, sink := WithOutcomeSink(context.Background())
+	if sink == nil || OutcomeSinkFromContext(ctx) == nil {
+		t.Fatal("WithOutcomeSink lost the sink")
+	}
+	ctx = WithCommittedStreamContext(ctx)
+	if !CommittedStreamFromContext(ctx) {
+		t.Fatal("WithCommittedStreamContext lost the flag")
+	}
+	if out := LocalFailureOutcome(); !out.LocalFailure || out.Provenance != ProvenanceLocalStreamValidationError {
+		t.Fatalf("LocalFailureOutcome = %+v, want a local failure", out)
+	}
+	q, _ := parseClientQuery("beta,api-version foo")
+	if len(q) == 0 {
+		t.Fatal("parseClientQuery returned no query keys")
+	}
+}
