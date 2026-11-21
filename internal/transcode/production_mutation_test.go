@@ -6799,6 +6799,30 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Header",
 		},
 		{
+			name: "third4_000", pkg: "./internal/transcode", file: "internal/transcode/geministreamconverters.go",
+			from:     "return &geminiToResponsesConverter{state: state}",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "newGeminiToResponsesConverter",
+		},
+		{
+			name: "third4_001", pkg: "./internal/transcode", file: "internal/transcode/flowlog.go",
+			from:     "0",
+			to:       "1",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "truncateUTF8",
+		},
+		{
+			name: "third4_002", pkg: "./internal/transcode", file: "internal/transcode/geministreamconverters.go",
+			from:     "return &c.state.report",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "ConversionReport",
+		},
+		{
+			name: "third4_003", pkg: "./internal/transcode", file: "internal/transcode/geministreamconverters.go",
+			from:     "return &geminiToAnthropicConverter{gemini: gemini, anthropic: anthropic}",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "newGeminiToAnthropicConverter",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
