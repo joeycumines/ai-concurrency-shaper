@@ -5545,6 +5545,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "MaxIdleConnsPerHost",
 		},
 		{
+			name: "usagenarrow_00", pkg: "./internal/transcode", file: "usage_clamp.go",
+			from:     "\tsum, ok := checkedUsageSum(input, output)",
+			to:       "\tsum, ok := int64(0), true",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "derivedUsageTotal",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
