@@ -6085,6 +6085,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "messagesStop",
 		},
 		{
+			name: "agg33_000", pkg: "./internal/transcode", file: "internal/transcode/messagesrequestdecode.go",
+			from:     "\n\t\tif !ok {",
+			to:       "\n\t\tif false && !ok {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "strMap",
+		},
+		{
+			name: "agg33_001", pkg: "./internal/transcode", file: "internal/transcode/messagesresponse.go",
+			from:     "\n\t\t\tif message == nil {",
+			to:       "\n\t\t\tif false && message == nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "messagesItems",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
