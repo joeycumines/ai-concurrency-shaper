@@ -27,3 +27,17 @@ func TestUnionMarkerDetectors(t *testing.T) {
 		}
 	}
 }
+
+// The union marker methods must stay inert. These direct calls bind the
+// exact marker bodies used on the input and output unions; a body that
+// panics would break every conversion through those unions.
+func TestUnionMarkerInertnessDetectors(t *testing.T) {
+	var inputPart InputContentPart = &OutputText{}
+	inputPart.isInputContentPart()
+	var inputItem InputItem = &EasyInputMessage{}
+	inputItem.isInputItem()
+	var outputPart OutputContentPart = &OutputText{}
+	outputPart.isOutputContentPart()
+	var outputItem OutputItem = &OutputMessage{}
+	outputItem.isOutputItem()
+}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
@@ -370,4 +371,32 @@ func TestHelperDetectors_CanonicalUnionMarkers(t *testing.T) {
 			t.Fatalf("%s lost its canonical union marker", tc.name)
 		}
 	}
+}
+
+// Unwrap is the exported contract that lets http.ResponseController reach a
+// wrapped statusRecorder's FlushError path. A direct assertion is required:
+// the wrapper's own Flush fallback reaches the same delegate, so a flush-only
+// test cannot observe a broken Unwrap.
+func TestTeeResponseWriterUnwrapDetector(t *testing.T) {
+	base := &flushCountingWriter{ResponseWriter: httptest.NewRecorder()}
+	recorder := &flushRecorder{ResponseWriter: base}
+	wrapped := (&flowCapture{dir: t.TempDir()}).wrapWriter(recorder)
+	tee, ok := wrapped.(*teeResponseWriter)
+	if !ok {
+		t.Fatalf("wrapped writer = %T, want *teeResponseWriter", wrapped)
+	}
+	if tee.Unwrap() != recorder {
+		t.Fatalf("Unwrap = %T, want the wrapped recorder %T", tee.Unwrap(), recorder)
+	}
+}
+
+// Union marker methods must be inert: every canonical part and item is
+// converted through these interfaces on every request, so a marker that
+// panics or otherwise has side effects breaks all transcoding. Call them
+// directly on real values so a body-level regression is observable.
+func TestCanonicalUnionMarkerInertnessDetectors(t *testing.T) {
+	var part CanonicalPart = CanonicalText{Text: "x"}
+	part.isCanonicalPart()
+	var item CanonicalResponseItem = &CanonicalMessageItem{}
+	item.isCanonicalResponseItem()
 }

@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -7339,6 +7340,150 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestProxyAccessorDetectors", detectorID: "statsRouteKey",
 		},
 		{
+			name: "clos-det_000_Close", pkg: "./internal/proxy", file: "internal/proxy/native.go",
+			from:     "\treturn b.closer.Close()",
+			to:       "\t_ = b.closer.Close()\n\treturn nil",
+			detector: "TestNativePrefixBodyCloseDetectors", detectorID: "Close",
+		},
+		{
+			name: "clos-det_001_Close", pkg: "./internal/proxy", file: "internal/proxy/transcodedispatcher.go",
+			from:     "func (b *errorBodyReader) Close() error { return nil }",
+			to:       "func (b *errorBodyReader) Close() error { return io.EOF }",
+			detector: "TestErrorBodyReaderCloseDetector", detectorID: "Close",
+		},
+		{
+			name: "strmcl_000_Close", pkg: "./internal/transcode", file: "internal/transcode/stream_run.go",
+			from:     "func (s *streamRemote) Close() error {\n\treturn nil\n}",
+			to:       "func (s *streamRemote) Close() error {\n\treturn io.EOF // MUTANT\n}",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Close",
+		},
+		{
+			name: "strmlocal_000_Read", pkg: "./internal/transcode", file: "internal/transcode/stream_run.go",
+			from:     "func (s *streamLocal) Read(p []byte) (int, error) {\n\treturn s.requestEOF.Read(p)\n}",
+			to:       "func (s *streamLocal) Read(p []byte) (int, error) {\n\treturn s.response.Write(p) // MUTANT\n}",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Read",
+		},
+		{
+			name: "strmlocal_001_Write", pkg: "./internal/transcode", file: "internal/transcode/stream_run.go",
+			from:     "func (s *streamLocal) Write(p []byte) (int, error) {\n\treturn s.response.Write(p)\n}",
+			to:       "func (s *streamLocal) Write(p []byte) (int, error) {\n\treturn len(p), nil // MUTANT\n}",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Write",
+		},
+		{
+			name: "ssrdr_000_Next", pkg: "./internal/transcode", file: "internal/transcode/stream_reader.go",
+			from:     "func NewSSEReaderWithLimits(r io.Reader, lineMax, frameMax int) *SSEReader {\n\tif lineMax <= 0 {\n\t\tlineMax = maxSSELineBytes\n\t}",
+			to:       "func NewSSEReaderWithLimits(r io.Reader, lineMax, frameMax int) *SSEReader {\n\tif lineMax <= 0 {\n\t\tlineMax = 1 // MUTANT\n\t}",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Next",
+		},
+		{
+			name: "batch2_000_chargeTotal", pkg: "./internal/transcode", file: "internal/transcode/geministreamupstream.go",
+			from:     "func (s *geminiResponsesStreamState) chargeTotal(n int, what string) error {\n\tif err := s.checkTotal(n, what); err != nil {\n\t\treturn err\n\t}\n\ts.totalAccumulated += int64(n)\n\treturn nil\n}",
+			to:       "func (s *geminiResponsesStreamState) chargeTotal(n int, what string) error {\n\treturn nil // MUTANT\n}",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "chargeTotal",
+		},
+		{
+			name: "batch2_001_geminiObjectSchema", pkg: "./internal/transcode", file: "internal/transcode/geminirequesttools.go",
+			from:     "\treturn raw, nil",
+			to:       "\treturn []byte(\"{}\"), nil // MUTANT",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "geminiObjectSchema",
+		},
+		{
+			name: "batch2_002_newFrameConverter", pkg: "./internal/transcode", file: "internal/transcode/handlerstream.go",
+			from:     "\tresponseID := context.IDs.New(\"resp_\")",
+			to:       "\tresponseID := \"resp_MUTANT\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "newFrameConverter",
+		},
+		{
+			name: "batch2_003_newFrameConverter", pkg: "./internal/transcode", file: "internal/transcode/handlerstream.go",
+			from:     "\tmodel := context.RequestedClientModel",
+			to:       "\tmodel := \"MUTANT\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "newFrameConverter",
+		},
+		{
+			name: "chkacc_000_checkAccumulated", pkg: "./internal/transcode", file: "internal/transcode/geministreamupstream.go",
+			from:     "\tif s.totalAccumulated+int64(n) > maxStreamTotalAccumulatedBytes {",
+			to:       "\tif false && s.totalAccumulated+int64(n) > maxStreamTotalAccumulatedBytes {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "checkAccumulated",
+		},
+		{
+			name: "gsdet_000_checkAccumulated", pkg: "./internal/transcode", file: "internal/transcode/geministreamupstream.go",
+			from:     "\tif builder.Len()+added > maxStreamAccumulatedBytes {",
+			to:       "\tif builder.Len()+added > maxStreamAccumulatedBytes*2 {",
+			detector: "TestGeminiStreamUpstreamAccumulatedBoundsDetectors", detectorID: "checkAccumulated",
+		},
+		{
+			name: "gsdet_001_checkAccumulated", pkg: "./internal/transcode", file: "internal/transcode/geministreamupstream.go",
+			from:     "\tif err := s.checkTotal(added, what); err != nil {\n\t\treturn err\n\t}\n\ts.totalAccumulated += int64(added)",
+			to:       "\ts.totalAccumulated += int64(added) // MUTANT",
+			detector: "TestGeminiStreamUpstreamAccumulatedBoundsDetectors", detectorID: "checkAccumulated",
+		},
+		{
+			name: "gsdet_002_wireError", pkg: "./internal/transcode", file: "internal/transcode/geministreamupstream.go",
+			from:     "func (s *geminiResponsesStreamState) wireError(err error) error {\n\treturn upstreamWireError(UpstreamGemini, http.StatusOK, err)\n}",
+			to:       "func (s *geminiResponsesStreamState) wireError(err error) error {\n\t_ = http.StatusOK\n\treturn upstreamWireError(UpstreamGemini, 0, err) // MUTANT\n}",
+			detector: "TestGeminiStreamUpstreamErrorClassificationDetectors", detectorID: "wireError",
+		},
+		{
+			name: "evict_000_evictLocked", pkg: "./internal/transcode", file: "internal/transcode/geminisignatures.go",
+			from:     "func (s *GeminiSignatureStore) evictLocked() {\n\tnow := s.now()",
+			to:       "func (s *GeminiSignatureStore) evictLocked() {\n\tnow := s.now().Add(100000 * time.Hour)",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "evictLocked",
+		},
+		{
+			name: "beginc_000_beginCall", pkg: "./internal/transcode", file: "internal/transcode/streamcall.go",
+			from:     "func (s *chatResponsesStreamState) beginCall() streamCallMark {\n\treturn streamCallMark{report: s.report.mark()}\n}",
+			to:       "func (s *chatResponsesStreamState) beginCall() streamCallMark {\n\tpanic(\"MUTANT\")\n}",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "beginCall",
+		},
+		{
+			name: "chaterr_000_ErrorEvent", pkg: "./internal/transcode", file: "internal/transcode/geministreamclient.go",
+			from:     "func (c *chatToGeminiConverter) ErrorEvent(err error) (frameEvent, bool) {\n\treturn geminiStreamErrorFrame(err)\n}\n\n// ConversionReport merges",
+			to:       "func (c *chatToGeminiConverter) ErrorEvent(err error) (frameEvent, bool) {\n\treturn frameEvent{}, false // MUTANT\n}\n\n// ConversionReport merges",
+			detector: "TestChatToGeminiConverterErrorEventDetector", detectorID: "ErrorEvent",
+		},
+		{
+			name: "unwrap_000_Unwrap", pkg: "./internal/transcode", file: "internal/transcode/flowlog.go",
+			from:     "func (t *teeResponseWriter) Unwrap() http.ResponseWriter { return t.w }",
+			to:       "func (t *teeResponseWriter) Unwrap() http.ResponseWriter { return nil }",
+			detector: "TestTeeResponseWriterUnwrapDetector", detectorID: "Unwrap",
+		},
+		{
+			name: "marker_000_isCanonicalPart", pkg: "./internal/transcode", file: "internal/transcode/ir.go",
+			from:     "func (CanonicalText) isCanonicalPart() {}",
+			to:       "func (CanonicalText) isCanonicalPart() { panic(\"MUTANT\") }",
+			detector: "TestCanonicalUnionMarkerInertnessDetectors", detectorID: "isCanonicalPart",
+		},
+		{
+			name: "marker_001_isCanonicalResponseI", pkg: "./internal/transcode", file: "internal/transcode/ir.go",
+			from:     "func (*CanonicalMessageItem) isCanonicalResponseItem() {}",
+			to:       "func (*CanonicalMessageItem) isCanonicalResponseItem() { panic(\"MUTANT\") }",
+			detector: "TestCanonicalUnionMarkerInertnessDetectors", detectorID: "isCanonicalResponseItem",
+		},
+		{
+			name: "marker_002_isInputContentPart", pkg: "./internal/transcode/wire/openairesponses", file: "internal/transcode/wire/openairesponses/input.go",
+			from:     "func (*OutputText) isInputContentPart() {}",
+			to:       "func (*OutputText) isInputContentPart() { panic(\"MUTANT\") }",
+			detector: "TestUnionMarkerInertnessDetectors", detectorID: "isInputContentPart",
+		},
+		{
+			name: "marker_003_isInputItem", pkg: "./internal/transcode/wire/openairesponses", file: "internal/transcode/wire/openairesponses/input.go",
+			from:     "func (*EasyInputMessage) isInputItem() {}",
+			to:       "func (*EasyInputMessage) isInputItem() { panic(\"MUTANT\") }",
+			detector: "TestUnionMarkerInertnessDetectors", detectorID: "isInputItem",
+		},
+		{
+			name: "marker_004_isOutputContentPart", pkg: "./internal/transcode/wire/openairesponses", file: "internal/transcode/wire/openairesponses/output.go",
+			from:     "func (*OutputText) isOutputContentPart() {}",
+			to:       "func (*OutputText) isOutputContentPart() { panic(\"MUTANT\") }",
+			detector: "TestUnionMarkerInertnessDetectors", detectorID: "isOutputContentPart",
+		},
+		{
+			name: "marker_005_isOutputItem", pkg: "./internal/transcode/wire/openairesponses", file: "internal/transcode/wire/openairesponses/output.go",
+			from:     "func (*OutputMessage) isOutputItem() {}",
+			to:       "func (*OutputMessage) isOutputItem() { panic(\"MUTANT\") }",
+			detector: "TestUnionMarkerInertnessDetectors", detectorID: "isOutputItem",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
@@ -7397,6 +7542,12 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
+	// A timeout is a harness failure, never a detection: a slow or hung
+	// mutant must not be silently counted as caught because the subprocess
+	// was killed. Treat it the same way as a compile failure below.
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("mutation %s timed out before a detector could run:\n%s", m.name, out)
+	}
 	// A mutation that prevents compilation is a harness error, never a
 	// detection: only a real behavioral test failure counts.
 	if err != nil && (strings.Contains(string(out), "build failed") ||
@@ -7404,6 +7555,10 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 		strings.Contains(string(out), "not enough arguments") ||
 		strings.Contains(string(out), "imported and not used") ||
 		strings.Contains(string(out), "declared and not used") ||
+		strings.Contains(string(out), "cannot use") ||
+		strings.Contains(string(out), "too many") ||
+		strings.Contains(string(out), "invalid operation") ||
+		strings.Contains(string(out), "missing return") ||
 		strings.Contains(string(out), "syntax error") ||
 		strings.Contains(string(out), "no required module provides package")) {
 		t.Fatalf("mutation %s did not compile: %v\n%s", m.name, err, out)
