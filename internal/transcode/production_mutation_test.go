@@ -6079,6 +6079,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "anthropicContentToCanonical",
 		},
 		{
+			name: "agg32_000", pkg: "./internal/transcode", file: "internal/transcode/messagesresponse.go",
+			from:     "\n\tif resp.StopReason == nil {",
+			to:       "\n\tif false && resp.StopReason == nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "messagesStop",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
