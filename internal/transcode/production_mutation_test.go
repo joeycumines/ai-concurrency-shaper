@@ -6145,6 +6145,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "applyMultiAgentPriming",
 		},
 		{
+			name: "agg37_000", pkg: "./internal/transcode", file: "internal/transcode/paralleltoolsdecision.go",
+			from:     "\n\tif request.ParallelTools == nil {",
+			to:       "\n\tif false && request.ParallelTools == nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "chargeParallelTools",
+		},
+		{
+			name: "agg37_001", pkg: "./internal/transcode", file: "internal/transcode/models.go",
+			from:     "\n\tif !found {",
+			to:       "\n\tif false && !found {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "ResolveProfile",
+		},
+		{
+			name: "agg37_002", pkg: "./internal/transcode", file: "internal/transcode/namespacetools.go",
+			from:     "\n\tif call.Namespace == \"\" {",
+			to:       "\n\tif false && call.Namespace == \"\" {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "wireName",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
