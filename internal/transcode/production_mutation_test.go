@@ -7069,6 +7069,30 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_WireShapes", detectorID: "BuildMappedURL",
 		},
 		{
+			name: "proxyctx_000", pkg: "./internal/proxy", file: "internal/proxy/native.go",
+			from:     "\treturn context.WithValue(ctx, nativeAliasKey{}, alias)",
+			to:       "\treturn ctx",
+			detector: "TestProxyContextDetectors", detectorID: "withNativeAlias",
+		},
+		{
+			name: "proxyctx_001", pkg: "./internal/proxy", file: "internal/proxy/native.go",
+			from:     "\talias, ok := ctx.Value(nativeAliasKey{}).(nativeAlias)",
+			to:       "\talias, ok := nativeAlias{}, false",
+			detector: "TestProxyContextDetectors", detectorID: "nativeAliasFromContext",
+		},
+		{
+			name: "proxyctx_002", pkg: "./internal/proxy", file: "internal/proxy/native.go",
+			from:     "\treturn context.WithValue(ctx, nativeMissKey{}, info)",
+			to:       "\treturn ctx",
+			detector: "TestProxyContextDetectors", detectorID: "withNativeMiss",
+		},
+		{
+			name: "proxyctx_003", pkg: "./internal/proxy", file: "internal/proxy/native.go",
+			from:     "\tinfo, ok := ctx.Value(nativeMissKey{}).(nativeMissInfo)",
+			to:       "\tinfo, ok := nativeMissInfo{}, false",
+			detector: "TestProxyContextDetectors", detectorID: "nativeMissFromContext",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",

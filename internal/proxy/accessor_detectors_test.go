@@ -35,3 +35,30 @@ func TestProxyAccessorDetectors(t *testing.T) {
 		t.Fatal("withUpstreamAttemptState returned nil context")
 	}
 }
+
+func TestProxyContextDetectors(t *testing.T) {
+	ctx := context.Background()
+	if _, ok := nativeAliasFromContext(ctx); ok {
+		t.Fatal("bare context reported a native alias")
+	}
+	alias := nativeAlias{surrogate: "alias-model", wire: "wire-model", protocol: transcode.NativeChat, respCap: 1024}
+	ctx = withNativeAlias(ctx, alias)
+	if got, ok := nativeAliasFromContext(ctx); !ok || got.surrogate != alias.surrogate {
+		t.Fatalf("withNativeAlias lost the alias: %+v %v", got, ok)
+	}
+	if _, ok := nativeMissFromContext(ctx); ok {
+		t.Fatal("bare context reported a native miss")
+	}
+	info := nativeMissInfo{clientModel: "test-model", via: transcode.NativeChat}
+	ctx = withNativeMiss(ctx, info)
+	if got, ok := nativeMissFromContext(ctx); !ok || got.clientModel != "test-model" {
+		t.Fatalf("withNativeMiss lost the miss: %+v %v", got, ok)
+	}
+	if got := withSwitchingProtocolsResponseBodyState(ctx); got == nil {
+		t.Fatal("withSwitchingProtocolsResponseBodyState returned nil")
+	}
+	up := withDownstreamUpgradeSupport(ctx, true)
+	if up == nil {
+		t.Fatal("withDownstreamUpgradeSupport returned nil")
+	}
+}
