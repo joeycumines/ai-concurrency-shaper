@@ -226,3 +226,32 @@ func TestHelperDetectors_ErrorAndItemClassification(t *testing.T) {
 		t.Fatalf("staticSecretSource.Secret = %q %v", got, err)
 	}
 }
+
+func TestHelperDetectors_IRMarkersAndSSE(t *testing.T) {
+	// canonical part/item interface markers must be implemented by the right types.
+	var p any = CanonicalText{Text: "x"}
+	if _, ok := p.(interface{ isCanonicalPart() }); !ok {
+		t.Fatal("CanonicalText lost its part marker")
+	}
+	var item any = &CanonicalMessageItem{}
+	if _, ok := item.(interface{ isCanonicalResponseItem() }); !ok {
+		t.Fatal("CanonicalMessageItem lost its item marker")
+	}
+	// SSE bound error message names the bound.
+	if e := (&SSEBoundError{Bound: 123}).Error(); e != "SSE frame exceeds the maximum size of 123 bytes" {
+		t.Fatalf("SSEBoundError.Error = %q", e)
+	}
+	// signing error preserves its cause.
+	cause := errors.New("sign failure")
+	if se := (&SigningError{Cause: cause}); !errors.Is(se, cause) {
+		t.Fatal("SigningError lost its cause")
+	}
+	// gemini signature key must be non-empty and distinct across scopes.
+	if got := geminiSignatureKey("a", "b"); got != "a\x00b" {
+		t.Fatalf("geminiSignatureKey = %q, want scope-prefixed", got)
+	}
+	// plain tool names maps function names only.
+	if got := plainToolNames(nil); len(got) != 0 {
+		t.Fatalf("plainToolNames(nil) = %v", got)
+	}
+}

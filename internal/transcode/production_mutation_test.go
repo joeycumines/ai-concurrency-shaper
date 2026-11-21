@@ -7117,6 +7117,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_ErrorAndItemClassification", detectorID: "isGeminiReasoningItem",
 		},
 		{
+			name: "markdet_000", pkg: "./internal/transcode", file: "internal/transcode/geminisignatures.go",
+			from:     "\treturn scope + \"\\x00\" + callID",
+			to:       "\treturn scope + callID",
+			detector: "TestHelperDetectors_IRMarkersAndSSE", detectorID: "geminiSignatureKey",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
