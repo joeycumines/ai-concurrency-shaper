@@ -6577,6 +6577,36 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Flush",
 		},
 		{
+			name: "struct6_000", pkg: "./internal/transcode", file: "internal/transcode/geminirequest.go",
+			from:     "\n\t\tpolicy:  policy,",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "newGeminiDecoder",
+		},
+		{
+			name: "struct6_001", pkg: "./internal/proxy", file: "internal/proxy/recorder.go",
+			from:     "\n\tr.upstreamStatusOverride = code",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "recordCommittedFailure",
+		},
+		{
+			name: "struct6_002", pkg: "./internal/proxy", file: "internal/proxy/transcodedispatcher.go",
+			from:     "\n\tcase transcode.UpstreamMessages:",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "upstreamDialect",
+		},
+		{
+			name: "struct6_003", pkg: "./internal/proxy", file: "internal/proxy/transcodedispatcher.go",
+			from:     "\n\tcase transcode.ClientGemini:",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "clientOwnDialect",
+		},
+		{
+			name: "struct6_004", pkg: "./internal/proxy", file: "internal/proxy/transcodedispatcher.go",
+			from:     "\n\tslices.Sort(dialects)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "ambiguousProfileRefusal",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
