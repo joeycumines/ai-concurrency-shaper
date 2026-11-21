@@ -6835,6 +6835,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "WithRequestSigner",
 		},
 		{
+			name: "third6_000", pkg: "./internal/transcode", file: "internal/transcode/stream_writer.go",
+			from:     "return &sealedSSEWriter{dst: dst}",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "newSealedSSEWriter",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
