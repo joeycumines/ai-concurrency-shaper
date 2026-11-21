@@ -6823,6 +6823,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "newGeminiToAnthropicConverter",
 		},
 		{
+			name: "third5_000", pkg: "./internal/transcode", file: "internal/transcode/outcome.go",
+			from:     "return context.WithValue(ctx, committedStreamContextKey{}, true)",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "WithCommittedStreamContext",
+		},
+		{
+			name: "third5_001", pkg: "./internal/transcode", file: "internal/transcode/signing_transport.go",
+			from:     "return context.WithValue(ctx, signerContextKey{}, signer)",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "WithRequestSigner",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
