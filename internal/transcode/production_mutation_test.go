@@ -7231,6 +7231,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "detectRetryTransport",
 		},
 		{
+			name: "markrecv_000", pkg: "./internal/transcode/wire/openairesponses", file: "internal/transcode/wire/openairesponses/input.go",
+			from:     "func (InputText) isInputContentPart() {}",
+			to:       "func (*InputText) isInputContentPart() {}",
+			detector: "TestUnionMarkerDetectors", detectorID: "InputContentPart",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
