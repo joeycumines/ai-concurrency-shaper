@@ -6199,6 +6199,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "chargePosition",
 		},
 		{
+			name: "agg39_000", pkg: "./internal/transcode", file: "internal/transcode/requestpositions.go",
+			from:     "\n\tif len(contributing) <= 1 {",
+			to:       "\n\tif false && len(contributing) <= 1 {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "chargeSystemTurnJoin",
+		},
+		{
+			name: "agg39_001", pkg: "./internal/transcode", file: "internal/transcode/namespacetools.go",
+			from:     "\n\tif len(out) == 0 {",
+			to:       "\n\tif false && len(out) == 0 {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "flattenNamespaceTool",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
