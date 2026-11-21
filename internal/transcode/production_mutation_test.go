@@ -6979,6 +6979,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectorNullString", detectorID: "MarshalJSON",
 		},
 		{
+			name: "clonedet_000", pkg: "./internal/transcode", file: "internal/transcode/handler.go",
+			from:     "\treturn out\n}\n\n// cloneModelMapValues",
+			to:       "\treturn allowed\n}\n\n// cloneModelMapValues",
+			detector: "TestHelperDetectors_Clones", detectorID: "cloneLossSet",
+		},
+		{
+			name: "clonedet_001", pkg: "./internal/transcode", file: "internal/transcode/handler.go",
+			from:     "\tm.Exact = cloneModelMappings(m.Exact)",
+			to:       "\t_ = m.Exact",
+			detector: "TestHelperDetectors_Clones", detectorID: "cloneModelMapValues",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
