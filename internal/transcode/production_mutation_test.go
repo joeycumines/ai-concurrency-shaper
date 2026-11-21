@@ -6679,6 +6679,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Record",
 		},
 		{
+			name: "struct12_000", pkg: "./internal/transcode", file: "internal/transcode/responsesrequestrender.go",
+			from:     "\n\tcase CanonicalImage, CanonicalDocument:",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "loseSystemPart",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
