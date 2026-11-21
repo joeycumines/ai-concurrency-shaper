@@ -197,3 +197,32 @@ func TestHelperDetectors_WireShapes(t *testing.T) {
 		t.Fatalf("BuildMappedURL = %v %v", mapped, err)
 	}
 }
+
+func TestHelperDetectors_ErrorAndItemClassification(t *testing.T) {
+	// SSE bound errors are classified as upstream body failures.
+	if !isSSEBoundError(&SSEBoundError{Bound: 10}) {
+		t.Fatal("isSSEBoundError missed a bound error")
+	}
+	if isSSEBoundError(errors.New("other")) {
+		t.Fatal("isSSEBoundError accepted a non-bound error")
+	}
+	// reasoning item classification must use the concrete item type.
+	if isGeminiReasoningItem(&openResponsesItem{}) {
+		t.Fatal("empty item classified as reasoning")
+	}
+	if !isGeminiReasoningItem(&openResponsesItem{item: &ResponsesReasoningOutputItem{}}) {
+		t.Fatal("reasoning item not classified as reasoning")
+	}
+	// Gemini schema conversion rejects unknown members and maps known types.
+	if _, err := ConvertGeminiSchema(json.RawMessage(`{"bad":1}`)); err == nil {
+		t.Fatal("ConvertGeminiSchema accepted an unknown member")
+	}
+	if out, err := ConvertGeminiSchema(json.RawMessage(`{"type":"STRING"}`)); err != nil || !strings.Contains(string(out), "type") {
+		t.Fatalf("ConvertGeminiSchema = %s %v", out, err)
+	}
+	// static secret returns the configured value.
+	s := staticSecretSource("secret")
+	if got, err := s.Secret(context.Background()); err != nil || got != "secret" {
+		t.Fatalf("staticSecretSource.Secret = %q %v", got, err)
+	}
+}

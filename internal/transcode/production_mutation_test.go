@@ -7099,6 +7099,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestProxyRetryDetector", detectorID: "SuppressFailedCloseComment",
 		},
 		{
+			name: "classdet_000", pkg: "./internal/transcode", file: "internal/transcode/auth.go",
+			from:     "\treturn string(s), nil",
+			to:       "\treturn \"\", nil",
+			detector: "TestHelperDetectors_ErrorAndItemClassification", detectorID: "Secret",
+		},
+		{
+			name: "classdet_001", pkg: "./internal/transcode", file: "internal/transcode/stream_run.go",
+			from:     "\tvar boundErr *SSEBoundError\n\treturn errors.As(err, &boundErr)",
+			to:       "\tvar boundErr *SSEBoundError\n\t_ = errors.As(err, &boundErr)\n\treturn false",
+			detector: "TestHelperDetectors_ErrorAndItemClassification", detectorID: "isSSEBoundError",
+		},
+		{
+			name: "classdet_002", pkg: "./internal/transcode", file: "internal/transcode/geministreamupstream.go",
+			from:     "\t_, ok := item.item.(*ResponsesReasoningOutputItem)\n\treturn ok",
+			to:       "\t_, ok := item.item.(*ResponsesReasoningOutputItem)\n\t_ = ok\n\treturn false",
+			detector: "TestHelperDetectors_ErrorAndItemClassification", detectorID: "isGeminiReasoningItem",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
