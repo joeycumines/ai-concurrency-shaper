@@ -6697,6 +6697,36 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "canonicalRoleFromResponsesInputRole",
 		},
 		{
+			name: "struct15_000", pkg: "./internal/transcode", file: "internal/transcode/messagesstreamupstream.go",
+			from:     "\n\t\tStatus:            status,",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "envelope",
+		},
+		{
+			name: "struct15_001", pkg: "./internal/transcode", file: "internal/transcode/responsesrequestrender.go",
+			from:     "\n\tdefault:",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "responsesInputRoleFromCanonical",
+		},
+		{
+			name: "struct15_002", pkg: "./internal/transcode", file: "internal/transcode/handlererrors.go",
+			from:     "\n\t\tUpstreamFailure:   true,",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "writeUpstreamSemanticFailure",
+		},
+		{
+			name: "struct15_003", pkg: "./internal/transcode", file: "internal/transcode/stream_writer.go",
+			from:     "\n\tw.stopping.Store(true)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "StopAccepting",
+		},
+		{
+			name: "struct15_004", pkg: "./internal/transcode", file: "internal/transcode/stream_run.go",
+			from:     "\n\t\trequestEOF: http.NoBody,",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "runTranslatedStream",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
