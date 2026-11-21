@@ -7129,6 +7129,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_Wrappers", detectorID: "wrapUpstreamBody",
 		},
 		{
+			name: "finaldet_000", pkg: "./internal/transcode", file: "internal/transcode/outcome.go",
+			from:     "\tcommitted, _ := ctx.Value(committedStreamContextKey{}).(bool)\n\treturn committed",
+			to:       "\t_, _ = ctx.Value(committedStreamContextKey{}).(bool)\n\treturn false",
+			detector: "TestHelperDetectors_FinalPureBatch", detectorID: "CommittedStreamFromContext",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",

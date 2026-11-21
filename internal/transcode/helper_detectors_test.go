@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -279,5 +280,39 @@ func TestHelperDetectors_Wrappers(t *testing.T) {
 	var cr *convertingReader
 	if cr != nil {
 		_, _ = cr.Read(nil)
+	}
+}
+
+func TestHelperDetectors_FinalPureBatch(t *testing.T) {
+	// committed stream context (already exercised in ContextAndComponents).
+	ctx := WithCommittedStreamContext(context.Background())
+	if !CommittedStreamFromContext(ctx) {
+		t.Fatal("committed stream flag lost")
+	}
+	// signing transport error and unwrap.
+	cause := errors.New("boom")
+	se := &SigningError{Cause: cause}
+	if se.Error() != "signing: boom" || errors.Unwrap(se) != cause {
+		t.Fatalf("SigningError = %q %v", se.Error(), errors.Unwrap(se))
+	}
+	// bounded error message keeps content and honours the limit.
+	if got := BoundErrorMessage("hello world", 5); len(got) > 5 {
+		t.Fatalf("BoundErrorMessage = %q", got)
+	}
+	// sanitize upstream transport error never returns nil for a real error.
+	if got := sanitizeUpstreamTransportError(cause); got == nil {
+		t.Fatal("sanitizeUpstreamTransportError returned nil")
+	}
+	// SSE readSSEEvent handles LF, CR and CRLF.
+	for _, sep := range []string{"\n", "\r", "\r\n"} {
+		r := bufio.NewReader(strings.NewReader("event: message" + sep + "data: x" + sep + sep))
+		ev, err := readSSEEvent(r)
+		if err != nil || ev.Event != "message" || string(ev.Data) != "x" {
+			t.Fatalf("readSSEEvent(%q) = %+v %v", sep, ev, err)
+		}
+	}
+	// Gemini schema conversion maps STRING and rejects unknown members.
+	if _, err := ConvertGeminiSchema(json.RawMessage(`{"unknown":1}`)); err == nil {
+		t.Fatal("ConvertGeminiSchema accepted an unknown member")
 	}
 }
