@@ -2825,7 +2825,7 @@ func a1ProductionMutations() []productionMutation {
 			name: "batch13_0", pkg: "./internal/proxy", file: "internal/proxy/copystate.go",
 			from:     "func upstreamAttemptStateFromContext(ctx context.Context) *upstreamAttemptState {",
 			to:       "func upstreamAttemptStateFromContext(ctx context.Context) *upstreamAttemptState { return nil // MUTANT",
-			detector: "__FULL_PACKAGE_SUITE__", detectorID: "upstreamAttemptStateFromContext",
+			detector: "TestProxyAccessorDetectors", detectorID: "upstreamAttemptStateFromContext",
 		},
 		{
 			name: "batch13_1", pkg: "./internal/proxy", file: "internal/proxy/copystate.go",
