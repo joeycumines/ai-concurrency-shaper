@@ -62,3 +62,17 @@ func TestProxyContextDetectors(t *testing.T) {
 		t.Fatal("withDownstreamUpgradeSupport returned nil")
 	}
 }
+
+func TestProxyRetryDetector(t *testing.T) {
+	if got := detectRetryTransport(nil); got.found || got.breaker != nil {
+		t.Fatalf("detectRetryTransport(nil) = %+v", got)
+	}
+	rec := &statusRecorder{}
+	if rec.dialectErrorFramed {
+		t.Fatal("fresh recorder should not be framed")
+	}
+	rec.SuppressFailedCloseComment()
+	if !rec.dialectErrorFramed {
+		t.Fatal("SuppressFailedCloseComment did not set the flag")
+	}
+}

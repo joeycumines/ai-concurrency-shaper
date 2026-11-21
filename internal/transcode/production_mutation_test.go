@@ -7093,6 +7093,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestProxyContextDetectors", detectorID: "nativeMissFromContext",
 		},
 		{
+			name: "proxyretry_000", pkg: "./internal/proxy", file: "internal/proxy/recorder.go",
+			from:     "func (r *statusRecorder) SuppressFailedCloseComment() { r.dialectErrorFramed = true }",
+			to:       "func (r *statusRecorder) SuppressFailedCloseComment() {}",
+			detector: "TestProxyRetryDetector", detectorID: "SuppressFailedCloseComment",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
