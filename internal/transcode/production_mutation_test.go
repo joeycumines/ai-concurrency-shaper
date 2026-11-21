@@ -7153,6 +7153,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_FinalPureBatch", detectorID: "Unwrap",
 		},
 		{
+			name: "fullfinal_000", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/null_string.go",
+			from:     "return data[start:end]",
+			to:       "return nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "trimSpaceJSON",
+		},
+		{
+			name: "fullfinal_001", pkg: "./internal/transcode", file: "internal/transcode/sse.go",
+			from:     "\"frame\"",
+			to:       "\"MUTANT\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Error",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
