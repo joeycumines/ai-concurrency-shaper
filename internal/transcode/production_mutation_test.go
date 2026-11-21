@@ -5887,6 +5887,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "decodeGeminiResponse",
 		},
 		{
+			name: "agg13_000", pkg: "./internal/transcode", file: "internal/transcode/geminiresponserender.go",
+			from:     "\n\tif response.Status == CanonicalResponseFailed {",
+			to:       "\n\tif false && response.Status == CanonicalResponseFailed {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "RenderGeminiResponse",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
