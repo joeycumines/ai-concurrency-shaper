@@ -6727,6 +6727,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "runTranslatedStream",
 		},
 		{
+			name: "struct16_000", pkg: "./internal/transcode", file: "internal/transcode/streamcall.go",
+			from:     "\n\ts.report.restore(m.report)",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "rollbackCall",
+		},
+		{
+			name: "struct16_001", pkg: "./internal/transcode", file: "internal/transcode/streamcall.go",
+			from:     "\n\tg.admit = admit",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "installDelivery",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
