@@ -5893,6 +5893,30 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "RenderGeminiResponse",
 		},
 		{
+			name: "agg14_000", pkg: "./internal/transcode", file: "internal/transcode/geminiresponserender.go",
+			from:     "\n\t\tif !context.GeminiIncludeThoughts {",
+			to:       "\n\t\tif false && !context.GeminiIncludeThoughts {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "geminiOutputPart",
+		},
+		{
+			name: "agg14_001", pkg: "./internal/transcode", file: "internal/transcode/geminiresponserender.go",
+			from:     "\"MAX_TOKENS\"",
+			to:       "\"MUTANT_MAX_TOKENS\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "geminiFinishReason",
+		},
+		{
+			name: "agg14_002", pkg: "./internal/transcode", file: "internal/transcode/geminiresponserender.go",
+			from:     "\n\tif usage.Unknown() {",
+			to:       "\n\tif false && usage.Unknown() {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "geminiResponseUsage",
+		},
+		{
+			name: "agg14_003", pkg: "./internal/transcode", file: "internal/transcode/geminiresponserender.go",
+			from:     "\n\t\t\t\tif err != nil {",
+			to:       "\n\t\t\t\tif false && err != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "geminiResponseParts",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
