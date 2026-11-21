@@ -5755,6 +5755,30 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "messageStart",
 		},
 		{
+			name: "agg7_000", pkg: "./internal/proxy", file: "internal/proxy/new.go",
+			from:     "\n\tif cfg.authPolicy != nil {",
+			to:       "\n\tif false && cfg.authPolicy != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "New",
+		},
+		{
+			name: "agg7_001", pkg: "./internal/proxy", file: "internal/proxy/transportchain.go",
+			from:     "!= nil",
+			to:       "== nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "RoundTrip",
+		},
+		{
+			name: "agg7_002", pkg: "./internal/transcode", file: "internal/transcode/anthropicresponsesterminal.go",
+			from:     "return false",
+			to:       "return true",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "outputHasFunctionCalls",
+		},
+		{
+			name: "agg7_003", pkg: "./internal/transcode", file: "internal/transcode/chatstreamdelta.go",
+			from:     "\n\tif item.openPartIndex >= 0 && item.openPartIndex < int64(len(message.Content)) {",
+			to:       "\n\tif false && item.openPartIndex >= 0 && item.openPartIndex < int64(len(message.Content)) {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "openMessageItemForPartWithEvents",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
