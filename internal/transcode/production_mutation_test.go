@@ -6877,6 +6877,36 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "rawQueryPairs",
 		},
 		{
+			name: "fourth3_000", pkg: "./internal/transcode", file: "internal/transcode/stream_adapter.go",
+			from:     "==",
+			to:       "!=",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "isResponsesDoneSentinel",
+		},
+		{
+			name: "fourth3_001", pkg: "./internal/transcode", file: "internal/transcode/stream_writer.go",
+			from:     "return err",
+			to:       "return nil\n\t// MUTANT early",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "flushResponse",
+		},
+		{
+			name: "fourth3_002", pkg: "./internal/transcode/wire/openairesponses", file: "internal/transcode/wire/openairesponses/response.go",
+			from:     "!=",
+			to:       "==",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "MarshalJSON",
+		},
+		{
+			name: "fourth3_003", pkg: "./internal/transcode", file: "internal/transcode/stream_budget.go",
+			from:     ">=",
+			to:       ">",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "addPart",
+		},
+		{
+			name: "fourth3_004", pkg: "./internal/transcode/wire/openairesponses", file: "internal/transcode/wire/openairesponses/response.go",
+			from:     "!=",
+			to:       "==",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "UnmarshalJSON",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
