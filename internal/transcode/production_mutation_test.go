@@ -6655,6 +6655,30 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "completionCounter",
 		},
 		{
+			name: "struct11_000", pkg: "./internal/transcode", file: "internal/transcode/messagesrequest.go",
+			from:     "\n\tcase \"auto\":",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "messagesToolChoice",
+		},
+		{
+			name: "struct11_001", pkg: "./internal/transcode", file: "internal/transcode/opencode.go",
+			from:     "\n\tcase ClientGemini:",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "clientProtocolToNative",
+		},
+		{
+			name: "struct11_002", pkg: "./internal/transcode", file: "internal/transcode/handlererrors.go",
+			from:     "\n\t\tupstreamFailure = true",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "writeDialectHTTPError",
+		},
+		{
+			name: "struct11_003", pkg: "./internal/transcode", file: "internal/transcode/outcome.go",
+			from:     "\n\t\ts.outcome = outcome",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Record",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
