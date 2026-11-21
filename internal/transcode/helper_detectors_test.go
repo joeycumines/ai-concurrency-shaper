@@ -1,14 +1,17 @@
 package transcode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"math"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openairesponses"
 )
 
 // Direct behavioral detectors for small production helpers whose output is
@@ -150,5 +153,47 @@ func TestHelperDetectors_WireAndSchema(t *testing.T) {
 	// trimSpaceJSON removes JSON whitespace only.
 	if got := string(wire.TrimSpace([]byte(" \n\t{}\r "))); got != "{}" {
 		t.Fatalf("wire.TrimSpace = %q", got)
+	}
+}
+
+func TestHelperDetectors_ContextAndComponents(t *testing.T) {
+	// committed stream context flag round-trip.
+	if CommittedStreamFromContext(context.Background()) {
+		t.Fatal("unmarked context reported committed stream")
+	}
+	ctx := WithCommittedStreamContext(context.Background())
+	if !CommittedStreamFromContext(ctx) {
+		t.Fatal("WithCommittedStreamContext lost the flag")
+	}
+	// signatures are keyed by scope and call id, distinct for distinct inputs.
+	k1 := geminiSignatureKey("chat", "call-1")
+	k2 := geminiSignatureKey("chat", "call-2")
+	if k1 == k2 || k1 == "" {
+		t.Fatalf("geminiSignatureKey collision: %q %q", k1, k2)
+	}
+	// plain tool names ignore non-function tools and preserve function names.
+	tools := []openairesponses.Tool{}
+	names := plainToolNames(tools)
+	if len(names) != 0 {
+		t.Fatalf("plainToolNames = %v for empty input", names)
+	}
+}
+
+func TestHelperDetectors_WireShapes(t *testing.T) {
+	// malformed query must be rejected.
+	if _, err := parseClientQuery("%zz"); err == nil {
+		t.Fatal("parseClientQuery accepted a malformed query")
+	}
+	// JSON string rendering must produce a quoted string.
+	var buf bytes.Buffer
+	writeJSONString(&buf, "hello")
+	if got := buf.String(); got != `"hello"` {
+		t.Fatalf("writeJSONString = %s", got)
+	}
+	// mapped URL keeps the upstream path and drops raw path.
+	base, _ := url.Parse("http://example.com/base")
+	mapped, err := BuildMappedURL(base, "/v1/messages", nil, nil)
+	if err != nil || mapped.Path != "/base/v1/messages" {
+		t.Fatalf("BuildMappedURL = %v %v", mapped, err)
 	}
 }

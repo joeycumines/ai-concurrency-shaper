@@ -7051,6 +7051,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_PureHelpers", detectorID: "saturatingUsageDifference",
 		},
 		{
+			name: "wireshape_000", pkg: "./internal/transcode", file: "internal/transcode/handlergemini.go",
+			from:     "\treturn nil, fmt.Errorf(\"%w: the query string is malformed\", errClientQueryParameter)",
+			to:       "\treturn query, nil",
+			detector: "TestHelperDetectors_WireShapes", detectorID: "parseClientQuery",
+		},
+		{
+			name: "wireshape_001", pkg: "./internal/transcode", file: "internal/transcode/schema_bounds.go",
+			from:     "\tencoded, _ := json.Marshal(value)",
+			to:       "\tencoded := []byte(`\"MUTANT\"`)",
+			detector: "TestHelperDetectors_WireShapes", detectorID: "writeJSONString",
+		},
+		{
+			name: "wireshape_002", pkg: "./internal/transcode", file: "internal/transcode/headers.go",
+			from:     "\tout.Path = joined",
+			to:       "\tout.Path = \"/MUTANT\"",
+			detector: "TestHelperDetectors_WireShapes", detectorID: "BuildMappedURL",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
