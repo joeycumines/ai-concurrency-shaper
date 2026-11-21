@@ -5965,6 +5965,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "continuityTurns",
 		},
 		{
+			name: "agg21_000", pkg: "./internal/transcode", file: "internal/transcode/geministreamupstream.go",
+			from:     "\n\tif chunk.Error != nil {",
+			to:       "\n\tif false && chunk.Error != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "convertChunk",
+		},
+		{
+			name: "agg21_001", pkg: "./internal/transcode", file: "internal/transcode/geministreamitems.go",
+			from:     "\n\tif item.openPartIndex >= 0 && len(message.Content) > int(item.openPartIndex) {",
+			to:       "\n\tif false && item.openPartIndex >= 0 && len(message.Content) > int(item.openPartIndex) {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "emitTextDelta",
+		},
+		{
+			name: "agg21_002", pkg: "./internal/transcode", file: "internal/transcode/handler.go",
+			from:     "!= nil",
+			to:       "== nil",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "cloneMapping",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
