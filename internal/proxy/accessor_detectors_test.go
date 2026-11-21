@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/journal"
@@ -28,11 +29,26 @@ func TestProxyAccessorDetectors(t *testing.T) {
 		t.Fatal("HandlerForRouteKey lost a mapped handler")
 	}
 	ctx := context.Background()
-	if got := withCopyErrorState(ctx, nil); got == nil {
-		t.Fatal("withCopyErrorState returned nil context")
+	cs := &copyErrorState{}
+	cctx := withCopyErrorState(ctx, cs)
+	if copyErrorStateFromContext(cctx) != cs {
+		t.Fatal("withCopyErrorState lost the state")
 	}
-	if got := withUpstreamAttemptState(ctx, &upstreamAttemptState{}); got == nil {
-		t.Fatal("withUpstreamAttemptState returned nil context")
+	us := &upstreamAttemptState{}
+	uctx := withUpstreamAttemptState(ctx, us)
+	if upstreamAttemptStateFromContext(uctx) != us {
+		t.Fatal("withUpstreamAttemptState lost the state")
+	}
+	if got := switchingProtocolsResponseBodyStateFromContext(withSwitchingProtocolsResponseBodyState(ctx)); got == nil {
+		t.Fatal("switching protocols response body state lost")
+	}
+	if !downstreamCanHijackFromContext(withDownstreamUpgradeSupport(ctx, true)) {
+		t.Fatal("downstream upgrade support lost")
+	}
+	p2 := &Proxy{geminiRoutes: true}
+	r := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:generateContent", nil)
+	if got := p2.statsRouteKey(r); got != "/v1beta/models/{model}:generateContent" {
+		t.Fatalf("statsRouteKey = %q", got)
 	}
 }
 

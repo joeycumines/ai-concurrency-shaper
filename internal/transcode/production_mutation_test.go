@@ -7177,6 +7177,30 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_FinalBehavior", detectorID: "ConvertGeminiSchema",
 		},
 		{
+			name: "proxystrong_000", pkg: "./internal/proxy", file: "internal/proxy/copystate.go",
+			from:     "\treturn context.WithValue(ctx, copyErrorStateKey, state)",
+			to:       "\treturn ctx",
+			detector: "TestProxyAccessorDetectors", detectorID: "withCopyErrorState",
+		},
+		{
+			name: "proxystrong_001", pkg: "./internal/proxy", file: "internal/proxy/copystate.go",
+			from:     "\treturn context.WithValue(ctx, upstreamAttemptStateKey, state)",
+			to:       "\treturn ctx",
+			detector: "TestProxyAccessorDetectors", detectorID: "withUpstreamAttemptState",
+		},
+		{
+			name: "proxystrong_002", pkg: "./internal/proxy", file: "internal/proxy/upgrade.go",
+			from:     "\treturn context.WithValue(ctx, switchingProtocolsResponseBodyStateKey, &switchingProtocolsResponseBodyState{})",
+			to:       "\treturn ctx",
+			detector: "TestProxyAccessorDetectors", detectorID: "withSwitchingProtocolsResponseBodyState",
+		},
+		{
+			name: "proxystrong_003", pkg: "./internal/proxy", file: "internal/proxy/upgrade.go",
+			from:     "\treturn context.WithValue(ctx, downstreamUpgradeSupportKey, canHijack)",
+			to:       "\treturn ctx",
+			detector: "TestProxyAccessorDetectors", detectorID: "withDownstreamUpgradeSupport",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
