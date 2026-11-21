@@ -6019,6 +6019,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "readRequestBody",
 		},
 		{
+			name: "agg27_000", pkg: "./internal/transcode", file: "internal/transcode/handlergemini.go",
+			from:     "\"access_token\"",
+			to:       "\"MUTANT_access_token\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "HasQueryCredential",
+		},
+		{
+			name: "agg27_001", pkg: "./internal/transcode", file: "internal/transcode/handlerresponse.go",
+			from:     "\n\t\t\tif err != nil {",
+			to:       "\n\t\t\tif false && err != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "convertResponse",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
