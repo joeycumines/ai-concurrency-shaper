@@ -7201,6 +7201,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestProxyAccessorDetectors", detectorID: "withDownstreamUpgradeSupport",
 		},
 		{
+			name: "wirefull_000", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/object.go",
+			from:     "\treturn json.Marshal(f.Value)",
+			to:       "\treturn json.Marshal(\"MUTANT\")",
+			detector: "TestHelperDetectorWireObjectFull", detectorID: "MarshalJSON",
+		},
+		{
+			name: "wirefull_001", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/object.go",
+			from:     "\treturn dec.Token()",
+			to:       "\treturn nil, nil",
+			detector: "TestHelperDetectorWireObjectFull", detectorID: "walkToken",
+		},
+		{
+			name: "wirefull_002", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/null_string.go",
+			from:     "\treturn json.Marshal(string(n))",
+			to:       "\treturn json.Marshal(\"MUTANT\")",
+			detector: "TestHelperDetectorNullStringFull", detectorID: "MarshalJSON",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",

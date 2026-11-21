@@ -349,3 +349,22 @@ func TestHelperDetectorWireObject(t *testing.T) {
 		t.Fatalf("TrimSpace = %q", got)
 	}
 }
+
+func TestHelperDetectorWireObjectFull(t *testing.T) {
+	// Field.MarshalJSON renders the value, not the presence flag.
+	f := Field[string]{Value: "hello", Present: true}
+	out, err := f.MarshalJSON()
+	if err != nil || string(out) != `"hello"` {
+		t.Fatalf("Field.MarshalJSON = %s %v", out, err)
+	}
+	// walkToken returns decoder tokens in order.
+	dec := json.NewDecoder(strings.NewReader(`{"a":1}`))
+	tok, err := walkToken(dec)
+	if err != nil || tok != json.Delim('{') {
+		t.Fatalf("walkToken = %v %v", tok, err)
+	}
+	tok, err = walkToken(dec)
+	if err != nil || tok != "a" {
+		t.Fatalf("walkToken key = %v %v", tok, err)
+	}
+}
