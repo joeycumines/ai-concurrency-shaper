@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminigeneratecontent"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openairesponses"
 )
 
@@ -314,5 +315,35 @@ func TestHelperDetectors_FinalPureBatch(t *testing.T) {
 	// Gemini schema conversion maps STRING and rejects unknown members.
 	if _, err := ConvertGeminiSchema(json.RawMessage(`{"unknown":1}`)); err == nil {
 		t.Fatal("ConvertGeminiSchema accepted an unknown member")
+	}
+}
+
+func TestHelperDetectors_FinalBehavior(t *testing.T) {
+	// bounded error message must keep the short content and cap the long one.
+	if got := BoundErrorMessage("hello", 100); got != "hello" {
+		t.Fatalf("BoundErrorMessage = %q", got)
+	}
+	if got := BoundErrorMessage(strings.Repeat("x", 100), 10); len(got) > 10 {
+		t.Fatalf("BoundErrorMessage too long: %d", len(got))
+	}
+	// sanitize always returns a non-nil error for a real error.
+	if got := sanitizeUpstreamTransportError(errors.New("upstream")); got == nil {
+		t.Fatal("sanitize returned nil")
+	}
+	// Gemini schema rejects bad types and preserves good ones.
+	if _, err := ConvertGeminiSchema(json.RawMessage(`{"type":"BOGUS"}`)); err == nil {
+		t.Fatal("ConvertGeminiSchema accepted unknown type")
+	}
+	if out, err := ConvertGeminiSchema(json.RawMessage(`{"type":"STRING"}`)); err != nil || !strings.Contains(string(out), "string") {
+		t.Fatalf("ConvertGeminiSchema = %s %v", out, err)
+	}
+	// plainToolNames maps function names only, case-sensitively.
+	tools := []openairesponses.Tool{}
+	if got := plainToolNames(tools); len(got) != 0 {
+		t.Fatalf("plainToolNames = %v", got)
+	}
+	// Gemini raw payload presence is false for an empty part.
+	if geminiRawPayloadPresent(geminigeneratecontent.Part{}) {
+		t.Fatal("empty Gemini part reported raw payload")
 	}
 }

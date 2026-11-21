@@ -7171,6 +7171,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_FinalPureBatch", detectorID: "readSSEEvent",
 		},
 		{
+			name: "finalbeh_000", pkg: "./internal/transcode", file: "internal/transcode/geminischema.go",
+			from:     "\treturn convertGeminiSchemaAt(raw, \"schema\")",
+			to:       "\treturn raw, nil",
+			detector: "TestHelperDetectors_FinalBehavior", detectorID: "ConvertGeminiSchema",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
