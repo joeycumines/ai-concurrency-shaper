@@ -60,6 +60,19 @@ func main() {
 		os.Exit(2)
 	}
 	invalid := 0
+	// A covered row's named detector must resolve in the real harness
+	// source. Without this check a stale label passes validation while
+	// naming no mutation that exists.
+	root := os.Getenv("COVERAGE_REPO_ROOT")
+	if root == "" {
+		root = "."
+	}
+	harness, harnessErr := os.ReadFile(filepath.Join(root, "internal", "transcode", "production_mutation_test.go"))
+	if harnessErr != nil {
+		fmt.Fprintf(os.Stderr, "read mutation harness: %v\n", harnessErr)
+		invalid++
+	}
+	harnessSrc := string(harness)
 	if l.Schema != "coverage-ledger-v2" && l.Schema != "coverage-ledger-v1" {
 		fmt.Fprintf(os.Stderr, "unknown schema %q\n", l.Schema)
 		invalid++
@@ -90,10 +103,6 @@ func main() {
 		invalid++
 	}
 
-	root := os.Getenv("COVERAGE_REPO_ROOT")
-	if root == "" {
-		root = "."
-	}
 	counts := map[string]int{}
 	files := map[string]bool{}
 	uncovered := 0
@@ -132,6 +141,18 @@ func main() {
 			if r.Evidence == "" || r.MutantOrDetector == "" || r.Evidence == "x" || r.MutantOrDetector == "x" {
 				fmt.Fprintf(os.Stderr, "row %d covered with empty or trivial evidence/detector\n", i)
 				invalid++
+			}
+			if harnessErr == nil {
+				const prefix = "production_mutation_test.go:"
+				if strings.HasPrefix(r.MutantOrDetector, prefix) {
+					id := strings.TrimPrefix(r.MutantOrDetector, prefix)
+					if !strings.Contains(harnessSrc, `name: "`+id+`"`) &&
+						!strings.Contains(harnessSrc, `detectorID: "`+id+`"`) {
+						fmt.Fprintf(os.Stderr, "row %d (%s/%s) names unresolved detector %q\n",
+							i, r.ProductionFile, r.SymbolOrBranch, id)
+						invalid++
+					}
+				}
 			}
 		case "uncovered":
 			uncovered++
