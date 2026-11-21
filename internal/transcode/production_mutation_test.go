@@ -7165,6 +7165,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Error",
 		},
 		{
+			name: "behfinal_000", pkg: "./internal/transcode", file: "internal/transcode/sse.go",
+			from:     "\treturn readSSEEventLimited(r, maxSSELineBytes, maxSSEFrameBytes)",
+			to:       "\treturn readSSEEventLimited(r, 1, 1)",
+			detector: "TestHelperDetectors_FinalPureBatch", detectorID: "readSSEEvent",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
