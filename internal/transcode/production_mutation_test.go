@@ -5689,6 +5689,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "writeQueueRejected",
 		},
 		{
+			name: "agg3_000", pkg: "./internal/proxy", file: "internal/proxy/proxy.go",
+			from:     "\n\tif outcome.CircuitRejected {",
+			to:       "\n\tif false && outcome.CircuitRejected {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "serveTranscodeHandler",
+		},
+		{
+			name: "agg3_001", pkg: "./internal/proxy", file: "internal/proxy/roundtrip.go",
+			from:     "\n\tif resp != nil {",
+			to:       "\n\tif false && resp != nil {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "RoundTrip",
+		},
+		{
+			name: "agg3_002", pkg: "./internal/proxy", file: "internal/proxy/proxy.go",
+			from:     "== 0",
+			to:       "!= 0",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "lookupTranscodeHandlerKey",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
