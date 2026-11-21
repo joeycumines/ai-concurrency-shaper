@@ -7123,6 +7123,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_IRMarkersAndSSE", detectorID: "geminiSignatureKey",
 		},
 		{
+			name: "wrapdet_000", pkg: "./internal/transcode", file: "internal/transcode/flowlog.go",
+			from:     "\tif fl == nil {\n\t\treturn body\n\t}",
+			to:       "\tif false {\n\t\treturn body\n\t}",
+			detector: "TestHelperDetectors_Wrappers", detectorID: "wrapUpstreamBody",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",

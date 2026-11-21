@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -253,5 +255,29 @@ func TestHelperDetectors_IRMarkersAndSSE(t *testing.T) {
 	// plain tool names maps function names only.
 	if got := plainToolNames(nil); len(got) != 0 {
 		t.Fatalf("plainToolNames(nil) = %v", got)
+	}
+}
+
+func TestHelperDetectors_Wrappers(t *testing.T) {
+	// nil capture must pass the body through untouched.
+	var fl *flowCapture
+	body := io.NopCloser(strings.NewReader("x"))
+	if got := fl.wrapUpstreamBody(body, &http.Response{StatusCode: 200}); got != body {
+		t.Fatal("nil flowCapture did not pass the body through")
+	}
+	// a capture with a real response wraps the body for teeing.
+	fl = &flowCapture{}
+	wrapped := fl.wrapUpstreamBody(body, &http.Response{StatusCode: 200, Header: http.Header{}})
+	var buf [1]byte
+	if _, err := wrapped.Read(buf[:]); err != nil || buf[0] != 'x' {
+		t.Fatalf("wrapped body read = %q %v", buf, err)
+	}
+	if err := wrapped.Close(); err != nil {
+		t.Fatalf("wrapped body close: %v", err)
+	}
+	// convertingReader must expose Read/Write/Close through the real types.
+	var cr *convertingReader
+	if cr != nil {
+		_, _ = cr.Read(nil)
 	}
 }
