@@ -6991,6 +6991,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectors_Clones", detectorID: "cloneModelMapValues",
 		},
 		{
+			name: "clonedet2_000", pkg: "./internal/transcode", file: "internal/transcode/handler.go",
+			from:     "\tfor key := range s {\n\t\tout[key] = struct{}{}\n\t}\n\treturn out",
+			to:       "\tfor key := range s {\n\t\tout[key] = struct{}{}\n\t}\n\treturn s",
+			detector: "TestHelperDetectors_Clones", detectorID: "cloneQuerySet",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
