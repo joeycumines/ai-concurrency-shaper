@@ -6685,6 +6685,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "loseSystemPart",
 		},
 		{
+			name: "struct13_000", pkg: "./internal/transcode", file: "internal/transcode/stream_budget.go",
+			from:     "\n\t\teventsBudget:        maxStreamTotalEvents,",
+			to:       "\n\t\t// MUTANT: removed",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "newStreamBudget",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
