@@ -6913,6 +6913,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "addToolCall",
 		},
 		{
+			name: "fourth5_000", pkg: "./internal/transcode", file: "internal/transcode/messagesrequest.go",
+			from:     "!=",
+			to:       "==",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "messagesSource",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
