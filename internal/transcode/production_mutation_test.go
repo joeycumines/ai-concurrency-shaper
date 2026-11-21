@@ -6865,6 +6865,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "removeLocked",
 		},
 		{
+			name: "fourth2_000", pkg: "./internal/proxy", file: "internal/proxy/transcodedispatcher.go",
+			from:     "==",
+			to:       "!=",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "cloneProfileMap",
+		},
+		{
+			name: "fourth2_001", pkg: "./internal/transcode", file: "internal/transcode/handlergemini.go",
+			from:     "==",
+			to:       "!=",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "rawQueryPairs",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
