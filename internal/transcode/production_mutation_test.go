@@ -7219,6 +7219,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "TestHelperDetectorNullStringFull", detectorID: "MarshalJSON",
 		},
 		{
+			name: "targetfull_000", pkg: "./internal/transcode", file: "internal/transcode/handlerlog.go",
+			from:     "\treturn auth.SanitizeURLError(err)",
+			to:       "\t_ = auth.SanitizeURLError(err)\n\treturn fmt.Errorf(\"MUTANT\")",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "sanitizeUpstreamTransportError",
+		},
+		{
+			name: "targetfull_001", pkg: "./internal/proxy", file: "internal/proxy/transportchain.go",
+			from:     "\treturn detectRetryTransportDepth(transport, 0)",
+			to:       "\treturn detectRetryTransportDepth(transport, 17)",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "detectRetryTransport",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
