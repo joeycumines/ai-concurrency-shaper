@@ -5551,6 +5551,18 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "derivedUsageTotal",
 		},
 		{
+			name: "wireinput_00", pkg: "./internal/transcode/wire/openairesponses", file: "internal/transcode/wire/openairesponses/input.go",
+			from:     "\tif v.Text != nil && v.Items != nil {",
+			to:       "\tif false {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Validate",
+		},
+		{
+			name: "wireinput_01", pkg: "./internal/transcode/wire/openairesponses", file: "internal/transcode/wire/openairesponses/input.go",
+			from:     "\tif v.Text == nil && v.Items == nil {",
+			to:       "\tif false {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "Validate",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
