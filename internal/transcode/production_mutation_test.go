@@ -5779,6 +5779,24 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "openMessageItemForPartWithEvents",
 		},
 		{
+			name: "agg8_000", pkg: "./internal/transcode", file: "internal/transcode/catalog.go",
+			from:     "\"not_found_error\"",
+			to:       "\"MUTANT_not_found_error\"",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "writeModelNotFoundError",
+		},
+		{
+			name: "agg8_001", pkg: "./internal/transcode", file: "internal/transcode/chatrequest.go",
+			from:     "\n\tif !result.IsError {",
+			to:       "\n\tif false && !result.IsError {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "transcodeToolResult",
+		},
+		{
+			name: "agg8_002", pkg: "./internal/transcode", file: "internal/transcode/chatmessagerender.go",
+			from:     "== 1",
+			to:       "!= 1",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "consolidateChatSystemMessages",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
