@@ -5851,6 +5851,12 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "ReadCanonicalUpstreamError",
 		},
 		{
+			name: "agg10_000", pkg: "./internal/transcode", file: "internal/transcode/geminierrors.go",
+			from:     "\n\tif slices.Contains(googleRPCStatuses, apiErr.Code) {",
+			to:       "\n\tif false && slices.Contains(googleRPCStatuses, apiErr.Code) {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "geminiClientError",
+		},
+		{
 			name: "a1_wire_error_classification_changed", file: "chatstreamstate.go",
 			from:     "return upstreamWireError(UpstreamChatCompletions, http.StatusOK, err)",
 			to:       "return upstreamWireError(UpstreamResponses, http.StatusBadGateway, err)",
