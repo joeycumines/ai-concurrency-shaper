@@ -1604,28 +1604,38 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "checkDuplicateKeys",
 		},
 		{
+			// checkIllegalNulls/checkNullValue/checkNullToken/checkNullObject were
+			// refactored away on main (v0.9.3) into decodeFieldWalk.token's inline
+			// nullCapable check. These four mutants targeted the removed symbols
+			// and could never apply. Rebind them to the equivalent live branches:
+			// the illegal-null rejection, the pointer-unwrap, the custom-unmarshaler
+			// skip, and the map-value walk — all covered by wire/object_*_test.go.
 			name: "batch6_8", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/object.go",
-			from:     "func checkIllegalNulls(data []byte, dst any) error {",
-			to:       "func checkIllegalNulls(data []byte, dst any) error { return nil // MUTANT",
-			detector: "__FULL_PACKAGE_SUITE__", detectorID: "checkIllegalNulls",
+			from:     "\t\tif !nullCapable(typ) {",
+			to:       "\t\tif false && !nullCapable(typ) {",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "decodeFieldWalk.token illegal-null",
 		},
 		{
+			// checkNullValue was refactored away on main (v0.9.3); the live
+			// equivalent is the found-field value dispatch in decodeFieldWalk.object.
 			name: "batch6_9", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/object.go",
-			from:     "func checkNullValue(dec *json.Decoder, typ reflect.Type, path string) error {",
-			to:       "func checkNullValue(dec *json.Decoder, typ reflect.Type, path string) error { return nil // MUTANT",
-			detector: "__FULL_PACKAGE_SUITE__", detectorID: "checkNullValue",
+			from:     "\t\tseen[key] = struct{}{}\n\t\tif err := w.value(field.Type, path+\".\"+key); err != nil {\n\t\t\treturn err\n\t\t}",
+			to:       "\t\tseen[key] = struct{}{}\n\t\tif err := w.value(field.Type, path+\".\"+key); false && err != nil {\n\t\t\treturn err\n\t\t}",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "decodeFieldWalk.object found-field-walk",
 		},
 		{
+			// checkNullToken was refactored away on main (v0.9.3); the live
+			// equivalent is the unknown-field skip in decodeFieldWalk.object.
 			name: "batch6_10", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/object.go",
-			from:     "func checkNullToken(dec *json.Decoder, typ reflect.Type, tok json.Token, path string) error {",
-			to:       "func checkNullToken(dec *json.Decoder, typ reflect.Type, tok json.Token, path string) error { return nil // MUTANT",
-			detector: "__FULL_PACKAGE_SUITE__", detectorID: "checkNullToken",
+			from:     "\t\tif !found {\n\t\t\t// Only modeled fields have Go's case-insensitive aliasing.",
+			to:       "\t\tif false && !found {\n\t\t\t// Only modeled fields have Go's case-insensitive aliasing.",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "decodeFieldWalk.object unknown-field",
 		},
 		{
 			name: "batch6_11", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/object.go",
-			from:     "func checkNullObject(dec *json.Decoder, typ reflect.Type, path string) error {",
-			to:       "func checkNullObject(dec *json.Decoder, typ reflect.Type, path string) error { return nil // MUTANT",
-			detector: "__FULL_PACKAGE_SUITE__", detectorID: "checkNullObject",
+			from:     "\t\t\tif typ.Kind() == reflect.Map {\n\t\t\t\treturn w.mapObject(typ.Elem(), path)\n\t\t\t}",
+			to:       "\t\t\tif false && typ.Kind() == reflect.Map {\n\t\t\t\treturn w.mapObject(typ.Elem(), path)\n\t\t\t}",
+			detector: "__FULL_PACKAGE_SUITE__", detectorID: "decodeFieldWalk.token map-walk",
 		},
 		{
 			name: "batch6_12", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/object.go",
@@ -6343,9 +6353,14 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "JSONObject",
 		},
 		{
+			// The generic "\n\t\tif name == key {" shape predates main's
+			// exact/case-variant key-identity refactor, which merged the arms
+			// into `if name == key || (folded && strings.EqualFold(name, key)) {`.
+			// Anchor on the current line so the mutant lands on the exact-match
+			// arm of structFieldByJSONName (covered by object_*_test.go).
 			name: "agg45_000", pkg: "./internal/transcode/wire", file: "internal/transcode/wire/object.go",
-			from:     "\n\t\tif name == key {",
-			to:       "\n\t\tif false && name == key {",
+			from:     "\t\tif name == key || (folded && strings.EqualFold(name, key)) {",
+			to:       "\t\tif false && name == key || (folded && strings.EqualFold(name, key)) {",
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "structFieldByJSONName",
 		},
 		{
