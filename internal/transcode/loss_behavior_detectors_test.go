@@ -8,8 +8,8 @@ import (
 // Narrow behavioral detector for loss registry, policy and report behavior.
 func TestLossRegistryPolicyReportBehavior(t *testing.T) {
 	keys := RegisteredLossKeys()
-	if len(keys) != 66 {
-		t.Fatalf("registered keys = %d, want 66", len(keys))
+	if len(keys) != 67 {
+		t.Fatalf("registered keys = %d, want 67", len(keys))
 	}
 	for _, key := range keys {
 		if LossKeyDescription(key) == "" {
