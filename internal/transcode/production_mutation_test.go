@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -18,6 +23,13 @@ import (
 // mutant is only "caught" when that detector fails.
 //
 // Integration-gated: ordinary go test never recompiles the package.
+//
+// Mutants run in ONE process with bounded concurrency (-mutation-workers,
+// default min(8, GOMAXPROCS)): each mutant still gets its own overlay and its
+// own `go test` subprocess, so isolation is unchanged, but the suite runs
+// overlap instead of serializing. Every mutant has its own subprocess timeout
+// (-mutation-timeout, default 300s) so a hung mutant fails loudly as a harness
+// error and never blocks the worker pool forever.
 
 type productionMutation struct {
 	name       string
@@ -27,6 +39,26 @@ type productionMutation struct {
 	to         string
 	detector   string // exact -run regex for the test that must fail
 	detectorID string // named rule recorded in the ledger
+}
+
+var (
+	mutationWorkers = flag.Int("mutation-workers", 0, "max concurrent mutation subprocesses (0 = min(8, GOMAXPROCS))")
+	mutationTimeout = flag.Duration("mutation-timeout", 300*time.Second, "per-mutant subprocess timeout; a timeout is a harness error, never a detection")
+	mutationFilter  = flag.String("mutation-filter", "", "optional regex; only mutants whose name matches are run (for smoke tests)")
+)
+
+func mutationWorkerCount() int {
+	if *mutationWorkers > 0 {
+		return *mutationWorkers
+	}
+	n := runtime.GOMAXPROCS(0)
+	if n > 8 {
+		n = 8
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
 func a1ProductionMutations() []productionMutation {
@@ -7701,11 +7733,11 @@ func a1ProductionMutations() []productionMutation {
 // runProductionMutation compiles the package with a one-file overlay and runs
 // the named detector. It returns the detector output and whether it FAILED as
 // required. An overlay that fails to apply is a harness error, not a catch.
-func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
-	t.Helper()
+// It is safe for concurrent use: each call uses its own temp dir and subprocess.
+func runProductionMutation(m productionMutation) (out string, caught bool, err error) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
-		t.Fatal(err)
+		return "", false, err
 	}
 	src := m.file
 	if !filepath.IsAbs(src) {
@@ -7725,15 +7757,19 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 	}
 	original, err := os.ReadFile(src)
 	if err != nil {
-		t.Fatal(err)
+		return "", false, err
 	}
 	if !strings.Contains(string(original), m.from) {
-		t.Fatalf("mutation %s target not found in %s", m.name, m.file)
+		return "", false, fmt.Errorf("mutation %s target not found in %s", m.name, m.file)
 	}
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("", "mutation-"+m.name+"-")
+	if err != nil {
+		return "", false, err
+	}
+	defer os.RemoveAll(dir)
 	mutated := filepath.Join(dir, filepath.Base(m.file))
 	if err := os.WriteFile(mutated, []byte(strings.Replace(string(original), m.from, m.to, 1)), 0o600); err != nil {
-		t.Fatal(err)
+		return "", false, err
 	}
 	overlay := struct {
 		Replace map[string]string `json:"Replace"`
@@ -7741,9 +7777,9 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 	overlayPath := filepath.Join(dir, "overlay.json")
 	data, _ := json.Marshal(overlay)
 	if err := os.WriteFile(overlayPath, data, 0o600); err != nil {
-		t.Fatal(err)
+		return "", false, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), *mutationTimeout)
 	defer cancel()
 	pkg := m.pkg
 	if pkg == "" {
@@ -7755,42 +7791,100 @@ func runProductionMutation(t *testing.T, m productionMutation) (string, bool) {
 	}
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
+	outBytes, runErr := cmd.CombinedOutput()
+	out = string(outBytes)
 	// A timeout is a harness failure, never a detection: a slow or hung
 	// mutant must not be silently counted as caught because the subprocess
 	// was killed. Treat it the same way as a compile failure below.
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Fatalf("mutation %s timed out before a detector could run:\n%s", m.name, out)
+		return out, false, fmt.Errorf("mutation %s timed out before a detector could run", m.name)
 	}
 	// A mutation that prevents compilation is a harness error, never a
 	// detection: only a real behavioral test failure counts.
-	if err != nil && (strings.Contains(string(out), "build failed") ||
-		strings.Contains(string(out), "undefined:") ||
-		strings.Contains(string(out), "not enough arguments") ||
-		strings.Contains(string(out), "imported and not used") ||
-		strings.Contains(string(out), "declared and not used") ||
-		strings.Contains(string(out), "cannot use") ||
-		strings.Contains(string(out), "too many") ||
-		strings.Contains(string(out), "invalid operation") ||
-		strings.Contains(string(out), "missing return") ||
-		strings.Contains(string(out), "syntax error") ||
-		strings.Contains(string(out), "no required module provides package")) {
-		t.Fatalf("mutation %s did not compile: %v\n%s", m.name, err, out)
+	if runErr != nil && (strings.Contains(out, "build failed") ||
+		strings.Contains(out, "undefined:") ||
+		strings.Contains(out, "not enough arguments") ||
+		strings.Contains(out, "imported and not used") ||
+		strings.Contains(out, "declared and not used") ||
+		strings.Contains(out, "cannot use") ||
+		strings.Contains(out, "too many") ||
+		strings.Contains(out, "invalid operation") ||
+		strings.Contains(out, "missing return") ||
+		strings.Contains(out, "syntax error") ||
+		strings.Contains(out, "no required module provides package")) {
+		return out, false, fmt.Errorf("mutation %s did not compile: %v", m.name, runErr)
 	}
-	return string(out), err != nil
+	return out, runErr != nil, nil
 }
 
 func TestIntegrationProductionMutationHarness(t *testing.T) {
 	if !*integrationFlag {
 		return
 	}
-	for _, m := range a1ProductionMutations() {
-		t.Run(m.name, func(t *testing.T) {
-			out, caught := runProductionMutation(t, m)
-			if !caught {
-				t.Fatalf("production mutation %s not caught by %s (%s):\n%s", m.name, m.detector, m.detectorID, out)
+	mutants := a1ProductionMutations()
+	if *mutationFilter != "" {
+		re, err := regexp.Compile(*mutationFilter)
+		if err != nil {
+			t.Fatalf("invalid -mutation-filter: %v", err)
+		}
+		filtered := mutants[:0]
+		for _, m := range mutants {
+			if re.MatchString(m.name) {
+				filtered = append(filtered, m)
 			}
-			t.Logf("production mutation %s caught by %s (%s)", m.name, m.detector, m.detectorID)
-		})
+		}
+		mutants = filtered
+		if len(mutants) == 0 {
+			t.Fatalf("-mutation-filter %q matched no mutants", *mutationFilter)
+		}
+	}
+	workers := mutationWorkerCount()
+	t.Logf("running %d production mutations with %d workers (per-mutant timeout %s)", len(mutants), workers, *mutationTimeout)
+
+	type result struct {
+		name   string
+		caught bool
+		err    error
+		out    string
+	}
+	jobs := make(chan productionMutation)
+	results := make(chan result, len(mutants))
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for m := range jobs {
+				out, caught, err := runProductionMutation(m)
+				results <- result{name: m.name, caught: caught, err: err, out: out}
+			}
+		}()
+	}
+	go func() {
+		for _, m := range mutants {
+			jobs <- m
+		}
+		close(jobs)
+	}()
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	caughtCount := 0
+	for r := range results {
+		switch {
+		case r.err != nil:
+			t.Errorf("production mutation %s harness error: %v\n%s", r.name, r.err, r.out)
+		case !r.caught:
+			t.Errorf("production mutation %s not caught:\n%s", r.name, r.out)
+		default:
+			caughtCount++
+			t.Logf("production mutation %s caught", r.name)
+		}
+	}
+	t.Logf("production mutation harness: %d/%d caught", caughtCount, len(mutants))
+	if caughtCount != len(mutants) {
+		t.Fatalf("production mutation harness: only %d/%d mutants caught", caughtCount, len(mutants))
 	}
 }
