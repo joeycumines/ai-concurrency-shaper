@@ -26,6 +26,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,7 +65,12 @@ func (b *lockedBuffer) String() string {
 // from the buffer, splitting by newlines to avoid capturing trailing
 // log output or TUI artifacts into the address.
 func parseListeningAddr(buf *lockedBuffer) string {
-	for line := range strings.SplitSeq(buf.String(), "\n") {
+	s := buf.String()
+	lastNL := strings.LastIndexByte(s, '\n')
+	if lastNL < 0 {
+		return ""
+	}
+	for line := range strings.SplitSeq(s[:lastNL], "\n") {
 		if _, after, ok := strings.Cut(line, "listening on "); ok {
 			return strings.TrimSpace(after)
 		}
@@ -460,9 +467,13 @@ func TestUpstreamMaxIdleConnsPerHost(t *testing.T) {
 }
 
 func TestVersionFlag(t *testing.T) {
-	bin := t.TempDir() + "/test-shaper"
-	build := exec.Command("go", "build", "-o", bin, ".")
+	bin := filepath.Join(t.TempDir(), "test-shaper")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
 	build.Dir = "."
+	build.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build failed: %v\n%s", err, out)
 	}
@@ -472,14 +483,79 @@ func TestVersionFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("-version: %v\n%s", err, out)
 	}
-	got := strings.TrimSpace(string(out))
-	if got == "" {
-		t.Fatal("-version produced empty output")
-	}
-	// Default version is "dev" when built without ldflags.
-	if got != "dev" {
+	if got := strings.TrimSpace(string(out)); got != "dev" {
 		t.Errorf("unexpected version: got %q, want %q", got, "dev")
 	}
+}
+
+func TestVersionFlagReportsModuleVersion(t *testing.T) {
+	// Build the binary with version information embedded the same way
+	// `go install github.com/joeycumines/ai-concurrency-shaper@v0.9.2` does.
+	wd := mustGetwd(t)
+	modContent := fmt.Sprintf(`module versioned-shaper
+
+go %s
+
+require github.com/joeycumines/ai-concurrency-shaper v0.9.2
+
+replace github.com/joeycumines/ai-concurrency-shaper => %s
+`, goDirective(t), strconv.Quote(wd))
+	modDir := t.TempDir()
+	modPath := filepath.Join(modDir, "go.mod")
+	if err := os.WriteFile(modPath, []byte(modContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The replace target is this working tree; its dependency checksums apply.
+	sums, err := os.ReadFile("go.sum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "go.sum"), sums, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withVersion := filepath.Join(t.TempDir(), "test-shaper-versioned")
+	if runtime.GOOS == "windows" {
+		withVersion += ".exe"
+	}
+	build := exec.Command("go", "build", "-modfile", modPath, "-o", withVersion,
+		"github.com/joeycumines/ai-concurrency-shaper")
+	build.Dir = modDir
+	build.Env = append(os.Environ(), "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("versioned build failed: %v\n%s", err, out)
+	}
+	cmd := exec.Command(withVersion, "-version")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("versioned -version: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "v0.9.2" {
+		t.Errorf("unexpected version: got %q, want %q", got, "v0.9.2")
+	}
+}
+
+func goDirective(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "go" {
+			return fields[1]
+		}
+	}
+	t.Fatal("go directive not found in go.mod")
+	return ""
+}
+
+func mustGetwd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wd
 }
 
 // freePort returns an ephemeral loopback port that is free at call time.
@@ -803,12 +879,13 @@ func TestGroupLimiterSharing(t *testing.T) {
 	// scheduler level under -race and the observed peak never reaches the
 	// limiter cap even though the limiter admitted them concurrently.
 	var (
-		mu           sync.Mutex
-		active       int
-		peakActive   int
-		releaseFirst = make(chan struct{})
-		started      = make(chan struct{})
-		startedOnce  sync.Once
+		mu            sync.Mutex
+		active        int
+		peakActive    int
+		releaseFirst  = make(chan struct{})
+		releaseOthers = make(chan struct{})
+		started       = make(chan struct{})
+		startedOnce   sync.Once
 	)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -819,12 +896,11 @@ func TestGroupLimiterSharing(t *testing.T) {
 		startedOnce.Do(func() { close(started) })
 		mu.Unlock()
 
-		// The first request holds the slot until released; the others hold
-		// it long enough to be observed overlapping.
+		// Hold both routes deterministically until peakActive == 3 is observed.
 		if r.URL.Path == "/v1/chat/completions" {
 			<-releaseFirst
 		} else {
-			time.Sleep(200 * time.Millisecond)
+			<-releaseOthers
 		}
 
 		w.WriteHeader(http.StatusOK)
@@ -887,7 +963,12 @@ func TestGroupLimiterSharing(t *testing.T) {
 	// held. A fixed sleep here would be flaky under -race, and failing with
 	// the upstream handler still blocked would deadlock the server close.
 	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseFirst) }) }
+	release := func() {
+		releaseOnce.Do(func() {
+			close(releaseFirst)
+			close(releaseOthers)
+		})
+	}
 	defer release() // never leave the upstream handler blocked
 
 	deadline := time.Now().Add(5 * time.Second)

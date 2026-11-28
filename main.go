@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -43,10 +44,55 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/router"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/tui"
+	"golang.org/x/mod/module"
 )
 
-// version is set via ldflags at build time (e.g. -ldflags -X main.version=1.2.3).
-var version = "dev"
+// version can be set with -ldflags "-X main.version=..." for builds that need
+// to override the module version. Otherwise -version reports the version Go
+// recorded in the binary, which is what `go install module@version` embeds.
+var version string
+
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		if v := moduleReleaseVersion(info.Main.Version); v != "dev" {
+			return v
+		}
+	}
+	return "dev"
+}
+
+func moduleReleaseVersion(v string) string {
+	if v == "" || v == "(devel)" || isDirtyVersion(v) || isPseudoVersion(v) {
+		return "dev"
+	}
+	return v
+}
+
+// isPseudoVersion applies Go's own module pseudo-version grammar to versions
+// reported by build info. An approximation previously accepted date-stamped
+// prerelease tags and other non-pseudo versions, hiding genuine releases.
+func isPseudoVersion(v string) bool {
+	return module.IsPseudoVersion(v)
+}
+
+// isDirtyVersion reports whether Go's build info marked the main module dirty.
+// A tagged build with uncommitted changes embeds +dirty (or +incompatible.dirty
+// for a +incompatible tag), which is not a release version.
+func isDirtyVersion(v string) bool {
+	i := strings.IndexByte(v, '+')
+	if i < 0 {
+		return false
+	}
+	for _, part := range strings.Split(v[i+1:], ".") {
+		if part == "dirty" {
+			return true
+		}
+	}
+	return false
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -325,7 +371,7 @@ func run() error {
 	}
 
 	if cfg.Server.Version {
-		fmt.Println(version)
+		fmt.Println(buildVersion())
 		return nil
 	}
 

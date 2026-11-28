@@ -14,7 +14,8 @@ import (
 // fields are skipped, while each content block decodes strictly through its
 // per-arm decoder. Thinking and server-side blocks are approved losses under
 // policy or rejections. A usage object that is absent makes every count
-// unknown; a usage object that is present is known.
+// unknown; a present usage object must carry its required input and output
+// totals before those counts can be known.
 func DecodeMessagesResponse(
 	body []byte,
 	policy LossPolicy,
@@ -23,6 +24,11 @@ func DecodeMessagesResponse(
 	var resp anthropicmessages.Response
 	if err := wire.DecodeTolerant(body, &resp); err != nil {
 		return CanonicalResponse{}, report, upstreamWireError(UpstreamMessages, http.StatusOK, err)
+	}
+	if resp.Usage != nil {
+		if err := validateMessagesUsagePresence(body, "usage", true); err != nil {
+			return CanonicalResponse{}, report, upstreamWireError(UpstreamMessages, http.StatusOK, err)
+		}
 	}
 	if resp.Type != "message" {
 		return CanonicalResponse{}, report, upstreamWireError(
@@ -169,6 +175,35 @@ func messagesItems(
 			); err != nil {
 				return nil, err
 			}
+
+		case anthropicmessages.ContentBlockTypeMCPToolListing:
+			// The MCP connector's fetched tool list (mcp-client-2026-09-15): a
+			// client pins a server's tools by sending this block back. It
+			// carries no conversation content, and the CLIENT never requested
+			// it — the proxy simply cannot carry provider tool-search state into
+			// a client dialect. Recording it as a Note is the honest form: an
+			// operator-refusable loss here would let a strict client policy
+			// deny RESPONSES the client never asked about. The listing emits no
+			// item, so keep the current message pointer: adjacent text blocks
+			// stay in the SAME message item rather than becoming two turns.
+			if err := report.Note(
+				FeatureAnthropicToolChanges,
+				path,
+				"an MCP tool listing pins the provider's tool search state and cannot be reproduced in a client response",
+			); err != nil {
+				return nil, err
+			}
+
+		case anthropicmessages.ContentBlockTypeToolAddition,
+			anthropicmessages.ContentBlockTypeToolRemoval:
+			// A mid-conversation tool change is a REQUEST-side block. Finding
+			// one on the response surface is contradictory wire, not a feature
+			// to absorb.
+			return nil, upstreamWireError(
+				UpstreamMessages,
+				http.StatusOK,
+				fmt.Errorf("%s carries a request-only tool change block", path),
+			)
 
 		case anthropicmessages.ContentBlockTypeServerToolUse,
 			anthropicmessages.ContentBlockTypeWebSearchToolResult,
