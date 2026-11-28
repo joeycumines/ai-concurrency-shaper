@@ -6086,9 +6086,14 @@ func a1ProductionMutations() []productionMutation {
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "messagesStop",
 		},
 		{
+			// The generic "\n\t\tif !ok {" shape appears four times in
+			// messagesrequestdecode.go; strings.Replace(..., 1) hits the first
+			// (a unicode-escape helper), not strMap. Anchor on the strMap body so
+			// the mutant lands on the metadata type assertion that
+			// TestDecodeMessagesRequestStrictness observes.
 			name: "agg33_000", pkg: "./internal/transcode", file: "internal/transcode/messagesrequestdecode.go",
-			from:     "\n\t\tif !ok {",
-			to:       "\n\t\tif false && !ok {",
+			from:     "\t\ts, ok := value.(string)\n\t\tif !ok {",
+			to:       "\t\ts, ok := value.(string)\n\t\tif false && !ok {",
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "strMap",
 		},
 		{
