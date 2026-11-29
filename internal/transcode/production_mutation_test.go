@@ -25,11 +25,14 @@ import (
 // Integration-gated: ordinary go test never recompiles the package.
 //
 // Mutants run in ONE process with bounded concurrency (-mutation-workers,
-// default min(8, GOMAXPROCS)): each mutant still gets its own overlay and its
-// own `go test` subprocess, so isolation is unchanged, but the suite runs
-// overlap instead of serializing. Every mutant has its own subprocess timeout
-// (-mutation-timeout, default 300s) so a hung mutant fails loudly as a harness
-// error and never blocks the worker pool forever.
+// default min(4, GOMAXPROCS) — deliberately low: every worker runs a full
+// package suite under -overlay, which is CPU-heavy, and oversubscribing
+// starves the machine and trips the per-mutant timeout): each mutant still
+// gets its own overlay and its own `go test` subprocess, so isolation is
+// unchanged, but the suite runs overlap instead of serializing. Every mutant
+// has its own subprocess timeout (-mutation-timeout, default 900s) so a hung
+// mutant fails loudly as a harness error and never blocks the worker pool
+// forever.
 
 type productionMutation struct {
 	name       string
@@ -42,8 +45,8 @@ type productionMutation struct {
 }
 
 var (
-	mutationWorkers = flag.Int("mutation-workers", 0, "max concurrent mutation subprocesses (0 = min(8, GOMAXPROCS))")
-	mutationTimeout = flag.Duration("mutation-timeout", 300*time.Second, "per-mutant subprocess timeout; a timeout is a harness error, never a detection")
+	mutationWorkers = flag.Int("mutation-workers", 0, "max concurrent mutation subprocesses (0 = min(4, GOMAXPROCS)); kept low because each worker runs a full package suite that is CPU-heavy under -overlay")
+	mutationTimeout = flag.Duration("mutation-timeout", 900*time.Second, "per-mutant subprocess timeout; a timeout is a harness error, never a detection")
 	mutationFilter  = flag.String("mutation-filter", "", "optional regex; only mutants whose name matches are run (for smoke tests)")
 )
 
@@ -52,8 +55,8 @@ func mutationWorkerCount() int {
 		return *mutationWorkers
 	}
 	n := runtime.GOMAXPROCS(0)
-	if n > 8 {
-		n = 8
+	if n > 4 {
+		n = 4
 	}
 	if n < 1 {
 		n = 1
