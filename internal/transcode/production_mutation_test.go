@@ -6487,8 +6487,10 @@ func a1ProductionMutations() []productionMutation {
 		},
 		{
 			name: "agg46_005", pkg: "./internal/transcode/wire/openairesponses", file: "internal/transcode/wire/openairesponses/types.go",
-			from:     "\n\tif probe.Type != \"function\" && probe.Type != \"namespace\" {",
-			to:       "\n\tif false && probe.Type != \"function\" && probe.Type != \"namespace\" {",
+			// probe.Type became wire.Field[string] on main (v0.9.3); the live
+			// arm reads .Value.
+			from:     "\n\tif probe.Type.Value != \"function\" && probe.Type.Value != \"namespace\" {",
+			to:       "\n\tif false && probe.Type.Value != \"function\" && probe.Type.Value != \"namespace\" {",
 			detector: "__FULL_PACKAGE_SUITE__", detectorID: "UnmarshalJSON",
 		},
 		{
