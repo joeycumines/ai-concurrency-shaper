@@ -55,9 +55,8 @@ var anthropicMessagesStreamSSE []byte
 // regression tests: the production tolerant upstream decode must accept each
 // modeled extension and never leak it to the rendered client output.
 //
-// Re-capture is a manual operation (the former `make field-recapture`
-// helpers were removed): capture from a gateway you are authorized to use,
-// never from another user's proxy instance. The committed bytes are
+// Capture from a gateway you are authorized to use, never from another user's
+// proxy instance. The committed bytes are
 // sanitized of secrets.
 var (
 	//go:embed testdata/field/qwen_stream_field.sse

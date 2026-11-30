@@ -154,12 +154,6 @@ func responsesInputToTurns(
 			})
 
 		case *ResponsesReasoningInput:
-			if strings.HasPrefix(string(value.EncryptedContent), ReasoningEnvelopePrefix) {
-				turns = appendAssistantReasoningTurn(turns, CanonicalReasoning{
-					Envelope: string(value.EncryptedContent),
-				})
-				continue
-			}
 			// Reasoning items are source-specific artifacts. They may pass
 			// through unchanged only to a Responses target; crossing
 			// protocols is decided by RequirePortableArtifacts.
@@ -187,20 +181,6 @@ func responsesInputToTurns(
 		}
 	}
 	return turns, nil
-}
-
-// appendAssistantReasoningTurn appends an ordered CanonicalReasoning part to
-// the trailing assistant turn, or opens a new assistant turn when the preceding
-// turn has a different role.
-func appendAssistantReasoningTurn(turns []CanonicalTurn, part CanonicalReasoning) []CanonicalTurn {
-	if len(turns) > 0 && turns[len(turns)-1].Role == CanonicalAssistant {
-		turns[len(turns)-1].Parts = append(turns[len(turns)-1].Parts, part)
-		return turns
-	}
-	return append(turns, CanonicalTurn{
-		Role:  CanonicalAssistant,
-		Parts: []CanonicalPart{part},
-	})
 }
 
 // replayedArguments returns the arguments of a replayed call as a JSON object.

@@ -44,10 +44,10 @@ func TestStreamAlgebraChunkInvarianceAndTruncationSafety(t *testing.T) {
 		"data: [DONE]\r\n\r\n"
 
 	policy := LossPolicy{Allowed: map[Feature]struct{}{
-		FeatureUsageUnknown:          {},
-		FeatureUsageCacheReadUnknown: {},
+		FeatureUsageUnknown:           {},
+		FeatureUsageCacheReadUnknown:  {},
 		FeatureUsageCacheWriteUnknown: {},
-		FeatureUsageReasoningUnknown: {},
+		FeatureUsageReasoningUnknown:  {},
 	}}
 
 	runWithChunks := func(clientProto ClientProtocol, path, reqBody string, raw string, sizes []int) string {

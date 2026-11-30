@@ -144,3 +144,20 @@ func TestAppendOnlyRenderingPlainTurnsAllDirections(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderResponsesRequestPositionalSystemEmptyRefused(t *testing.T) {
+	ctx := &ExchangeContext{
+		UpstreamModel: "upstream",
+		LossPolicy:    permissiveLossPolicy(),
+		Capabilities:  ChatCapabilities{SystemAnywhere: true},
+	}
+	req := CanonicalRequest{
+		ClientModel: "m",
+		Turns: []CanonicalTurn{
+			{Role: CanonicalSystem, Parts: []CanonicalPart{CanonicalText{Text: ""}}},
+		},
+	}
+	if _, _, err := RenderResponsesRequest(req, ctx); err == nil {
+		t.Fatal("expected error when positional system produces empty input[], got nil")
+	}
+}

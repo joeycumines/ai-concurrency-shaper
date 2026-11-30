@@ -368,7 +368,7 @@ func TestRunTranslatedStreamNoLateOps(t *testing.T) {
 	reader := newConvertingReaderWithLimits(NewSSEReaderWithLimits(upstream, 0, 0), converter, 0, 0, 0)
 
 	var w guardResponseWriter
-	observation := runTranslatedStream(context.Background(), &w, upstream, reader)
+	observation := runTranslatedStream(context.Background(), &w, upstream, reader, 0)
 
 	// The stream translated successfully.
 	if observation.SawTerminal != true {
@@ -527,7 +527,7 @@ func TestRunTranslatedStreamClientAbortReleases(t *testing.T) {
 	var observation streamObservation
 	go func() {
 		defer close(done)
-		observation = runTranslatedStream(ctx, &w, upstream, reader)
+		observation = runTranslatedStream(ctx, &w, upstream, reader, 0)
 	}()
 
 	// Wait for the first flush, then cancel.

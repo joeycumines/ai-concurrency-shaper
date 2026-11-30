@@ -3,7 +3,7 @@
 > [!NOTE]
 > **Status:** Non-normative research reference. This document synthesizes formal models, failure-mode taxonomies, and verification techniques from recent protocol-transcoding literature alongside an analysis of their engineering tradeoffs in a Go reverse proxy.
 >
-> **Retraction notice (2026-11-20):** This document predates a multi-source verification of its claims. Several statements below are now retracted: the Galois/quotient/lens lossless-round-trip laws, the L0-L5 fidelity lattice as a paper artifact, SDK crashes from open thinking blocks or sparse tool indices, S09/S10 and D-code labels as printed here, "0 official SDK exceptions" as S13 itself, and lossless composition through the IR. Primary-source quotes and the corrected rulings are in [docs/transcoding-contract-matrix.md](transcoding-contract-matrix.md); where they disagree, the contract matrix wins.
+> **Retraction notice (2026-11-20):** This document predates a multi-source verification of its claims. Several statements below are now retracted: the Galois/quotient/lens lossless-round-trip laws, the L0-L5 fidelity lattice as a paper artifact, SDK crashes from open thinking blocks or sparse tool indices, S09/S10 and D-code labels as printed here, "0 official SDK exceptions" as S13 itself, and lossless composition through the IR.
 >
 > **Authoritative behavior:** The behavioral invariants, contract-role strictness rules, directional loss policy, streaming lifecycle, and proxy guarantees for this repository are defined in [AGENTS.md](../AGENTS.md). Nothing in this document overrides `AGENTS.md` or mandates a specific internal refactoring.
 

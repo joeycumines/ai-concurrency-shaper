@@ -6,19 +6,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/anthropicmessages"
 )
-
-func isAnthropic47Plus(model string) bool {
-	m := strings.ToLower(model)
-	return strings.Contains(m, "claude-4-7") ||
-		strings.Contains(m, "claude-opus-4-7") ||
-		strings.Contains(m, "claude-sonnet-4-7") ||
-		strings.Contains(m, "claude-haiku-4-7") ||
-		strings.Contains(m, "4.7")
-}
 
 // RenderMessagesRequest renders a canonical request as an Anthropic Messages
 // request for an Anthropic Messages upstream. The model is the exchange
@@ -68,21 +58,6 @@ func RenderMessagesRequest(
 		TopP:          request.TopP,
 		TopK:          request.TopK,
 		StopSequences: request.StopSequences,
-	}
-	if (context != nil && context.AnthropicVersion == "2026-10-21") || isAnthropic47Plus(model) {
-		if out.Temperature != nil || out.TopP != nil || out.TopK != nil {
-			if err := report.Lose(
-				context.lossPolicy(),
-				FeatureAnthropicControls,
-				"sampling",
-				"sampling parameters (temperature/top_p/top_k) are rejected by anthropic-version 2026-10-21 and Claude 4.7+ targets",
-			); err != nil {
-				return nil, report, err
-			}
-			out.Temperature = nil
-			out.TopP = nil
-			out.TopK = nil
-		}
 	}
 	if request.Stream {
 		out.Stream = new(true)
@@ -263,7 +238,7 @@ func renderMessagesTurns(
 			} else {
 				sawClientDialog = true
 			}
-			message, err := messagesTurn(turn, path, replay, context, report)
+			message, err := messagesTurn(turn, path, replay)
 			if err != nil {
 				return err
 			}
@@ -354,7 +329,7 @@ func messagesSystemBlocks(
 // messagesTurn renders one user or assistant turn as one message. A user turn's
 // tool results must come before any other part, because Messages requires
 // tool_result blocks first in a user message.
-func messagesTurn(turn CanonicalTurn, path string, replay namespaceReplayResolve, context *ExchangeContext, report *ConversionReport) (anthropicmessages.Message, error) {
+func messagesTurn(turn CanonicalTurn, path string, replay namespaceReplayResolve) (anthropicmessages.Message, error) {
 	role := anthropicmessages.RoleUser
 	if turn.Role == CanonicalAssistant {
 		role = anthropicmessages.RoleAssistant
@@ -422,27 +397,6 @@ func messagesTurn(turn CanonicalTurn, path string, replay namespaceReplayResolve
 			// only gate that inspects turn parts (the artifact gate covers
 			// request.Artifacts).
 			continue
-
-		case CanonicalReasoning:
-			opaque, _, ok, err := resolveEnvelopeForTarget(
-				context,
-				value.Envelope,
-				[]string{EnvelopeKindAnthropicThinking, EnvelopeKindAnthropicRedacted},
-				context.lossPolicy(),
-				report,
-				partPath,
-			)
-			if err != nil {
-				return anthropicmessages.Message{}, err
-			}
-			if ok {
-				var block anthropicmessages.ContentBlock
-				if err := json.Unmarshal(opaque, &block); err != nil {
-					return anthropicmessages.Message{}, fmt.Errorf("%s: invalid enveloped anthropic thinking block: %w", partPath, err)
-				}
-				sawOther = true
-				blocks = append(blocks, block)
-			}
 
 		case CanonicalImage, CanonicalDocument:
 			sawOther = true

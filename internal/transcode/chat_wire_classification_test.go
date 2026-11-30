@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestChatStreamWireErrorProtocolClass is a named behavioral detector for the
+// TestChatStreamWireErrorProtocolClass is checks the
 // production mutation that changes chatResponsesStreamState.wireError's
 // upstream protocol/status classification. The exchange must classify corrupt
 // Chat wire as an UPSTREAM Chat failure at status 200, never as a Responses
@@ -34,7 +34,7 @@ func TestChatStreamWireErrorProtocolClass(t *testing.T) {
 	}
 }
 
-// TestChatStreamErrorLatchesOnSecondConvert is a named behavioral detector for
+// TestChatStreamErrorLatchesOnSecondConvert is checks
 // chatResponsesStreamState.Convert's streamError latch. Once a conversion
 // fails, every later Convert must propagate the same error and never emit
 // events, so a corrupt stream cannot be washed out by a later good chunk.

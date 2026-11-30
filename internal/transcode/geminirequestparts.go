@@ -26,32 +26,6 @@ func (d *geminiDecoder) part(
 	part geminigeneratecontent.Part,
 	idless map[string]int,
 ) ([]CanonicalPart, error) {
-	if part.ThoughtSignature != nil && strings.HasPrefix(*part.ThoughtSignature, ReasoningEnvelopePrefix) {
-		if part.Thought != nil && *part.Thought && part.FunctionCall == nil {
-			readable := ""
-			if part.Text != nil {
-				readable = *part.Text
-			}
-			return []CanonicalPart{CanonicalReasoning{
-				ReadableText: readable,
-				Envelope:     *part.ThoughtSignature,
-			}}, nil
-		}
-		if part.FunctionCall != nil {
-			if role != CanonicalAssistant {
-				return nil, fmt.Errorf("%s.functionCall is only valid in a model turn", path)
-			}
-			call, err := d.functionCall(path, content, *part.FunctionCall)
-			if err != nil {
-				return nil, err
-			}
-			if fc, ok := call.(CanonicalFunctionCall); ok {
-				fc.ThoughtEnvelope = *part.ThoughtSignature
-				call = fc
-			}
-			return []CanonicalPart{call}, nil
-		}
-	}
 	if part.ThoughtSignature != nil {
 		if err := d.report.Lose(
 			d.policy, FeatureGeminiThoughtSignature, path+".thoughtSignature",

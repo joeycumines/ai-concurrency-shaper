@@ -202,19 +202,6 @@ func (h *TranscodeHandler) convertResponse(
 			report.Losses = append(report.Losses, decodeReport.Losses...)
 			h.logConversionReport(report, r, "response")
 			return converted, ProvenanceLocalResponseConversionError, nil
-		case UpstreamMessages:
-			response, decodeReport, err := DecodeMessagesResponse(body, h.cfg.Mapping.LossPolicy)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderResponsesResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			h.recordContinuityFromEnvelope(r, context, response, converted)
-			report.Losses = append(report.Losses, decodeReport.Losses...)
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
 		case UpstreamGemini:
 			response, decodeReport, err := DecodeGeminiResponse(
 				body,
@@ -235,18 +222,6 @@ func (h *TranscodeHandler) convertResponse(
 			// later turn replays them (Gemini 3 rejects calls without one).
 			h.storeGeminiCallSignatures(context, response)
 			h.recordContinuityFromEnvelope(r, context, response, converted)
-			report.Losses = append(report.Losses, decodeReport.Losses...)
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
-		case UpstreamGeminiInteractions:
-			response, decodeReport, err := DecodeInteractionsResponse(body, h.cfg.Mapping.LossPolicy)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderResponsesResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
 			report.Losses = append(report.Losses, decodeReport.Losses...)
 			h.logConversionReport(report, r, "response")
 			return converted, ProvenanceLocalResponseConversionError, nil
@@ -312,19 +287,6 @@ func (h *TranscodeHandler) convertResponse(
 			h.logConversionReport(report, r, "response")
 			return converted, ProvenanceLocalResponseConversionError, nil
 
-		case UpstreamGeminiInteractions:
-			response, decodeReport, err := DecodeInteractionsResponse(body, h.cfg.Mapping.LossPolicy)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderMessagesResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			report.Losses = append(report.Losses, decodeReport.Losses...)
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
-
 		default:
 			return nil, ProvenanceLocalResponseConversionError, fmt.Errorf(
 				"unsupported upstream protocol %q for messages client",
@@ -380,32 +342,6 @@ func (h *TranscodeHandler) convertResponse(
 				h.cfg.Mapping.UpstreamProtocol,
 			)
 		}
-	case ClientGeminiInteractions:
-		var response CanonicalResponse
-		var decodeReport ConversionReport
-		var err error
-		switch h.cfg.Mapping.UpstreamProtocol {
-		case UpstreamChatCompletions:
-			response, decodeReport, err = DecodeChatResponseWithPolicy(body, h.cfg.Mapping.ChatCapabilities, h.cfg.Mapping.LossPolicy, context.ToolNames)
-		case UpstreamResponses:
-			response, err = DecodeResponsesResponse(body)
-		case UpstreamMessages:
-			response, decodeReport, err = DecodeMessagesResponse(body, h.cfg.Mapping.LossPolicy)
-		case UpstreamGemini:
-			response, decodeReport, err = DecodeGeminiResponse(body, h.cfg.Mapping.ChatCapabilities, h.cfg.Mapping.LossPolicy, context.IDs, context.ToolNames)
-		default:
-			return nil, ProvenanceLocalResponseConversionError, fmt.Errorf("unsupported upstream protocol %q for gemini-interactions client", h.cfg.Mapping.UpstreamProtocol)
-		}
-		if err != nil {
-			return nil, conversionProvenance(err), err
-		}
-		converted, report, err := RenderInteractionsResponse(response, context)
-		if err != nil {
-			return nil, conversionProvenance(err), err
-		}
-		report.Losses = append(report.Losses, decodeReport.Losses...)
-		h.logConversionReport(report, r, "response")
-		return converted, ProvenanceLocalResponseConversionError, nil
 	default:
 		return nil, ProvenanceLocalResponseConversionError, fmt.Errorf(
 			"unsupported client protocol %q",

@@ -105,76 +105,6 @@ func buildTranscodeMappings(
 			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
 		}))
 	}
-	if opts.responsesMessages {
-		mappings = append(mappings, lossMapping(transcode.Mapping{
-			ClientRoute:      mustRouteKey(httpMethodPost, "/v1/responses"),
-			ClientProtocol:   transcode.ClientResponses,
-			UpstreamProtocol: transcode.UpstreamMessages,
-			UpstreamPath:     "/v1/messages",
-			ModelMap:         transcode.ModelMap{AllowIdentity: true},
-			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
-		}))
-	}
-	if opts.interactionsPresets.ResponsesInteractions {
-		mappings = append(mappings, lossMapping(transcode.Mapping{
-			ClientRoute:      mustRouteKey(httpMethodPost, "/v1/responses"),
-			ClientProtocol:   transcode.ClientResponses,
-			UpstreamProtocol: transcode.UpstreamGeminiInteractions,
-			UpstreamPath:     "/v1beta/interactions",
-			ModelMap:         transcode.ModelMap{AllowIdentity: true},
-			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
-		}))
-	}
-	if opts.interactionsPresets.MessagesInteractions {
-		mappings = append(mappings, lossMapping(transcode.Mapping{
-			ClientRoute:      mustRouteKey(httpMethodPost, "/v1/messages"),
-			ClientProtocol:   transcode.ClientMessages,
-			UpstreamProtocol: transcode.UpstreamGeminiInteractions,
-			UpstreamPath:     "/v1beta/interactions",
-			ModelMap:         transcode.ModelMap{AllowIdentity: true},
-			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
-		}))
-	}
-	if opts.interactionsPresets.InteractionsChat {
-		mappings = append(mappings, lossMapping(transcode.Mapping{
-			ClientRoute:      mustRouteKey(httpMethodPost, "/v1beta/interactions"),
-			ClientProtocol:   transcode.ClientGeminiInteractions,
-			UpstreamProtocol: transcode.UpstreamChatCompletions,
-			UpstreamPath:     "/v1/chat/completions",
-			ModelMap:         transcode.ModelMap{AllowIdentity: true},
-			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
-		}))
-	}
-	if opts.interactionsPresets.InteractionsResponses {
-		mappings = append(mappings, lossMapping(transcode.Mapping{
-			ClientRoute:      mustRouteKey(httpMethodPost, "/v1beta/interactions"),
-			ClientProtocol:   transcode.ClientGeminiInteractions,
-			UpstreamProtocol: transcode.UpstreamResponses,
-			UpstreamPath:     "/v1/responses",
-			ModelMap:         transcode.ModelMap{AllowIdentity: true},
-			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
-		}))
-	}
-	if opts.interactionsPresets.InteractionsMessages {
-		mappings = append(mappings, lossMapping(transcode.Mapping{
-			ClientRoute:      mustRouteKey(httpMethodPost, "/v1beta/interactions"),
-			ClientProtocol:   transcode.ClientGeminiInteractions,
-			UpstreamProtocol: transcode.UpstreamMessages,
-			UpstreamPath:     "/v1/messages",
-			ModelMap:         transcode.ModelMap{AllowIdentity: true},
-			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
-		}))
-	}
-	if opts.interactionsPresets.InteractionsGemini {
-		mappings = append(mappings, lossMapping(transcode.Mapping{
-			ClientRoute:      mustRouteKey(httpMethodPost, "/v1beta/interactions"),
-			ClientProtocol:   transcode.ClientGeminiInteractions,
-			UpstreamProtocol: transcode.UpstreamGemini,
-			UpstreamPath:     "/v1beta",
-			ModelMap:         transcode.ModelMap{AllowIdentity: true},
-			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
-		}))
-	}
 	if messagesChat {
 		mappings = append(mappings, lossMapping(transcode.Mapping{
 			ClientRoute:      mustRouteKey(httpMethodPost, "/v1/messages"),
@@ -410,15 +340,6 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		clientQuery:         allowedQuery,
 		negatedQuery:        negatedQuery,
 		strictDefaults:      p.TranscodeStrictDefaults,
-		responsesMessages:   p.TranscodeResponsesMessages,
-		interactionsPresets: interactionsPresetFlags{
-			ResponsesInteractions: p.TranscodeResponsesInteractions,
-			MessagesInteractions:  p.TranscodeMessagesInteractions,
-			InteractionsChat:      p.TranscodeInteractionsChat,
-			InteractionsResponses: p.TranscodeInteractionsResponses,
-			InteractionsMessages:  p.TranscodeInteractionsMessages,
-			InteractionsGemini:    p.TranscodeInteractionsGemini,
-		},
 		geminiPresets: geminiPresetFlags{
 			GeminiChat:      p.TranscodeGeminiChat,
 			GeminiResponses: p.TranscodeGeminiResponses,
@@ -521,35 +442,11 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 			mappings[i].BodyLimits.SuccessfulResponseBytes = p.TranscodeMaxResponseMB << 20
 		}
 		mappings[i].FlowLogDir = p.TranscodeFlowLogDir
-		switch p.TranscodeVerify {
-		case "", "off", "observe":
-			mappings[i].Mapping.VerifyMode = p.TranscodeVerify
-		default:
-			return fmt.Errorf("-transcode-verify %q must be off or observe", p.TranscodeVerify)
-		}
 		if p.TranscodeAnthropicPing < 0 {
 			return fmt.Errorf("-transcode-anthropic-ping-interval must not be negative (got %s)", p.TranscodeAnthropicPing)
 		}
 		if mappings[i].ClientProtocol == transcode.ClientMessages {
 			mappings[i].Mapping.AnthropicPingInterval = p.TranscodeAnthropicPing
-		}
-		switch p.TranscodeMidSystemMode {
-		case "", "hoist", "inline":
-			mappings[i].Mapping.MidSystemMode = p.TranscodeMidSystemMode
-		default:
-			return fmt.Errorf("-transcode-mid-system-mode %q must be hoist or inline", p.TranscodeMidSystemMode)
-		}
-		if len(p.TranscodeEnvelopeKeys) > 0 {
-			codec, err := loadEnvelopeCodec(p.TranscodeEnvelopeKeys)
-			if err != nil {
-				return err
-			}
-			authIdentity := p.TranscodeAuthSource
-			if authIdentity == "" {
-				authIdentity = p.AuthSource
-			}
-			mappings[i].Mapping.EnvelopeCodec = codec
-			mappings[i].Mapping.AccountScopeDigest = transcode.AccountScopeDigest(effectiveName(p) + "|" + authIdentity)
 		}
 
 		if p.TranscodeContinuity {
@@ -730,33 +627,4 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		p.nativeRoutes[i].Provider = effectiveName(p)
 	}
 	return nil
-}
-
-func loadEnvelopeCodec(specs []string) (*transcode.EnvelopeCodec, error) {
-	keys := make([][]byte, 0, len(specs))
-	for _, raw := range specs {
-		kind, arg, err := parseAuthSource(raw)
-		if err != nil {
-			return nil, fmt.Errorf("-transcode-envelope-key %q: %w", raw, err)
-		}
-		var src auth.SecretSource
-		switch kind {
-		case "env":
-			src = auth.NewEnvSecretSource(arg)
-		case "file":
-			src = auth.NewFileSecretSource(arg)
-		default:
-			return nil, fmt.Errorf("-transcode-envelope-key %q: must be env:VAR or file:PATH", raw)
-		}
-		secret, err := src.Secret(context.Background())
-		if err != nil {
-			return nil, fmt.Errorf("-transcode-envelope-key %s: %w", raw, err)
-		}
-		trimmed := strings.TrimSpace(secret)
-		if trimmed == "" {
-			return nil, fmt.Errorf("-transcode-envelope-key %s: secret is empty", raw)
-		}
-		keys = append(keys, []byte(trimmed))
-	}
-	return transcode.NewEnvelopeCodec(keys...)
 }

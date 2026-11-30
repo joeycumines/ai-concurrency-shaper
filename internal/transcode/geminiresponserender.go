@@ -29,10 +29,9 @@ type geminiContent struct {
 // geminiPart is one rendered output part. Text is a pointer so an empty text
 // part is still emitted.
 type geminiPart struct {
-	Text             *string             `json:"text,omitempty"`
-	Thought          *bool               `json:"thought,omitempty"`
-	ThoughtSignature *string             `json:"thoughtSignature,omitempty"`
-	FunctionCall     *geminiFunctionCall `json:"functionCall,omitempty"`
+	Text         *string             `json:"text,omitempty"`
+	Thought      *bool               `json:"thought,omitempty"`
+	FunctionCall *geminiFunctionCall `json:"functionCall,omitempty"`
 }
 
 type geminiFunctionCall struct {
@@ -171,15 +170,6 @@ func geminiResponseParts(
 				return nil, "", err
 			}
 		case *CanonicalReasoningItem:
-			if sealed, ok := context.sealReasoning(EnvelopeKindResponsesReasoning, value.Raw); ok {
-				empty := ""
-				parts = append(parts, geminiPart{
-					Text:             &empty,
-					Thought:          new(true),
-					ThoughtSignature: &sealed,
-				})
-				continue
-			}
 			if !reasoningRecorded {
 				reasoningRecorded = true
 				if err := report.Lose(

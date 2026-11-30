@@ -468,39 +468,6 @@ ai-concurrency-shaper \
 
 ## Transcoding
 
-### Transcoding proof simulator
-
-Run `gmake proof-integration` to execute the deterministic transcoding proof simulator. It builds the project, then runs the `internal/transcode` tests with `--integration`. The simulator drives 8 supported directions x 7 feature families through production converters and checks lifecycle, identity, usage, policy-gated loss, adversarial, and mutation invariants. Ordinary `gmake test` does not run the simulator. The mutation rejection report is in [docs/transcoding-proof-mutations.md](docs/transcoding-proof-mutations.md).
-
-Run `gmake proof-mutation` to try every hand-written production mutant, and `gmake proof-mutation-generated` for operator-generated ones (`MUTATE_ARGS='-changed main'` restricts either to the functions you changed; `MUTATE_ARGS='-results <file>'` makes an interrupted run resumable). All mutants are compiled into one test binary per package and selected at run time, and each is tried only against the tests that call the function it changes.
-
-#### External proof tools (system dependencies)
-
-The same `--integration` harness also drives two external verifiers when they
-are installed. They are **not** Go dependencies and are never imported by the
-proxy:
-
-- **Quint 0.33.1** with the TLC backend (exhaustively model-checks the
-  independently encoded lifecycle spec). Install with
-  `bun install --bun -g @informalsystems/quint@0.33.1` or
-  `npm install -g @informalsystems/quint@0.33.1`; the version is pinned in
-  `.tool-versions` and consumed by CI. TLC needs a JVM (JDK 21 or newer).
-- **Z3** (symbolic totality/determinism and inductive-invariant proofs).
-  Install with `brew install z3` on macOS or `apt-get install z3` on Debian/Ubuntu.
-
-When a tool is absent the integration tests print a visible skip notice and
-still run every other check; nothing fails merely because a tool is missing.
-Pass `PROOF_TEST_ARGS=-require-external-tools` to turn a missing tool into a
-failure, as CI does.
-Run only the external proofs with `gmake proof-external`, or everything with
-`gmake proof-integration`. CI installs both tools in a separate `proof` job so
-the main build/lint/test gate stays dependency-free. The proof artifacts live
-in `internal/transcode/verification/` (`lifecycle.qnt`,
-`lifecycle_guards.smt2`, `lifecycle_invariants.smt2`); the ITF trace replay and
-runtime mutants bind them to the Go model rather than trusting each encoding
-separately. See [docs/transcoding-verification-gaps.md](docs/transcoding-verification-gaps.md)
-for what is and is not proven.
-
 The proxy can transcode requests between the OpenAI Responses API
 (`/v1/responses`), the OpenAI Chat Completions API (`/v1/chat/completions`,
 upstream only), the Anthropic Messages API (`/v1/messages`), and the Gemini
@@ -540,6 +507,7 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 | `-transcode-auth-source` | provider | _(unset — inherits provider auth, else none)_ | Per-route credential source override (`inbound`, `env:VAR`, `file:PATH`, `provider`) |
 | `-transcode-auth-header` | provider | _(required for custom header mode)_ | Header name when `-transcode-auth` is custom `header` |
 | `-transcode-anthropic-version` | provider | `2023-06-01` | Anthropic-Version header value when target auth mode resolves to `x-api-key` |
+| `-transcode-anthropic-ping-interval` | provider | `0` | Emit Anthropic `event: ping` keepalives at this interval on converted Messages streams, between `message_start` and the terminal event (`0` disables) |
 | `-transcode-max-request-mb` | provider | `10` | Max unmarshaled request body size (MB) for transcoding |
 | `-transcode-max-response-mb` | provider | `10` | Max unmarshaled non-streaming response body size (MB) for transcoding |
 | `-transcode-flowlog-dir` | provider | `` (disabled) | Existing directory that receives one unredacted JSON record per transcoded exchange, capturing the full flow (client request, converted upstream request, upstream response, downstream response); empty disables the recorder |
@@ -1516,11 +1484,9 @@ go test ./internal/transcode/ -run TestFieldCapture
 
 To teach the transcoder a new provider shape, capture real gateway bytes first
 (never against a shared instance; this costs real tokens and needs a gateway
-you are authorized to use). The former `make field-recapture*` helpers were
-removed with the 2026-08-30 merge repair, so capture is a manual operation:
-start a shaper with the intended upstream/auth flags, save the raw stream and
-non-stream bytes from a test exchange, then stop it by exact PID. Keep the
-bearer credential out of command lines and captured logs — the proxy accepts
+you are authorized to use): start a shaper with the intended upstream/auth
+flags, save the raw stream and non-stream bytes from a test exchange, then stop
+it by exact PID. Keep the bearer credential out of command lines and captured logs — the proxy accepts
 credential references (`env:VAR`/`file:PATH`) so the secret itself never
 appears in process listings or startup logs.
 Refresh the fixtures from the captured bytes, add the extension to

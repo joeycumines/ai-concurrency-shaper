@@ -60,5 +60,3 @@ jobs:
           npm install -g "@informalsystems/quint@$QUINT_VERSION"
 
       - run: make proof-integration PROOF_TEST_ARGS=-require-external-tools
-
-      - run: make proof-mutation

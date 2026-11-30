@@ -4,16 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
-
-	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/verification"
 )
 
-// Local active-learning-style equivalence probe, without AALpy or any live
-// vendor. The System Under Learning is THIS repo's
-// frameConverter; the oracle is the abstract lifecycle model. Generated input
-// sequences are queried against the converter and their observable bracket /
-// terminal traces are checked against the same properties the model proves.
-// It runs only under --integration and never claims to learn vendor behavior.
+// Every short sequence of chat operations is driven through the production
+// converter, and each trace that reaches a terminal must satisfy the emitted
+// bracket and terminal properties. It runs only under --integration.
 
 func probeChatOperation(operation int, step int) ChatStreamResponse {
 	delta := ChatStreamDelta{}
@@ -43,9 +38,7 @@ func probeChatOperation(operation int, step int) ChatStreamResponse {
 	return chunk
 }
 
-// probeSequences deterministically enumerates every four-operation sequence
-// (1296 queries) rather than learning adaptively: the abstract alphabet is
-// small enough that exhaustive local probing is stronger than L* sampling.
+// probeSequences enumerates every four-operation sequence.
 func probeSequences() [][]int {
 	var out [][]int
 	for a := 0; a < 6; a++ {
@@ -60,17 +53,10 @@ func probeSequences() [][]int {
 	return out
 }
 
-func TestIntegrationLocalEquivalenceProbe(t *testing.T) {
+func TestIntegrationChatSequences(t *testing.T) {
 	if !*integrationFlag {
 		return
 	}
-	// Keep the verification alphabet referenced explicitly: the probe's six
-	// chat operations abstract into the model's 12-symbol alphabet via the
-	// same start/delta/tool/finish/usage boundaries the converters implement.
-	if _, ok := verification.InputIndex("tool_start"); !ok {
-		t.Fatal("verification alphabet lost tool_start")
-	}
-
 	queries := 0
 	for _, ops := range probeSequences() {
 		converter := newChatToResponsesConverter(newChatResponsesStreamState(
@@ -130,7 +116,7 @@ func TestIntegrationLocalEquivalenceProbe(t *testing.T) {
 	// Anti-vacuity: a materially large number of traces must reach a terminal
 	// and therefore both checks.
 	if queries < 100 {
-		t.Fatalf("local SUL probe checked only %d terminal traces, want at least 100", queries)
+		t.Fatalf("checked only %d terminal traces, want at least 100", queries)
 	}
-	t.Logf("local SUL probe: %d converter traces satisfied the lifecycle invariants", queries)
+	t.Logf("%d converter traces satisfied the lifecycle invariants", queries)
 }

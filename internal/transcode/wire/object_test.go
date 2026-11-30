@@ -375,7 +375,7 @@ func TestUnsupportedTypeError(t *testing.T) {
 	}
 }
 
-func TestHelperDetectorWireObject(t *testing.T) {
+func TestWireObject(t *testing.T) {
 	var absent Field[string]
 	if !absent.IsZero() {
 		t.Fatal("absent field must be zero for omitempty")
@@ -389,7 +389,7 @@ func TestHelperDetectorWireObject(t *testing.T) {
 	}
 }
 
-func TestHelperDetectorWireObjectFull(t *testing.T) {
+func TestWireObjectFull(t *testing.T) {
 	// Field.MarshalJSON renders the value, not the presence flag.
 	f := Field[string]{Value: "hello", Present: true}
 	out, err := f.MarshalJSON()

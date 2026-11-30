@@ -10,7 +10,7 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminigeneratecontent"
 )
 
-func TestGeminiStreamUpstreamErrorClassificationDetectors(t *testing.T) {
+func TestGeminiStreamUpstreamErrorClassification(t *testing.T) {
 	state := newGeminiResponsesStreamState(
 		testStreamContext(), StrictLossPolicy(), ChatCapabilities{},
 		"resp_1", "m", 1, nil,
@@ -31,7 +31,7 @@ func TestGeminiStreamUpstreamErrorClassificationDetectors(t *testing.T) {
 	}
 }
 
-func TestGeminiStreamUpstreamAccumulatedBoundsDetectors(t *testing.T) {
+func TestGeminiStreamUpstreamAccumulatedBounds(t *testing.T) {
 	state := newGeminiResponsesStreamState(
 		testStreamContext(), StrictLossPolicy(), ChatCapabilities{},
 		"resp_1", "m", 1, nil,
@@ -54,8 +54,8 @@ func TestGeminiStreamUpstreamAccumulatedBoundsDetectors(t *testing.T) {
 
 // A failed Chat-to-Gemini stream must end with a Gemini error envelope, not
 // an empty frame. The converter is built through the production mapping path
-// so this detector binds the exact composition used on a real route.
-func TestChatToGeminiConverterErrorEventDetector(t *testing.T) {
+// the exact composition used on a real route.
+func TestChatToGeminiConverterErrorEvent(t *testing.T) {
 	c := oracleConverter(t, oracleDirectionForName("gemini_chat"))
 	frame, ok := c.ErrorEvent(errors.New("stream failed"))
 	if !ok {

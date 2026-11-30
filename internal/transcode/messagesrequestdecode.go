@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/anthropicmessages"
@@ -491,19 +490,6 @@ func anthropicContentToCanonical(
 			if block.Type == AnthropicContentBlockTypeThinking &&
 				block.Signature != nil &&
 				*block.Signature == SyntheticThinkingSignature {
-				continue
-			}
-			if block.Type == AnthropicContentBlockTypeThinking &&
-				block.Signature != nil &&
-				strings.HasPrefix(*block.Signature, ReasoningEnvelopePrefix) {
-				readable := ""
-				if block.Thinking != nil {
-					readable = *block.Thinking
-				}
-				parts = append(parts, CanonicalReasoning{
-					ReadableText: readable,
-					Envelope:     *block.Signature,
-				})
 				continue
 			}
 			// Thinking blocks are source-authenticated artifacts. They may

@@ -54,6 +54,8 @@ func messagesDecodeError(body []byte, err error) error {
 	return &messagesExtraInputError{path: path, cause: err}
 }
 
+const maxFieldCandidates = 16
+
 type fieldCandidate struct {
 	path string
 	obj  map[string]any
@@ -66,7 +68,9 @@ type fieldCandidate struct {
 // wire.Decode so a valid field is never blamed.
 func fieldPath(value any, field string) string {
 	candidates := collectFieldCandidates(value, field)
-	if len(candidates) == 0 {
+	// Telling candidates apart decodes the request once for each, so a request
+	// repeating the key many times keeps the decoder's own error.
+	if len(candidates) == 0 || len(candidates) > maxFieldCandidates {
 		return ""
 	}
 	if len(candidates) == 1 {

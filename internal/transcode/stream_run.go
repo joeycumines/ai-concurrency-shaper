@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/joeycumines/sesame/stream"
@@ -94,15 +93,6 @@ func runTranslatedStream(
 	dst http.ResponseWriter,
 	upstreamBody io.ReadCloser,
 	convertedReader *convertingReader,
-) streamObservation {
-	return runTranslatedStreamWithPing(parent, dst, upstreamBody, convertedReader, 0)
-}
-
-func runTranslatedStreamWithPing(
-	parent context.Context,
-	dst http.ResponseWriter,
-	upstreamBody io.ReadCloser,
-	convertedReader *convertingReader,
 	pingInterval time.Duration,
 ) streamObservation {
 	copyCtx, cancel := context.WithCancel(parent)
@@ -110,23 +100,18 @@ func runTranslatedStreamWithPing(
 
 	writer := newSealedSSEWriter(dst)
 
-	var pingWG sync.WaitGroup
-	var pingStop chan struct{}
 	if pingInterval > 0 {
-		pingStop = make(chan struct{})
-		pingWG.Add(1)
+		// Ends with copyCtx; a ping that loses the race with the end of the
+		// stream is stopped by the sealed writer.
 		go func() {
-			defer pingWG.Done()
 			ticker := time.NewTicker(pingInterval)
 			defer ticker.Stop()
 			for {
 				select {
-				case <-pingStop:
-					return
 				case <-copyCtx.Done():
 					return
 				case <-ticker.C:
-					if err := writer.WritePingIfStarted(); err != nil {
+					if writer.WritePing() != nil {
 						return
 					}
 				}
@@ -144,13 +129,6 @@ func runTranslatedStreamWithPing(
 
 	// stream.Proxy remains the required copy/cancellation primitive.
 	copyErr := stream.Proxy(copyCtx, local, remote)
-
-	// Stop any ping keepalive goroutine before sealing so no ping can race with
-	// terminal shutdown or touch ResponseWriter after Seal.
-	if pingStop != nil {
-		close(pingStop)
-		pingWG.Wait()
-	}
 
 	// First prevent any new downstream operation, then terminate upstream work,
 	// then wait for an operation already inside Write/Flush to leave.

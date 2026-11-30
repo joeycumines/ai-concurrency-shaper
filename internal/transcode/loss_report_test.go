@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Narrow behavioral detector for loss registry, policy and report behavior.
+// loss registry, policy and report behavior.
 func TestLossRegistryPolicyReportBehavior(t *testing.T) {
 	keys := RegisteredLossKeys()
 	if len(keys) == 0 {

@@ -185,8 +185,7 @@
 //
 // # Stream FSM
 //
-// The authoritative proof-and-simulation map for the supported stream
-// directions lives in docs/transcoding-contract-matrix.md. It records each
+// docs/transcoding-contract-matrix.md maps the supported stream directions: each
 // direction's source and target event alphabets, owning state machine,
 // terminal condition, deferred metadata, protected identity, and governing
 // invariants.

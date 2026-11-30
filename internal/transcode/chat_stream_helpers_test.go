@@ -2,7 +2,7 @@ package transcode
 
 import "testing"
 
-// Narrow behavioral detectors for chat stream helper functions. These observe the
+// chat stream helper functions. These observe the
 // helper output directly so a production mutation of that helper cannot hide
 // behind a coarse end-to-end test.
 

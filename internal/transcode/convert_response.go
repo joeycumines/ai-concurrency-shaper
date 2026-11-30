@@ -1439,15 +1439,6 @@ func RenderMessagesResponse(
 			}
 
 		case *CanonicalReasoningItem:
-			if sealed, ok := context.sealReasoning(EnvelopeKindResponsesReasoning, value.Raw); ok {
-				thinkingText := ""
-				out.Content = append(out.Content, AnthropicContentBlock{
-					Type:      AnthropicContentBlockTypeThinking,
-					Thinking:  &thinkingText,
-					Signature: &sealed,
-				})
-				continue
-			}
 			if !reasoningLossRecorded {
 				reasoningLossRecorded = true
 				if err := report.Lose(

@@ -169,10 +169,10 @@ func TestChatProviderQuirkGeneratorAllDirections(t *testing.T) {
 	}
 
 	policy := LossPolicy{Allowed: map[Feature]struct{}{
-		FeatureUsageUnknown:          {},
-		FeatureUsageCacheReadUnknown: {},
+		FeatureUsageUnknown:           {},
+		FeatureUsageCacheReadUnknown:  {},
 		FeatureUsageCacheWriteUnknown: {},
-		FeatureUsageReasoningUnknown: {},
+		FeatureUsageReasoningUnknown:  {},
 	}}
 
 	for _, dir := range directions {

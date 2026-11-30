@@ -2,7 +2,7 @@ package wire
 
 import "testing"
 
-func TestHelperDetectorNullString(t *testing.T) {
+func TestNullString(t *testing.T) {
 	var n NullOmitString
 	if err := n.UnmarshalJSON([]byte(" null ")); err != nil || n != "" {
 		t.Fatalf("null decode = %q %v", n, err)

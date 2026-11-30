@@ -21,7 +21,7 @@ func (c *recordingCloser) Close() error {
 // The native probing body must propagate its close to the original upstream
 // body. Swallowing an upstream close error would hide a failed connection
 // from the exchange classification.
-func TestNativePrefixBodyCloseDetectors(t *testing.T) {
+func TestNativePrefixBodyClose(t *testing.T) {
 	want := errors.New("upstream close failed")
 	orig := &recordingCloser{Reader: strings.NewReader("rest"), closed: want}
 	body := &nativePrefixBody{Reader: strings.NewReader("prefix"), closer: orig}
@@ -35,7 +35,7 @@ func TestNativePrefixBodyCloseDetectors(t *testing.T) {
 
 // A synthesized upstream error body reports its stored error and has no
 // resources to release; Close must remain a successful no-op.
-func TestErrorBodyReaderCloseDetector(t *testing.T) {
+func TestErrorBodyReaderClose(t *testing.T) {
 	body := &errorBodyReader{}
 	if err := body.Close(); err != nil {
 		t.Fatalf("errorBodyReader.Close = %v, want nil", err)

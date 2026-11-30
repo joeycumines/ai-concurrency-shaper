@@ -30,20 +30,18 @@ import (
 type ClientProtocol string
 
 const (
-	ClientResponses          ClientProtocol = "responses"
-	ClientMessages           ClientProtocol = "messages"
-	ClientGemini             ClientProtocol = "gemini"
-	ClientGeminiInteractions ClientProtocol = "gemini-interactions"
+	ClientResponses ClientProtocol = "responses"
+	ClientMessages  ClientProtocol = "messages"
+	ClientGemini    ClientProtocol = "gemini"
 )
 
 type UpstreamProtocol string
 
 const (
-	UpstreamResponses          UpstreamProtocol = "responses"
-	UpstreamMessages           UpstreamProtocol = "messages"
-	UpstreamChatCompletions    UpstreamProtocol = "chat-completions"
-	UpstreamGemini             UpstreamProtocol = "gemini"
-	UpstreamGeminiInteractions UpstreamProtocol = "gemini-interactions"
+	UpstreamResponses       UpstreamProtocol = "responses"
+	UpstreamMessages        UpstreamProtocol = "messages"
+	UpstreamChatCompletions UpstreamProtocol = "chat-completions"
+	UpstreamGemini          UpstreamProtocol = "gemini"
 )
 
 // NativeProtocol names the upstream dialect a model serves without
@@ -246,24 +244,10 @@ type Mapping struct {
 	// the transcoded route. Unknown client query parameters are rejected.
 	AllowedClientQuery map[string]struct{}
 
-	// EnvelopeCodec, when configured via -transcode-envelope-key, seals and
-	// verifies stateless HMAC-SHA256 opaque reasoning envelopes.
-	EnvelopeCodec      *EnvelopeCodec
-	AccountScopeDigest string
-
-	// VerifyMode controls runtime translation validation ("", "off", or "observe").
-	VerifyMode string
-
 	// AnthropicPingInterval, when positive on a ClientMessages route, emits
 	// periodic `event: ping` keepalive frames during upstream silence after
 	// message_start and before any terminal event. Never used on Gemini.
 	AnthropicPingInterval time.Duration
-
-	// MidSystemMode selects how mid-conversation system turns are encoded on
-	// targets without native positional system support (Gemini and Chat without
-	// system_anywhere): "hoist" (default, preserves authority, breaks prefix) or
-	// "inline" (keeps prefix append-only, demotes authority to user role).
-	MidSystemMode string
 }
 
 // Validate checks the whole immutable route configuration so a misconfigured
@@ -281,11 +265,6 @@ func (m Mapping) Validate() error {
 	if !strings.HasPrefix(m.UpstreamPath, "/") {
 		return fmt.Errorf("upstream path %q must be absolute", m.UpstreamPath)
 	}
-	switch m.VerifyMode {
-	case "", "off", "observe":
-	default:
-		return fmt.Errorf("unknown transcode verify mode %q (want off or observe)", m.VerifyMode)
-	}
 	if err := m.validateGeminiShape(); err != nil {
 		return err
 	}
@@ -293,9 +272,6 @@ func (m Mapping) Validate() error {
 	switch {
 	case m.ClientProtocol == ClientResponses &&
 		m.UpstreamProtocol == UpstreamChatCompletions:
-
-	case m.ClientProtocol == ClientResponses &&
-		m.UpstreamProtocol == UpstreamMessages:
 
 	case m.ClientProtocol == ClientGemini &&
 		m.UpstreamProtocol == UpstreamChatCompletions:
@@ -333,12 +309,6 @@ func (m Mapping) Validate() error {
 
 	case m.ClientProtocol == ClientMessages &&
 		m.UpstreamProtocol == UpstreamGemini:
-
-	case (m.ClientProtocol == ClientResponses || m.ClientProtocol == ClientMessages) &&
-		m.UpstreamProtocol == UpstreamGeminiInteractions:
-
-	case m.ClientProtocol == ClientGeminiInteractions &&
-		(m.UpstreamProtocol == UpstreamChatCompletions || m.UpstreamProtocol == UpstreamResponses || m.UpstreamProtocol == UpstreamMessages || m.UpstreamProtocol == UpstreamGemini):
 
 	default:
 		return fmt.Errorf(

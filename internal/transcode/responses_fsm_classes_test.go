@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Narrow behavioral detectors for Responses FSM helper classes that coarse
+// Responses FSM helper classes that coarse
 // lifecycle tests do not isolate: class 6 (non-message item), class 8
 // (delta/part kind mismatch) and class 13 (arguments after item done).
 

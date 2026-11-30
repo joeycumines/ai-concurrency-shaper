@@ -230,12 +230,6 @@ func New(opts ...Option) (*Proxy, error) {
 		if m.ClientProtocol == transcode.ClientGemini {
 			p.geminiRoutes = true
 		}
-		if m.ClientProtocol == transcode.ClientMessages {
-			if p.messagesTranscodeRoutes == nil {
-				p.messagesTranscodeRoutes = make(map[transcode.RouteKey]struct{})
-			}
-			p.messagesTranscodeRoutes[m.ClientRoute] = struct{}{}
-		}
 		handlersByRoute[m.ClientRoute] = append(handlersByRoute[m.ClientRoute], targetTranscodeHandler{
 			mapping: m,
 			handler: h,

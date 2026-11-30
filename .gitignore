@@ -13,6 +13,3 @@ coverage/
 tmp/
 *.tmp
 /config.mk
-
-# Lean 4 build artifacts
-/internal/transcode/verification/lean/.lake/
