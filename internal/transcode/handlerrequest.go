@@ -57,9 +57,12 @@ func (h *TranscodeHandler) convertRequest(
 		// (parsed below with full media-range and q-value semantics — q=0
 		// excludes, malformed ranges are ignored). The response media type
 		// must agree with the resolved intent.
-		StreamIntent:         AcceptIsEventStream(r.Header.Get("Accept")),
-		GeminiSignatures:     h.cfg.GeminiSignatures,
-		GeminiSignatureScope: h.cfg.GeminiSignatureScope,
+		StreamIntent:          AcceptIsEventStream(r.Header.Get("Accept")),
+		GeminiSignatures:      h.cfg.GeminiSignatures,
+		GeminiSignatureScope:  h.cfg.GeminiSignatureScope,
+		EnvelopeCodec:         mapping.EnvelopeCodec,
+		EnvelopeProvider:      string(mapping.UpstreamProtocol),
+		EnvelopeAccountDigest: mapping.AccountScopeDigest,
 	}
 
 	// Resolve the client model through the mapping once the decoded request
@@ -220,6 +223,7 @@ func (h *TranscodeHandler) convertRequest(
 		}
 		report.Losses = append(report.Losses, result.Report.Losses...)
 		report.Losses = append(report.Losses, queryReport.Losses...)
+		context.RequestReport = report
 		h.logConversionReport(report, r, "request")
 		return rendered, context, nil
 
@@ -261,6 +265,8 @@ func (h *TranscodeHandler) convertRequest(
 			)
 		case UpstreamGemini:
 			rendered, report, err = RenderGeminiRequest(result.Request, context)
+		case UpstreamGeminiInteractions:
+			rendered, report, err = RenderInteractionsRequest(result.Request, context)
 		default:
 			return nil, nil, fmt.Errorf(
 				"unsupported upstream protocol %q for messages client",
@@ -275,6 +281,7 @@ func (h *TranscodeHandler) convertRequest(
 		}
 		report.Losses = append(report.Losses, result.Report.Losses...)
 		report.Losses = append(report.Losses, queryReport.Losses...)
+		context.RequestReport = report
 		h.logConversionReport(report, r, "request")
 		return rendered, context, nil
 
@@ -333,6 +340,7 @@ func (h *TranscodeHandler) convertRequest(
 		}
 		report.Losses = append(report.Losses, result.Report.Losses...)
 		report.Losses = append(report.Losses, queryReport.Losses...)
+		context.RequestReport = report
 		h.logConversionReport(report, r, "request")
 		return rendered, context, nil
 
@@ -370,6 +378,7 @@ func (h *TranscodeHandler) convertRequest(
 			return nil, nil, err
 		}
 		report.Losses = append(report.Losses, result.Report.Losses...)
+		context.RequestReport = report
 		h.logConversionReport(report, r, "request")
 		return rendered, context, nil
 

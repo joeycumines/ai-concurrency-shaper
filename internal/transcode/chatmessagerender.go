@@ -393,6 +393,7 @@ func canonicalAssistantTurnToChatMessage(
 	turn CanonicalTurn,
 	turnPath string,
 	replay namespaceReplayResolve,
+	context *ExchangeContext,
 ) (ChatMessage, error) {
 	var blocks []ChatContentBlock
 	var toolCalls []ChatMessageToolCall
@@ -426,6 +427,22 @@ func canonicalAssistantTurnToChatMessage(
 			// signature was refused by ValidateCanonicalRequest, which is the
 			// only gate that inspects turn parts (the artifact gate covers
 			// request.Artifacts).
+			continue
+
+		case CanonicalReasoning:
+			// Chat Completions has no opaque reasoning replay slot: verify MAC
+			// (tampered envelopes still reject 400) and drop authentic envelopes
+			// under a single named loss.
+			if _, _, _, err := resolveEnvelopeForTarget(
+				context,
+				value.Envelope,
+				[]string{"chat_unsupported"},
+				replay.policy,
+				replay.report,
+				fmt.Sprintf("%s.parts[%d]", turnPath, i),
+			); err != nil {
+				return ChatMessage{}, err
+			}
 			continue
 
 		case CanonicalFunctionCall:

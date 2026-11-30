@@ -710,6 +710,17 @@ $(GO_TARGET_PREFIX)proof-contract: $(GO_TARGET_PREFIX)build
 $(GO_TARGET_PREFIX)proof-lean: $(GO_TARGET_PREFIX)build
 	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) ./internal/transcode -run 'TestIntegrationLeanReferenceModel' -args --integration $(PROOF_TEST_ARGS)
 
+# proof-sdk-manual: optional manual accumulator replay using operator-provided
+# official SDK interpreters (never committed dependencies, skips visibly when unset).
+.PHONY: $(GO_TARGET_PREFIX)proof-sdk-manual
+$(GO_TARGET_PREFIX)proof-sdk-manual: $(GO_TARGET_PREFIX)build
+	@if [ -z "$(SDK_PYTHON)" ] && [ -z "$(SDK_NODE)" ]; then \
+		echo "proof-sdk-manual: SKIP (set SDK_PYTHON=/path/to/python or SDK_NODE=/path/to/node with official SDKs installed)"; \
+	else \
+		echo "proof-sdk-manual: running manual SDK replay checks"; \
+		$(GO) -C . test $(GO_FLAGS) ./internal/transcode -run 'TestStreamAlgebra' -v; \
+	fi
+
 # cover, cover.<go module slug>
 
 $(eval $(GO_MK_VAR_PREFIX)COVER_TARGETS := $$(addprefix $$(GO_TARGET_PREFIX)cover.,$$(GO_MODULE_SLUGS)))

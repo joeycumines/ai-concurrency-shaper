@@ -312,6 +312,19 @@ func (h *TranscodeHandler) convertResponse(
 			h.logConversionReport(report, r, "response")
 			return converted, ProvenanceLocalResponseConversionError, nil
 
+		case UpstreamGeminiInteractions:
+			response, decodeReport, err := DecodeInteractionsResponse(body, h.cfg.Mapping.LossPolicy)
+			if err != nil {
+				return nil, conversionProvenance(err), err
+			}
+			converted, report, err := RenderMessagesResponse(response, context)
+			if err != nil {
+				return nil, conversionProvenance(err), err
+			}
+			report.Losses = append(report.Losses, decodeReport.Losses...)
+			h.logConversionReport(report, r, "response")
+			return converted, ProvenanceLocalResponseConversionError, nil
+
 		default:
 			return nil, ProvenanceLocalResponseConversionError, fmt.Errorf(
 				"unsupported upstream protocol %q for messages client",

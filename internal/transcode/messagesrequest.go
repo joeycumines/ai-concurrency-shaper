@@ -238,7 +238,7 @@ func renderMessagesTurns(
 			} else {
 				sawClientDialog = true
 			}
-			message, err := messagesTurn(turn, path, replay)
+			message, err := messagesTurn(turn, path, replay, context, report)
 			if err != nil {
 				return err
 			}
@@ -329,7 +329,7 @@ func messagesSystemBlocks(
 // messagesTurn renders one user or assistant turn as one message. A user turn's
 // tool results must come before any other part, because Messages requires
 // tool_result blocks first in a user message.
-func messagesTurn(turn CanonicalTurn, path string, replay namespaceReplayResolve) (anthropicmessages.Message, error) {
+func messagesTurn(turn CanonicalTurn, path string, replay namespaceReplayResolve, context *ExchangeContext, report *ConversionReport) (anthropicmessages.Message, error) {
 	role := anthropicmessages.RoleUser
 	if turn.Role == CanonicalAssistant {
 		role = anthropicmessages.RoleAssistant
@@ -397,6 +397,27 @@ func messagesTurn(turn CanonicalTurn, path string, replay namespaceReplayResolve
 			// only gate that inspects turn parts (the artifact gate covers
 			// request.Artifacts).
 			continue
+
+		case CanonicalReasoning:
+			opaque, _, ok, err := resolveEnvelopeForTarget(
+				context,
+				value.Envelope,
+				[]string{EnvelopeKindAnthropicThinking, EnvelopeKindAnthropicRedacted},
+				context.lossPolicy(),
+				report,
+				partPath,
+			)
+			if err != nil {
+				return anthropicmessages.Message{}, err
+			}
+			if ok {
+				var block anthropicmessages.ContentBlock
+				if err := json.Unmarshal(opaque, &block); err != nil {
+					return anthropicmessages.Message{}, fmt.Errorf("%s: invalid enveloped anthropic thinking block: %w", partPath, err)
+				}
+				sawOther = true
+				blocks = append(blocks, block)
+			}
 
 		case CanonicalImage, CanonicalDocument:
 			sawOther = true

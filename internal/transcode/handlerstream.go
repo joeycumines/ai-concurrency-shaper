@@ -52,7 +52,12 @@ func (h *TranscodeHandler) streamResponse(
 		h.cfg.BodyLimits.GeneratedSSEBatchBytes,
 		h.cfg.BodyLimits.ErrorMessageBytes,
 	)
-	observation := runTranslatedStream(r.Context(), w, resp.Body, reader)
+	var observation streamObservation
+	if h.cfg.Mapping.ClientProtocol == ClientMessages && h.cfg.Mapping.AnthropicPingInterval > 0 {
+		observation = runTranslatedStreamWithPing(r.Context(), w, resp.Body, reader, h.cfg.Mapping.AnthropicPingInterval)
+	} else {
+		observation = runTranslatedStream(r.Context(), w, resp.Body, reader)
+	}
 
 	// DownstreamComplete reflects the actual write state, not the
 	// classification bucket: a converted upstream error frame whose
@@ -223,7 +228,25 @@ func (h *TranscodeHandler) newFrameConverter(
 		return newGeminiToResponsesConverter(state), nil
 
 	case client == ClientResponses && upstream == UpstreamGeminiInteractions:
-		return newInteractionsToResponsesConverter(), nil
+		return newInteractionsToResponsesConverter(responseID, model, createdAt), nil
+
+	case client == ClientMessages && upstream == UpstreamGeminiInteractions:
+		return newInteractionsToMessagesConverter(context.IDs.New("msg_"), model), nil
+
+	case client == ClientGeminiInteractions && upstream == UpstreamResponses:
+		return newResponsesBackedInteractionsConverter(nil, responseID, model), nil
+
+	case client == ClientGeminiInteractions && upstream == UpstreamChatCompletions:
+		chat := newChatResponsesStreamState(context, h.cfg.Mapping.LossPolicy, h.cfg.Mapping.ChatCapabilities, responseID, model, createdAt, nil)
+		return newResponsesBackedInteractionsConverter(newChatToResponsesConverter(chat), responseID, model), nil
+
+	case client == ClientGeminiInteractions && upstream == UpstreamMessages:
+		upstreamState := newAnthropicUpstreamResponsesStreamState(responseID, model, h.cfg.Mapping.LossPolicy)
+		return newResponsesBackedInteractionsConverter(newMessagesToResponsesConverter(upstreamState), responseID, model), nil
+
+	case client == ClientGeminiInteractions && upstream == UpstreamGemini:
+		state := newGeminiResponsesStreamState(context, h.cfg.Mapping.LossPolicy, h.cfg.Mapping.ChatCapabilities, responseID, model, createdAt, nil)
+		return newResponsesBackedInteractionsConverter(newGeminiToResponsesConverter(state), responseID, model), nil
 
 	case client == ClientMessages && upstream == UpstreamGemini:
 		gemini := newGeminiResponsesStreamState(

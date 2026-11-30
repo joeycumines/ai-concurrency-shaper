@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Authoritative protocol contracts:
@@ -252,6 +253,11 @@ type Mapping struct {
 
 	// VerifyMode controls runtime translation validation ("", "off", or "observe").
 	VerifyMode string
+
+	// AnthropicPingInterval, when positive on a ClientMessages route, emits
+	// periodic `event: ping` keepalive frames during upstream silence after
+	// message_start and before any terminal event. Never used on Gemini.
+	AnthropicPingInterval time.Duration
 }
 
 // Validate checks the whole immutable route configuration so a misconfigured

@@ -53,19 +53,33 @@ type Step struct {
 	IsError   bool            `json:"is_error,omitempty"`
 }
 
-// Validate enforces the closed step-type union.
+// Validate enforces the closed step-type union and rejects contradictory union arms.
 func (s Step) Validate() error {
 	switch s.Type {
-	case "user_input", "thought", "model_output":
+	case "user_input", "model_output":
+		if s.CallID != "" || s.Name != "" || len(s.Arguments) > 0 || len(s.Result) > 0 || s.IsError {
+			return fmt.Errorf("%s step carries tool-only fields", s.Type)
+		}
+		return nil
+	case "thought":
+		if s.CallID != "" || s.Name != "" || len(s.Arguments) > 0 || len(s.Result) > 0 || s.IsError {
+			return fmt.Errorf("thought step carries tool-only fields")
+		}
 		return nil
 	case "function_call":
 		if s.Name == "" {
 			return fmt.Errorf("function_call step requires name")
 		}
+		if len(s.Result) > 0 || s.IsError {
+			return fmt.Errorf("function_call step carries function_result fields")
+		}
 		return nil
 	case "function_result":
 		if s.Name == "" && s.CallID == "" {
 			return fmt.Errorf("function_result step requires call_id or name")
+		}
+		if len(s.Arguments) > 0 {
+			return fmt.Errorf("function_result step carries function_call arguments")
 		}
 		return nil
 	default:

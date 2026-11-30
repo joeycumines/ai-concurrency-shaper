@@ -345,6 +345,33 @@ func RenderResponsesRequest(
 				})
 				produced++
 
+			case CanonicalReasoning:
+				if err := flushContent(); err != nil {
+					return nil, report, err
+				}
+				opaque, _, ok, err := resolveEnvelopeForTarget(
+					context,
+					value.Envelope,
+					[]string{EnvelopeKindResponsesReasoning},
+					context.lossPolicy(),
+					&report,
+					turnPath+".reasoning",
+				)
+				if err != nil {
+					return nil, report, err
+				}
+				if ok {
+					var item ResponsesReasoningInput
+					if err := json.Unmarshal(opaque, &item); err != nil {
+						return nil, report, fmt.Errorf("%s: invalid enveloped responses reasoning item: %w", turnPath, err)
+					}
+					if item.Type == "" {
+						item.Type = "reasoning"
+					}
+					input = append(input, &item)
+					produced++
+				}
+
 			default:
 				contentParts = append(contentParts, part)
 			}
@@ -366,6 +393,12 @@ func RenderResponsesRequest(
 		}
 	}
 
+	if len(input) == 0 {
+		return nil, report, errors.New(
+			"the source request has no turn that can be represented in the Responses input",
+		)
+	}
+
 	out := openairesponses.Request{
 		Model:           model,
 		Instructions:    instructions,
@@ -377,6 +410,9 @@ func RenderResponsesRequest(
 		// The stream field is emitted only when true, matching the
 		// pre-contract behavior (a non-streaming request body omits it).
 		Stream: wire.Field[bool]{Value: true, Present: request.Stream},
+	}
+	if context != nil && context.EnvelopeCodec != nil {
+		out.Include = []string{"reasoning.encrypted_content"}
 	}
 
 	// Parallel tool calls, decided once by the shared helper: this wire models

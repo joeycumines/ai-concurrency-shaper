@@ -86,7 +86,8 @@ type Proxy struct {
 
 	// transcodeHandlerMap provides O(1) lookup of transcode handlers by
 	// method+path route key, built once at construction.
-	transcodeHandlerMap map[transcode.RouteKey]http.Handler
+	transcodeHandlerMap     map[transcode.RouteKey]http.Handler
+	messagesTranscodeRoutes map[transcode.RouteKey]struct{}
 
 	// geminiRoutes is set when a Gemini GenerateContent mapping is configured.
 	// Gemini requests name their model in the path, so they resolve to a route
@@ -419,12 +420,29 @@ func (p *Proxy) lookupRouteTargets(r *http.Request) (*NativeRoute, http.Handler)
 			}
 		}
 	}
+	if nr == nil && handler == nil && r.Method == http.MethodHead && r.URL.Path == "/api/hello" && len(p.messagesTranscodeRoutes) > 0 {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			if sink := transcode.OutcomeSinkFromContext(req.Context()); sink != nil {
+				sink.Record(transcode.Outcome{
+					DownstreamComplete: true,
+				})
+			}
+		})
+	}
 	if nr == nil && handler == nil && r.Method == http.MethodPost {
 		if parent, ok := strings.CutSuffix(r.URL.Path, "/count_tokens"); ok && parent != "" {
 			if key, err := transcode.NewRouteKey(http.MethodPost, parent); err == nil {
-				if p.lookupNativeRouteKey(key) == nil && p.lookupTranscodeHandlerKey(key) != nil {
-					handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, isMessages := p.messagesTranscodeRoutes[key]
+				if isMessages && p.lookupNativeRouteKey(key) == nil && p.lookupTranscodeHandlerKey(key) != nil {
+					handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 						transcode.WriteCountTokensNotSupported(w)
+						if sink := transcode.OutcomeSinkFromContext(req.Context()); sink != nil {
+							sink.Record(transcode.Outcome{
+								LocalFailure:       true,
+								DownstreamComplete: true,
+							})
+						}
 					})
 				}
 			}

@@ -22,7 +22,9 @@ var (
 // io.Copy is allowed to split or combine reads arbitrarily, so flushing on
 // every Write call does not imply one flush per SSE event.
 type sealedSSEWriter struct {
-	stopping atomic.Bool
+	stopping     atomic.Bool
+	sawTerminal  atomic.Bool
+	flushedCount atomic.Int64
 
 	mu       sync.Mutex
 	dst      http.ResponseWriter
@@ -73,9 +75,39 @@ func (w *sealedSSEWriter) Write(p []byte) (int, error) {
 			w.firstErr = err
 			return len(p), err
 		}
+		if bytes.Contains(frame, []byte("event: message_stop\n")) || bytes.Contains(frame, []byte("event: error\n")) {
+			w.sawTerminal.Store(true)
+		}
+		w.flushedCount.Add(1)
 	}
 
 	return len(p), nil
+}
+
+var anthropicPingFrame = []byte("event: ping\ndata: {\"type\":\"ping\"}\n\n")
+
+// WritePingIfStarted emits a single Anthropic SSE ping frame if and only if
+// at least one SSE event has already been flushed (after message_start), no
+// terminal/error event has been flushed, no partial event is buffered, and the
+// writer is not stopping or failed.
+func (w *sealedSSEWriter) WritePingIfStarted() error {
+	if w.stopping.Load() || w.sawTerminal.Load() || w.flushedCount.Load() == 0 {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopping.Load() || w.sawTerminal.Load() || w.firstErr != nil || w.flushedCount.Load() == 0 || w.pending.Len() != 0 {
+		return nil
+	}
+	if err := writeAll(w.dst, anthropicPingFrame); err != nil {
+		w.firstErr = err
+		return err
+	}
+	if err := flushResponse(w.dst); err != nil {
+		w.firstErr = err
+		return err
+	}
+	return nil
 }
 
 // StopAccepting is non-blocking and prevents every Write that has not already

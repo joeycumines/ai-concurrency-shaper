@@ -459,6 +459,12 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		default:
 			return fmt.Errorf("-transcode-verify %q must be off or observe", p.TranscodeVerify)
 		}
+		if p.TranscodeAnthropicPing < 0 {
+			return fmt.Errorf("-transcode-anthropic-ping-interval must not be negative (got %s)", p.TranscodeAnthropicPing)
+		}
+		if mappings[i].ClientProtocol == transcode.ClientMessages {
+			mappings[i].Mapping.AnthropicPingInterval = p.TranscodeAnthropicPing
+		}
 		if len(p.TranscodeEnvelopeKeys) > 0 {
 			codec, err := loadEnvelopeCodec(p.TranscodeEnvelopeKeys)
 			if err != nil {

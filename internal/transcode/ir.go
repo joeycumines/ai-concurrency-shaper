@@ -61,6 +61,19 @@ type CanonicalThinkingPart struct {
 
 func (CanonicalThinkingPart) isCanonicalPart() {}
 
+// CanonicalReasoning is an ordered reasoning artifact part inside an assistant
+// turn (Responses reasoning item, Anthropic thinking/redacted_thinking, or
+// Gemini thought part). It preserves turn position so proxy-authenticated
+// envelopes can be opened and replayed byte-identically to the issuing upstream.
+type CanonicalReasoning struct {
+	SummaryText  string
+	ReadableText string
+	Envelope     string
+	ArtifactKind string
+}
+
+func (CanonicalReasoning) isCanonicalPart() {}
+
 // CanonicalImage is an image input. Exactly one of URL or Base64 is set.
 type CanonicalImage struct {
 	MediaType string
@@ -98,11 +111,12 @@ func (CanonicalDocument) isCanonicalPart() {}
 // decision belongs to the rendering exchange, history the continuity store
 // reconstructed is adjudicated exactly like inline history.
 type CanonicalFunctionCall struct {
-	ItemID    string
-	CallID    string
-	Name      string
-	Namespace string
-	Arguments json.RawMessage // validated complete JSON object
+	ItemID          string
+	CallID          string
+	Name            string
+	Namespace       string
+	Arguments       json.RawMessage // validated complete JSON object
+	ThoughtEnvelope string          // proxy-sealed acs_env_v1:... envelope carried on a Gemini functionCall
 }
 
 func (CanonicalFunctionCall) isCanonicalPart() {}
@@ -344,6 +358,44 @@ type ExchangeContext struct {
 	// an empty store.
 	GeminiSignatures     *GeminiSignatureStore
 	GeminiSignatureScope string
+
+	// EnvelopeCodec, when non-nil, seals upstream opaque reasoning artifacts
+	// into client-dialect opaque slots and verifies/opens them on replay.
+	EnvelopeCodec         *EnvelopeCodec
+	EnvelopeProvider      string
+	EnvelopeAccountDigest string
+}
+
+// sealReasoning seals opaque upstream reasoning bytes under the exchange's
+// issuing scope when an EnvelopeCodec is configured.
+func (c *ExchangeContext) sealReasoning(kind string, opaque []byte) (string, bool) {
+	if c == nil || c.EnvelopeCodec == nil || len(opaque) == 0 {
+		return "", false
+	}
+	token, err := c.EnvelopeCodec.Seal(EnvelopeScope{
+		Provider:      c.EnvelopeProvider,
+		UpstreamModel: c.UpstreamModel,
+		AccountDigest: c.EnvelopeAccountDigest,
+		Kind:          kind,
+	}, opaque)
+	if err != nil {
+		return "", false
+	}
+	return token, true
+}
+
+// openReasoning verifies and opens a proxy-sealed reasoning envelope against
+// the exchange's target scope.
+func (c *ExchangeContext) openReasoning(token, kind string) ([]byte, error) {
+	if c == nil || c.EnvelopeCodec == nil {
+		return nil, ErrInvalidEnvelope
+	}
+	return c.EnvelopeCodec.Open(token, EnvelopeScope{
+		Provider:      c.EnvelopeProvider,
+		UpstreamModel: c.UpstreamModel,
+		AccountDigest: c.EnvelopeAccountDigest,
+		Kind:          kind,
+	})
 }
 
 // lossPolicy returns the exchange loss policy, or the strictest policy when

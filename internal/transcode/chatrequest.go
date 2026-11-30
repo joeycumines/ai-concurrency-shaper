@@ -213,7 +213,7 @@ func RenderChatRequest(
 			}
 
 		case CanonicalAssistant:
-			message, err := canonicalAssistantTurnToChatMessage(turn, turnPath, replay)
+			message, err := canonicalAssistantTurnToChatMessage(turn, turnPath, replay, context)
 			if err != nil {
 				return nil, report, err
 			}

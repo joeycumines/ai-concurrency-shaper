@@ -256,6 +256,7 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.stringVar(&p.TranscodeAnthropicVersion, "transcode-anthropic-version", defaultAnthropicVersionValue, "anthropic-version header value for transcode x-api-key")
 	r.stringListVar(&p.TranscodeEnvelopeKeys, "transcode-envelope-key", "repeatable HMAC key secret source (env:VAR or file:PATH) for stateless reasoning envelopes; first signs, all verify; empty disables")
 	r.stringVar(&p.TranscodeVerify, "transcode-verify", "off", "runtime translation validation mode: off | observe (observe logs deduplicated privacy-safe fingerprints only)")
+	r.durationVar(&p.TranscodeAnthropicPing, "transcode-anthropic-ping-interval", 0, "emit Anthropic SSE ping keepalives during upstream silence on Messages routes (0 disables; never emitted on Gemini)")
 
 	// Upstream transport and Sesame endpoint options.
 	r.stringVar(&p.Transport, "transport", "", "upstream transport mode: direct | sesame (default: direct unless an RC dial target, -rc-server or -sesame-endpoint, is configured)")

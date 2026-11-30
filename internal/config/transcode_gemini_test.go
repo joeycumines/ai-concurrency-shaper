@@ -246,8 +246,18 @@ func TestParseTranscodeRouteMessagesUpstream(t *testing.T) {
 		}
 	})
 
-	t.Run("a responses client targeting the messages upstream is refused", func(t *testing.T) {
-		_, err := parseTranscodeRoute("responses@/v1/responses=messages@/v1/messages")
+	t.Run("a responses client may target the messages upstream", func(t *testing.T) {
+		route, err := parseTranscodeRoute("responses@/v1/responses=messages@/v1/messages")
+		if err != nil {
+			t.Fatalf("parseTranscodeRoute: %v", err)
+		}
+		if err := route.Mapping.Validate(); err != nil {
+			t.Fatalf("mapping does not validate: %v", err)
+		}
+	})
+
+	t.Run("a messages client targeting the messages upstream is refused", func(t *testing.T) {
+		_, err := parseTranscodeRoute("messages@/v1/messages=messages@/v1/messages")
 		if err == nil || !strings.Contains(err.Error(), "unsupported transcode direction") {
 			t.Fatalf("parseTranscodeRoute = %v, want unsupported transcode direction", err)
 		}

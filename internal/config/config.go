@@ -239,8 +239,9 @@ type Provider struct {
 	TranscodeAuthSource       string
 	TranscodeAuthHeader       string
 	TranscodeAnthropicVersion string
-	TranscodeEnvelopeKeys     []string
-	TranscodeVerify           string
+	TranscodeEnvelopeKeys        []string
+	TranscodeVerify              string
+	TranscodeAnthropicPing       time.Duration
 
 	// ---- Circuit breaker (provider scope) ----
 

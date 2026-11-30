@@ -17,6 +17,14 @@ import (
 // and remove it before forwarding upstream.
 const ReasoningEnvelopePrefix = "acs_env_v1:"
 
+// Canonical envelope artifact kinds bound into the HMAC scope.
+const (
+	EnvelopeKindResponsesReasoning     = "responses_reasoning"
+	EnvelopeKindAnthropicThinking      = "anthropic_thinking"
+	EnvelopeKindAnthropicRedacted      = "anthropic_redacted"
+	EnvelopeKindGeminiThoughtSignature = "gemini_thought_signature"
+)
+
 // MaxEnvelopeBytes bounds the decoded envelope payload so an adversarial client
 // cannot force unbounded allocations during replay verification.
 const MaxEnvelopeBytes = 512 << 10
@@ -162,6 +170,48 @@ func IsProxyOwnedSignature(sig string) bool {
 	return sig == SyntheticThinkingSignature || strings.HasPrefix(sig, ReasoningEnvelopePrefix)
 }
 
+// resolveEnvelopeForTarget opens a proxy-sealed reasoning envelope for the
+// target upstream scope. On exact scope + MAC match it returns (opaque, true, nil).
+// On a valid MAC issued for another provider/model/account/kind it records one
+// named loss and returns (nil, false, nil) if policy permits (or the policy error).
+// On a tampered/malformed envelope (or unconfigured key) it always returns a
+// client-dialect error wrapping ErrInvalidEnvelope.
+func resolveEnvelopeForTarget(
+	ctx *ExchangeContext,
+	token string,
+	expectedKinds []string,
+	policy LossPolicy,
+	report *ConversionReport,
+	path string,
+) ([]byte, string, bool, error) {
+	if ctx == nil || ctx.EnvelopeCodec == nil {
+		return nil, "", false, fmt.Errorf("%s: %w (no envelope key configured)", path, ErrInvalidEnvelope)
+	}
+	var lastErr error
+	for _, kind := range expectedKinds {
+		opaque, err := ctx.openReasoning(token, kind)
+		if err == nil {
+			return opaque, kind, true, nil
+		}
+		lastErr = err
+		if !errors.Is(err, ErrForeignEnvelope) {
+			return nil, "", false, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if errors.Is(lastErr, ErrForeignEnvelope) {
+		if err := report.Lose(
+			policy,
+			FeatureAuthenticatedThinking,
+			path,
+			"reasoning envelope belongs to a different provider, model, or account scope",
+		); err != nil {
+			return nil, "", false, err
+		}
+		return nil, "", false, nil
+	}
+	return nil, "", false, fmt.Errorf("%s: %w", path, ErrInvalidEnvelope)
+}
+
 // ScrubNativeProxyReasoning removes proxy-owned thinking/reasoning signatures
 // from a native request document without opening any envelope. When the
 // document contains neither SyntheticThinkingSignature nor
@@ -172,7 +222,9 @@ func ScrubNativeProxyReasoning(protocol NativeProtocol, body []byte) ([]byte, bo
 		return body, false, nil
 	}
 	var doc map[string]any
-	if err := json.Unmarshal(body, &doc); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
 		return body, false, nil
 	}
 	changed := false
@@ -240,10 +292,12 @@ func ScrubNativeProxyReasoning(protocol NativeProtocol, body []byte) ([]byte, bo
 					continue
 				}
 				kept := make([]any, 0, len(parts))
+				contentChanged := false
 				for _, rawP := range parts {
 					p, ok := rawP.(map[string]any)
 					if ok {
 						if sig, ok := p["thoughtSignature"].(string); ok && IsProxyOwnedSignature(sig) {
+							contentChanged = true
 							changed = true
 							// If the part carries client content (e.g. functionCall or non-thought text),
 							// remove only the thoughtSignature member; remove the whole part only when
@@ -256,7 +310,7 @@ func ScrubNativeProxyReasoning(protocol NativeProtocol, body []byte) ([]byte, bo
 					}
 					kept = append(kept, rawP)
 				}
-				if changed {
+				if contentChanged {
 					c["parts"] = kept
 				}
 			}
