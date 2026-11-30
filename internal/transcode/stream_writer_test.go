@@ -107,3 +107,23 @@ func TestPingOnlyBetweenWholeEventsBeforeTheTerminal(t *testing.T) {
 		}
 	}
 }
+
+// A stream can be sealed without a terminal event (a client abort), and the
+// response writer must not be touched once the handler may have returned.
+func TestNoPingAfterSealWithoutTerminal(t *testing.T) {
+	const start = "event: message_start\ndata: {}\n\n"
+	rec := httptest.NewRecorder()
+	w := newSealedSSEWriter(rec)
+	if _, err := w.Write([]byte(start)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WritePing(); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Body.String(); got != start {
+		t.Fatalf("sealed writer wrote %q", got)
+	}
+}
