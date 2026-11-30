@@ -131,3 +131,41 @@ func TestInteractionsClientOverChat(t *testing.T) {
 		}
 	}
 }
+
+// The model's declared dialect picks the target, whatever the mapping order,
+// and a natively served path falls through to a mapping for other models.
+func TestInteractionsDispatchFollowsTheModel(t *testing.T) {
+	models := transcode.ModelMap{Exact: map[string]transcode.ModelMapping{
+		"ia":   {UpstreamModel: "ia-wire", ClientResponseModel: "ia", Via: transcode.NativeInteractions},
+		"chat": {UpstreamModel: "chat-wire", ClientResponseModel: "chat", Via: transcode.NativeChat},
+	}}
+	mapping := func(client transcode.ClientProtocol, path string, upstream transcode.UpstreamProtocol, upstreamPath string) Option {
+		return WithTranscodeMapping(TranscodeMapping{Mapping: transcode.Mapping{
+			ClientRoute: transcode.RouteKey{Method: http.MethodPost, Path: path}, ClientProtocol: client,
+			UpstreamProtocol: upstream, UpstreamPath: upstreamPath, ModelMap: models, Auth: transcode.AuthPolicy{Mode: transcode.AuthNone},
+		}})
+	}
+	check := func(t *testing.T, path string, opts ...Option) {
+		t.Helper()
+		p, received, body := interactionsProxy(t, "application/json", `{}`, opts...)
+		for model, want := range map[string]string{"ia": "/v1beta/interactions", "chat": "/v1/chat/completions"} {
+			received.URL = &url.URL{}
+			postInteractions(p, path, `{"model":"`+model+`","input":"hi"}`)
+			if received.URL.Path != want || !strings.Contains(*body, model+"-wire") {
+				t.Errorf("%s went to %q with %s, want %s", model, received.URL.Path, *body, want)
+			}
+		}
+	}
+	ia := mapping(transcode.ClientResponses, "/v1/responses", transcode.UpstreamInteractions, "/v1beta/interactions")
+	chat := mapping(transcode.ClientResponses, "/v1/responses", transcode.UpstreamChatCompletions, "/v1/chat/completions")
+	t.Run("interactions first", func(t *testing.T) { check(t, "/v1/responses", ia, chat) })
+	t.Run("chat first", func(t *testing.T) { check(t, "/v1/responses", chat, ia) })
+	t.Run("native with a mapping", func(t *testing.T) {
+		check(t, "/v1beta/interactions",
+			WithNativeRoutes(NativeRoute{
+				RouteKey: transcode.RouteKey{Method: http.MethodPost, Path: "/v1beta/interactions"},
+				Protocol: transcode.NativeInteractions, ModelMap: models,
+			}),
+			mapping(transcode.ClientInteractions, "/v1beta/interactions", transcode.UpstreamChatCompletions, "/v1/chat/completions"))
+	})
+}

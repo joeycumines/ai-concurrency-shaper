@@ -53,7 +53,7 @@ The product exists so an upstream never *observes* more concurrency than configu
 
 ### Transcoding
 
-The proxy supports optional HTTP request/response transcoding between the OpenAI Responses API (`/v1/responses`), the OpenAI Chat Completions API (`/v1/chat/completions`), and the Anthropic Messages API (`/v1/messages`).
+The proxy supports optional HTTP request/response transcoding between the OpenAI Responses, OpenAI Chat Completions, Anthropic Messages, Gemini GenerateContent, and Gemini Interactions APIs.
 
 Transcoding handlers are **route-scoped wrappers** around the existing proxy pipeline. `Proxy` owns a set of route mappings (`WithTranscodeMapping`); when a request arrives whose method+path matches a configured mapping (e.g. `POST /v1/responses` → upstream `/v1/chat/completions`), `Proxy.ServeHTTP` dispatches the request to the matching `TranscodeHandler` instead of the transparent path. Dispatch is method-scoped: non-POST methods on a mapped path pass through transparently. The handler:
 
