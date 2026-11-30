@@ -703,6 +703,13 @@ $(GO_TARGET_PREFIX)proof-contract: $(GO_TARGET_PREFIX)build
 	$(if $(CONTRACT_DIR),,$(error CONTRACT_DIR=<path to contract snapshots> is required))
 	$(GO) -C . run $(GO_FLAGS) ./internal/transcode/verification/contractcheck -root . -contract-dir $(CONTRACT_DIR)
 
+# proof-lean: build the Lean 4 reference model, verify axiom purity, and run
+# the --integration differential test against Go.
+
+.PHONY: $(GO_TARGET_PREFIX)proof-lean
+$(GO_TARGET_PREFIX)proof-lean: $(GO_TARGET_PREFIX)build
+	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) ./internal/transcode -run 'TestIntegrationLeanReferenceModel' -args --integration $(PROOF_TEST_ARGS)
+
 # cover, cover.<go module slug>
 
 $(eval $(GO_MK_VAR_PREFIX)COVER_TARGETS := $$(addprefix $$(GO_TARGET_PREFIX)cover.,$$(GO_MODULE_SLUGS)))
