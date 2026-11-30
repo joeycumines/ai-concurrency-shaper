@@ -190,7 +190,8 @@ func TestMappingValidateGeminiDirectionsStillUnsupported(t *testing.T) {
 		upstream UpstreamProtocol
 		upPath   string
 	}{
-		{name: "R2M", client: ClientResponses, path: "/v1/responses", upstream: UpstreamMessages, upPath: "/v1/messages"},
+		{name: "R2R_same_dialect", client: ClientResponses, path: "/v1/responses", upstream: UpstreamResponses, upPath: "/v1/responses"},
+		{name: "M2M_same_dialect", client: ClientMessages, path: "/v1/messages", upstream: UpstreamMessages, upPath: "/v1/messages"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

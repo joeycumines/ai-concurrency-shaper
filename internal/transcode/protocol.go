@@ -29,18 +29,20 @@ import (
 type ClientProtocol string
 
 const (
-	ClientResponses ClientProtocol = "responses"
-	ClientMessages  ClientProtocol = "messages"
-	ClientGemini    ClientProtocol = "gemini"
+	ClientResponses          ClientProtocol = "responses"
+	ClientMessages           ClientProtocol = "messages"
+	ClientGemini             ClientProtocol = "gemini"
+	ClientGeminiInteractions ClientProtocol = "gemini-interactions"
 )
 
 type UpstreamProtocol string
 
 const (
-	UpstreamResponses       UpstreamProtocol = "responses"
-	UpstreamMessages        UpstreamProtocol = "messages"
-	UpstreamChatCompletions UpstreamProtocol = "chat-completions"
-	UpstreamGemini          UpstreamProtocol = "gemini"
+	UpstreamResponses          UpstreamProtocol = "responses"
+	UpstreamMessages           UpstreamProtocol = "messages"
+	UpstreamChatCompletions    UpstreamProtocol = "chat-completions"
+	UpstreamGemini             UpstreamProtocol = "gemini"
+	UpstreamGeminiInteractions UpstreamProtocol = "gemini-interactions"
 )
 
 // NativeProtocol names the upstream dialect a model serves without
@@ -319,6 +321,12 @@ func (m Mapping) Validate() error {
 
 	case m.ClientProtocol == ClientMessages &&
 		m.UpstreamProtocol == UpstreamGemini:
+
+	case (m.ClientProtocol == ClientResponses || m.ClientProtocol == ClientMessages) &&
+		m.UpstreamProtocol == UpstreamGeminiInteractions:
+
+	case m.ClientProtocol == ClientGeminiInteractions &&
+		(m.UpstreamProtocol == UpstreamChatCompletions || m.UpstreamProtocol == UpstreamResponses || m.UpstreamProtocol == UpstreamMessages || m.UpstreamProtocol == UpstreamGemini):
 
 	default:
 		return fmt.Errorf(

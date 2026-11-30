@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
+	"strings"
 	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
@@ -415,6 +416,17 @@ func (p *Proxy) lookupRouteTargets(r *http.Request) (*NativeRoute, http.Handler)
 			}
 			if handler == nil {
 				handler = p.lookupTranscodeHandlerKey(match.Key)
+			}
+		}
+	}
+	if nr == nil && handler == nil && r.Method == http.MethodPost {
+		if parent, ok := strings.CutSuffix(r.URL.Path, "/count_tokens"); ok && parent != "" {
+			if key, err := transcode.NewRouteKey(http.MethodPost, parent); err == nil {
+				if p.lookupNativeRouteKey(key) == nil && p.lookupTranscodeHandlerKey(key) != nil {
+					handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						transcode.WriteCountTokensNotSupported(w)
+					})
+				}
 			}
 		}
 	}

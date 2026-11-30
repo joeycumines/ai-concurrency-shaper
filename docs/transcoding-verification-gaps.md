@@ -165,3 +165,28 @@ terminal batch carries no events, so the client sees exactly one terminal event.
 Terminal uniqueness is therefore asserted on emitted event types
 (`checkTraceInvariants`) rather than on batch count. This is intentional and
 should not be "fixed" by suppressing the faithful `FinalizeEOF` call.
+
+## Four-layer evidence summary (2026-11-30)
+
+No single verification layer proves semantic equivalence across LLM dialects. Every claim in this repository is explicitly scoped to its evidence layer:
+
+- **Proven (model):**
+  - Go exhaustive BFS (`internal/transcode/verification/lifecycle.go`): 10 invariants, 12 mutants, 15,623 states × 12 inputs.
+  - Quint/TLC (`lifecycle.qnt`): 12 invariants over 180,844 reachable states + 1,200 ITF replayed transitions.
+  - Z3 (`lifecycle_guards.smt2`, `lifecycle_invariants.smt2`): 6 `unsat` queries proving totality, disjointness, and parametric inductive invariants.
+  - Lean 4.36.0 (`internal/transcode/verification/lean`): 9 machine-checked theorems (`chunk_invariance`, `terminal_monotonic`, `no_success_after_error`, `run_no_success_after_error`, `no_success_while_block_open`, `complement_roundtrip`, `render_append_only`, `ledger_empty_when_lossless`, `ledger_completeness`), axiom-audited to `{propext, Quot.sound}` only (zero `sorryAx`, zero `native_decide`), compiled executable differentially checked via `gmake proof-lean`.
+- **Validated (per exchange):**
+  - Independent translation-validation oracle (`internal/transcode/verification/preserve`, zero `internal/transcode` or `testing` imports) with 13 preservation rules, avoidable-loss and false-confession report join, leaf observability, leaf provenance (`RenderedRequestConstants`), and sibling-order perturbation across all 8 directions.
+  - Runtime opt-in `-transcode-verify observe` logs deduplicated privacy-safe fingerprints only, without altering bytes or delaying admission.
+- **Sampled (differential & mutation):**
+  - Compile-once schemata mutation engine (`internal/transcode/verification/mutate`): 1,232/1,232 hand-table mutants caught in ~3m; `-skip-slower` bound available for generated-mutant developer loops.
+  - Constrained strength-4 covering array (65 cases, 475/475 valid tuples, 100% post-filter) and held-out fault scoring (10/10 recall, 0/5 false alarms, with 95% Wilson intervals).
+  - Stream algebra tests (`stream_algebra_test.go`) verifying byte-boundary chunk invariance (1-byte, 2-byte, UTF-8, CRLF, escapes) and truncation safety across frame cuts.
+  - Contract drift checker (`internal/transcode/verification/contractcheck`, `gmake proof-contract CONTRACT_DIR=...`) comparing operator-supplied snapshots against Go wire shadows and `adjudications.json`.
+- **Measured (live, free-tier only):**
+  - Budgeted free-tier `liveprobe` harness (`internal/transcode/verification/liveprobe`, `gmake live-probe`) with redacted observation fixtures committed under `internal/transcode/testcorpus/testdata/observations/` (Copilot `gpt-6-luna` assistant `input_text` 400 vs `output_text`/`refusal` 200 and `call_id` 64-char max; OpenRouter `:free` chat/responses/messages 200; Gemini `gemini-3.5-flash-lite` 200 with `thoughtSignature`; NVIDIA `mistral-large-4` chat observations).
+- **Named open limits / blockers:**
+  - Full unattended triage of all ~24k operator-generated mutants and symbol-level ledger derivation remains in progress (`-skip-slower` added for fast loops).
+  - Full paired live behavioral A/B effectiveness experiments (Wilson intervals + Holm correction) are bounded by free-tier rate limits (NVIDIA returned 429 on 2026-11-30; Copilot quota is scarce).
+  - Gemini Interactions wire shadow (`internal/transcode/wire/geminiinteractions`) and contract table are landed; full runtime handler routing for `/v1beta/interactions` (upstream and client) remains to be wired end-to-end.
+  - Operator flowlog replay against real unredacted flowlogs awaits operator permission (redacted replay corpus runs in `field_replay_corpus_test.go`).

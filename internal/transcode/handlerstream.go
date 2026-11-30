@@ -222,6 +222,9 @@ func (h *TranscodeHandler) newFrameConverter(
 		)
 		return newGeminiToResponsesConverter(state), nil
 
+	case client == ClientResponses && upstream == UpstreamGeminiInteractions:
+		return newInteractionsToResponsesConverter(), nil
+
 	case client == ClientMessages && upstream == UpstreamGemini:
 		gemini := newGeminiResponsesStreamState(
 			context,

@@ -80,3 +80,17 @@ Every interaction left undecided by vendor specifications is pinned below with i
 | 15 | Where foreign signatures live | Never forwarded upstream; foreign authentic envelopes dropped with named loss; proxy-owned signatures scrubbed on converted and native routes. | `authenticated_thinking` | Delegated operator ruling (2026-11-30) | `TestNativeMessagesRouteScrubsProxyOwnedReasoningSignatures` |
 | 16 | Assistant history content part type on Responses | Rendered as `output_text` (text) and `refusal` (refusal), never `input_text` or `input_image`. | None (lossless) | Endpoint observation (`gpt-6-luna` 400 on `input_text`/`input_image`, 200 on `output_text`/`refusal`) | `TestAssistantHistoryRendersOutputTextAndRefusal` |
 | 17 | Interleaved chat stream text during open tool call | Held until open tool call's JSON arguments complete, then emitted after the call closes; never closes the call with synthetic `{}`. | `chat_content_during_tool_call` (Note) | Field capture (deepseek-v4.1-flash-verboo) | `TestChatToolCallKeepsItsArgumentsWhenTextInterrupts` |
+
+## Gemini Interactions API contract (`/v1beta/interactions`)
+
+Derived from Google's Gemini Interactions API reference (GA June 2026) and `gemini-discovery-v1beta.json` (`interactions.auth_tokens`).
+
+| Surface / Field | Role | Wire shape | Canonical IR mapping | Disposition / Loss key |
+| --- | --- | --- | --- | --- |
+| `POST /v1beta/interactions` | Client strict / Upstream tolerant | Request `{model, input, system_instruction, tools, generation_config, previous_interaction_id, store, background, stream}` | `CanonicalRequest` | Core create route; `GET /v1beta/interactions/{id}` passes through transparently |
+| `input` (string or `[]Step`) | Client strict | Plain text string or chronological `Step` array (`user_input`, `thought`, `model_output`, `function_call`, `function_result`) | `CanonicalTurn` sequence | Strict step union; unknown step type is a client-dialect 400 |
+| `previous_interaction_id` / `store` | Client strict | Server-side state continuation handle + storage toggle (default `store=true`) | Continuity store (when enabled) or stateless loss | `previous_response_id` / `responses_controls` (fail closed under strict policy) |
+| `background` | Client strict | Asynchronous background execution toggle | None | Typed unsupported-feature rejection on converted routes |
+| `steps[]` (response) | Upstream tolerant envelope / strict step union | Typed execution steps: `thought` (with `signature`), `model_output` (`text`), `function_call` (`id`, `name`, `arguments`), `function_result` (`call_id`, `name`, `result`, `is_error`) | `CanonicalResponse` parts + reasoning envelope | Opaque `thought.signature` carried in `acs_env_v1:` envelope when configured |
+| SSE stream events (`stream=true`) | Upstream tolerant envelope / strict event union | `interaction.created`, `step.start`, `step.delta` (`delta.type: text|thought|function_call_arguments`), `step.stop`, `interaction.completed`, `error` | Stream state machine | Bracketed step lifecycle; single terminal; truncation never reports success |
+| `usage` | Upstream tolerant | `{input_tokens, output_tokens, thought_tokens, cached_tokens, total_tokens}` | `CanonicalUsage` | Clamped/noted under existing usage invariants |

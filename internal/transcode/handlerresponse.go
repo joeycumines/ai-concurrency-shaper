@@ -238,6 +238,18 @@ func (h *TranscodeHandler) convertResponse(
 			report.Losses = append(report.Losses, decodeReport.Losses...)
 			h.logConversionReport(report, r, "response")
 			return converted, ProvenanceLocalResponseConversionError, nil
+		case UpstreamGeminiInteractions:
+			response, decodeReport, err := DecodeInteractionsResponse(body, h.cfg.Mapping.LossPolicy)
+			if err != nil {
+				return nil, conversionProvenance(err), err
+			}
+			converted, report, err := RenderResponsesResponse(response, context)
+			if err != nil {
+				return nil, conversionProvenance(err), err
+			}
+			report.Losses = append(report.Losses, decodeReport.Losses...)
+			h.logConversionReport(report, r, "response")
+			return converted, ProvenanceLocalResponseConversionError, nil
 		default:
 			return nil, ProvenanceLocalResponseConversionError, fmt.Errorf(
 				"unsupported upstream protocol %q for responses client",
@@ -355,6 +367,32 @@ func (h *TranscodeHandler) convertResponse(
 				h.cfg.Mapping.UpstreamProtocol,
 			)
 		}
+	case ClientGeminiInteractions:
+		var response CanonicalResponse
+		var decodeReport ConversionReport
+		var err error
+		switch h.cfg.Mapping.UpstreamProtocol {
+		case UpstreamChatCompletions:
+			response, decodeReport, err = DecodeChatResponseWithPolicy(body, h.cfg.Mapping.ChatCapabilities, h.cfg.Mapping.LossPolicy, context.ToolNames)
+		case UpstreamResponses:
+			response, err = DecodeResponsesResponse(body)
+		case UpstreamMessages:
+			response, decodeReport, err = DecodeMessagesResponse(body, h.cfg.Mapping.LossPolicy)
+		case UpstreamGemini:
+			response, decodeReport, err = DecodeGeminiResponse(body, h.cfg.Mapping.ChatCapabilities, h.cfg.Mapping.LossPolicy, context.IDs, context.ToolNames)
+		default:
+			return nil, ProvenanceLocalResponseConversionError, fmt.Errorf("unsupported upstream protocol %q for gemini-interactions client", h.cfg.Mapping.UpstreamProtocol)
+		}
+		if err != nil {
+			return nil, conversionProvenance(err), err
+		}
+		converted, report, err := RenderInteractionsResponse(response, context)
+		if err != nil {
+			return nil, conversionProvenance(err), err
+		}
+		report.Losses = append(report.Losses, decodeReport.Losses...)
+		h.logConversionReport(report, r, "response")
+		return converted, ProvenanceLocalResponseConversionError, nil
 	default:
 		return nil, ProvenanceLocalResponseConversionError, fmt.Errorf(
 			"unsupported client protocol %q",
@@ -388,7 +426,7 @@ func isAllowedResponseHeader(name string) bool {
 	lower := strings.ToLower(name)
 	switch lower {
 	case "x-request-id", "request-id", "x-amzn-requestid",
-		"x-amz-request-id", "x-amz-id-2", "retry-after":
+		"x-amz-request-id", "x-amz-id-2", "retry-after", "x-should-retry":
 		return true
 	}
 	return strings.HasPrefix(lower, "x-ratelimit-") ||
