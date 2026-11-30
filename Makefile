@@ -693,6 +693,16 @@ LIVE_PROBE_ARGS ?=
 $(GO_TARGET_PREFIX)live-probe: $(GO_TARGET_PREFIX)build
 	$(GO) -C . run $(GO_FLAGS) ./internal/transcode/verification/liveprobe $(LIVE_PROBE_ARGS)
 
+# proof-contract: compare operator-supplied dialect contract snapshots against
+# the wire shadows and the committed adjudication table. Requires CONTRACT_DIR.
+
+CONTRACT_DIR ?=
+
+.PHONY: $(GO_TARGET_PREFIX)proof-contract
+$(GO_TARGET_PREFIX)proof-contract: $(GO_TARGET_PREFIX)build
+	$(if $(CONTRACT_DIR),,$(error CONTRACT_DIR=<path to contract snapshots> is required))
+	$(GO) -C . run $(GO_FLAGS) ./internal/transcode/verification/contractcheck -root . -contract-dir $(CONTRACT_DIR)
+
 # cover, cover.<go module slug>
 
 $(eval $(GO_MK_VAR_PREFIX)COVER_TARGETS := $$(addprefix $$(GO_TARGET_PREFIX)cover.,$$(GO_MODULE_SLUGS)))
