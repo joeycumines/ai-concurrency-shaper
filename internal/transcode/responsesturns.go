@@ -107,17 +107,9 @@ func responsesInputToTurns(
 			if strings.TrimSpace(argsStr) == "" {
 				argsStr = "{}"
 			}
-			arguments, err := decodeJSONObject(argsStr)
+			raw, err := replayedArguments(argsStr, i, report)
 			if err != nil {
-				return nil, fmt.Errorf(
-					"input item %d: function call arguments: %w",
-					i,
-					err,
-				)
-			}
-			raw, err := rawMessage(arguments)
-			if err != nil {
-				return nil, fmt.Errorf("input item %d: function call arguments: %w", i, err)
+				return nil, err
 			}
 			// Replayed history keeps the qualifier the client sent. Whether
 			// this exchange can map it is decided by the target renderer, not
@@ -143,6 +135,17 @@ func responsesInputToTurns(
 			parts, err := responsesFunctionOutputToCanonical(value.Output)
 			if err != nil {
 				return nil, fmt.Errorf("input item %d: %w", i, err)
+			}
+			if value.CallID == "" {
+				if err := report.Note(
+					FeatureAgentContextOutput,
+					fmt.Sprintf("input[%d]", i),
+					"a tool output that answers no call is carried as user content naming its source",
+				); err != nil {
+					return nil, err
+				}
+				turns = append(turns, agentContextTurn(value.Name, parts))
+				continue
 			}
 			turns = appendFunctionResultTurn(turns, CanonicalFunctionResult{
 				CallID:  value.CallID,
@@ -178,6 +181,45 @@ func responsesInputToTurns(
 		}
 	}
 	return turns, nil
+}
+
+// replayedArguments returns the arguments of a replayed call as a JSON object.
+// A model can produce text that is not one, the call is delivered to the client
+// as it was produced, and the client replays it: refusing the replay would end
+// the conversation over a call the client already answered. The text is kept
+// whole inside an object, the only form every upstream accepts.
+func replayedArguments(arguments string, item int, report *ConversionReport) (json.RawMessage, error) {
+	if _, err := decodeJSONObject(arguments); err == nil {
+		// Verbatim: re-marshaling would reorder the members the model wrote.
+		return json.RawMessage(strings.TrimSpace(arguments)), nil
+	}
+	quoted, err := json.Marshal(arguments)
+	if err != nil {
+		return nil, err
+	}
+	if err := report.Note(
+		FeatureInvalidToolArguments,
+		fmt.Sprintf("input[%d].arguments", item),
+		"replayed arguments that are not a JSON object are carried as the string member \"arguments\"",
+	); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(`{"arguments":` + string(quoted) + `}`), nil
+}
+
+// agentContextTurn carries named untrusted context as a user turn. The markup
+// is the one Codex itself sends when its model has no tool-output form for it.
+func agentContextTurn(name string, parts []CanonicalPart) CanonicalTurn {
+	out := make([]CanonicalPart, 0, len(parts)+2)
+	out = append(out, CanonicalText{Text: "<external_" + name + ">"})
+	out = append(out, parts...)
+	out = append(out, CanonicalText{Text: "</external_" + name + ">"})
+	if len(parts) == 1 {
+		if text, ok := parts[0].(CanonicalText); ok {
+			out = []CanonicalPart{CanonicalText{Text: "<external_" + name + ">" + text.Text + "</external_" + name + ">"}}
+		}
+	}
+	return CanonicalTurn{Role: CanonicalUser, Parts: out}
 }
 
 // appendFunctionCallTurn appends a function call part to the last assistant

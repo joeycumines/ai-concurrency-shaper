@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openairesponses"
 	"io"
 	"log"
 	"net/http"
@@ -17,6 +16,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openairesponses"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/testcorpus"
 )

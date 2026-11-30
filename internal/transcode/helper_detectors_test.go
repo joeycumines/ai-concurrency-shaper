@@ -506,11 +506,11 @@ func TestCatalogErrorPathDetectors(t *testing.T) {
 
 func TestRequestRenderHelperDetectors(t *testing.T) {
 	image := CanonicalImage{MediaType: "image/png", Base64: "aGk="}
-	content, err := canonicalPartsToResponsesContent([]CanonicalPart{image})
+	content, err := canonicalPartsToResponsesContent(CanonicalUser, []CanonicalPart{image})
 	if err != nil || len(content.Parts) != 1 {
 		t.Fatalf("image content = %+v, %v", content, err)
 	}
-	if _, err := canonicalPartsToResponsesContent([]CanonicalPart{CanonicalImage{}}); err == nil {
+	if _, err := canonicalPartsToResponsesContent(CanonicalUser, []CanonicalPart{CanonicalImage{}}); err == nil {
 		t.Fatal("an image without data was rendered")
 	}
 

@@ -1115,9 +1115,9 @@ resolves it to its flat name. Every drop is still recorded in the
 per-request report; deny it with
 `-transcode-allow-loss '!namespace_replay_undeclared'`, or withdraw every
 default at once with `-transcode-strict-defaults`, to restore the strict
-refusal. When the bare name is already owned by a surviving tool the exchange
-is refused outright: no policy can approve re-pointing a client-sent call at
-a different tool.
+refusal. When the bare name is already owned by a surviving tool the call is
+forwarded under its qualified name instead (`namespace__name`, numbered if that
+is taken too), so a client-sent call is never re-pointed at a different tool.
 `tool_choice` has no namespaced selector (Codex sends `"auto"`), and a named
 choice addresses the tool the client knows. A plain function that owns the name
 is the target, even when namespace children also carry that bare name — the

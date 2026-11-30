@@ -138,10 +138,46 @@ func ReadCanonicalUpstreamError(
 
 	// Never forward a raw provider HTML error page. Preserve a bounded,
 	// whitespace-normalized message only.
-	result.Message = sanitizeErrorText(body)
+	text := body
+	if message := flatErrorMessage(body); message != "" {
+		text = []byte(message)
+	}
+	result.Message = sanitizeErrorText(text)
 	result.Type = typeForStatus(result.Status)
 	result.Code = codeForStatus(result.Status)
 	return normalizeCanonicalError(result), nil
+}
+
+// flatErrorMessage returns the message of a JSON error that uses no provider
+// envelope, as gateways and web frameworks write it, or "".
+func flatErrorMessage(body []byte) string {
+	var object map[string]json.RawMessage
+	if json.Unmarshal(body, &object) != nil {
+		return ""
+	}
+	for _, key := range []string{"message", "detail", "error", "msg", "error_msg", "errorMessage", "error_message", "title"} {
+		raw := object[key]
+		var text string
+		if json.Unmarshal(raw, &text) == nil && text != "" {
+			return text
+		}
+		// FastAPI validation errors.
+		var list []struct {
+			Loc []any  `json:"loc"`
+			Msg string `json:"msg"`
+		}
+		if json.Unmarshal(raw, &list) == nil && len(list) > 0 && list[0].Msg != "" {
+			path := make([]string, len(list[0].Loc))
+			for i, segment := range list[0].Loc {
+				path[i] = fmt.Sprint(segment)
+			}
+			if len(path) == 0 {
+				return list[0].Msg
+			}
+			return strings.Join(path, ".") + ": " + list[0].Msg
+		}
+	}
+	return ""
 }
 
 // normalizeCanonicalError fills defaults for empty fields.

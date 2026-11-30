@@ -1,14 +1,9 @@
 package transcode
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
-	"strconv"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/anthropicmessages"
@@ -22,7 +17,7 @@ func DecodeMessagesRequest(
 ) (DecodeResult, error) {
 	var envelope anthropicmessages.Request
 	if err := wire.Decode(body, &envelope); err != nil {
-		return DecodeResult{}, fmt.Errorf("messages request: %w", err)
+		return DecodeResult{}, fmt.Errorf("messages request: %w", messagesDecodeError(body, err))
 	}
 	if envelope.Model == "" {
 		return DecodeResult{}, errors.New("messages request model is empty")
@@ -395,675 +390,10 @@ func DecodeMessagesRequest(
 	return result, nil
 }
 
-// messagesInlineTool keeps the decoded definition beside its source path.
-// No content slice is filtered: reporting, validation and replay all retain
-// the coordinates the client actually sent.
-type messagesInlineTool struct {
-	tool anthropicmessages.Tool
-	path string
-}
-
-// validateMessagesToolChanges checks source-only relationships before losses
-// can erase them. A provider-defined tool dropped by policy still owns its
-// original name and cannot become an unrelated custom function later.
-func validateMessagesToolChanges(envelope *anthropicmessages.Request) ([]messagesInlineTool, error) {
-	type sourceTool struct {
-		kind          string
-		typeName      string
-		firstTypeName string
-		path          string
-		declarations  int
-	}
-	registry := make(map[string]sourceTool)
-	register := func(tool anthropicmessages.Tool, path string, initial bool) error {
-		// An MCP toolset has server identity rather than a function name. It is
-		// validated by its own wire arm and remains an unsupported inline form.
-		if tool.Name == "" {
-			return nil
-		}
-		kind := messagesToolKind(tool)
-		typeName := tool.Type
-		if tool.IsClientFunction() {
-			typeName = "custom"
-		}
-		previous, exists := registry[tool.Name]
-		if exists && previous.kind != kind {
-			return &wire.DecodeError{
-				Kind: wire.DecodeContradictoryUnion,
-				Path: path + ".name",
-				Message: fmt.Sprintf("tool %q has type %q but was declared as %q at %s (tool_name_conflict)",
-					tool.Name, typeName, previous.firstTypeName, previous.path),
-			}
-		}
-		if exists && !initial && previous.declarations > 1 {
-			return &wire.DecodeError{
-				Kind:    wire.DecodeContradictoryUnion,
-				Path:    path + ".name",
-				Message: fmt.Sprintf("inline definition of tool %q is ambiguous because tools[] declares that name more than once", tool.Name),
-			}
-		}
-		count := 1
-		firstTypeName := typeName
-		if initial && exists {
-			// Ordinary duplicate tools remain the upstream's decision, as on
-			// the other request decoders. Only an inline replacement needs an
-			// unambiguous earlier definition to supersede.
-			count += previous.declarations
-			// Keep the first declaration's identity: it is the origin a later
-			// conflicting definition should cite, not the last duplicate.
-			path = previous.path
-			firstTypeName = previous.firstTypeName
-		}
-		registry[tool.Name] = sourceTool{
-			kind:          kind,
-			typeName:      typeName,
-			firstTypeName: firstTypeName,
-			path:          path,
-			declarations:  count,
-		}
-		return nil
-	}
-	for i, tool := range envelope.Tools {
-		if err := register(tool, fmt.Sprintf("tools[%d]", i), true); err != nil {
-			return nil, err
-		}
-	}
-
-	var inline []messagesInlineTool
-	var checkContent func(AnthropicContent, string, bool, bool) error
-	checkContent = func(content AnthropicContent, path string, changesAllowed, listingAllowed bool) error {
-		for i, block := range content.ContentBlocks {
-			blockPath := fmt.Sprintf("%s[%d]", path, i)
-			switch block.Type {
-			case AnthropicContentBlockTypeToolAddition, AnthropicContentBlockTypeToolRemoval:
-				if !changesAllowed {
-					return &wire.DecodeError{
-						Kind:    wire.DecodeContradictoryUnion,
-						Path:    blockPath,
-						Message: "tool changes are allowed only as top-level content of a system message in messages[]",
-					}
-				}
-				if block.Tool.Type == anthropicmessages.ToolChangeTypeReference {
-					// Availability may be removed and restored without destroying
-					// a declaration. A reference must nevertheless name a tool
-					// declared at this position, never a future definition.
-					if _, exists := registry[block.Tool.Name]; !exists {
-						return &wire.DecodeError{
-							Kind:    wire.DecodeMalformed,
-							Path:    blockPath + ".tool.name",
-							Message: fmt.Sprintf("tool %q is not declared at this position (tool_reference_unresolved)", block.Tool.Name),
-						}
-					}
-					continue
-				}
-				if block.Tool.Type != anthropicmessages.ToolChangeTypeDefinition {
-					// MCP members require provider server/tool-list context the
-					// canonical request cannot represent. Their structurally valid
-					// references remain the explicit tool-change loss decision;
-					// do not invent member resolution from a bare server name.
-					continue
-				}
-				var tool anthropicmessages.Tool
-				if err := wire.Decode(block.Tool.Definition, &tool); err != nil {
-					return fmt.Errorf("%s.tool.definition: %w", blockPath, err)
-				}
-				if block.CacheControl != nil && tool.CacheControl != nil {
-					return &wire.DecodeError{
-						Kind:    wire.DecodeContradictoryUnion,
-						Path:    blockPath + ".cache_control",
-						Message: "cache_control may be set on the tool_addition block or its definition, never both",
-					}
-				}
-				if tool.DeferLoading != nil && *tool.DeferLoading && tool.CacheControl != nil {
-					return &wire.DecodeError{
-						Kind:    wire.DecodeContradictoryUnion,
-						Path:    blockPath + ".tool.definition.cache_control",
-						Message: "a deferred tool definition cannot carry cache_control",
-					}
-				}
-				if err := register(tool, blockPath+".tool.definition", false); err != nil {
-					return err
-				}
-				inline = append(inline, messagesInlineTool{tool: tool, path: blockPath})
-
-			case AnthropicContentBlockTypeMCPToolListing:
-				if !listingAllowed {
-					return &wire.DecodeError{
-						Kind:    wire.DecodeContradictoryUnion,
-						Path:    blockPath,
-						Message: "an MCP tool listing may be replayed only as top-level assistant message content",
-					}
-				}
-			}
-			if block.Content != nil {
-				if err := checkContent(*block.Content, blockPath+".content", false, false); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	if envelope.System != nil {
-		if err := envelope.System.Validate(); err != nil {
-			return nil, fmt.Errorf("messages system: %w", err)
-		}
-		if err := checkContent(*envelope.System, "system", false, false); err != nil {
-			return nil, err
-		}
-	}
-	for i, message := range envelope.Messages {
-		if err := message.Validate(); err != nil {
-			return nil, fmt.Errorf("messages[%d]: %w", i, err)
-		}
-		if err := checkContent(message.Content, fmt.Sprintf("messages[%d].content", i),
-			message.Role == AnthropicMessageRoleSystem, message.Role == AnthropicMessageRoleAssistant); err != nil {
-			return nil, err
-		}
-	}
-	if err := validateToolChangePlacement(envelope.Messages); err != nil {
-		return nil, err
-	}
-	return inline, nil
-}
-
-// messagesToolKind distinguishes tool families before any approved drop. The
-// official tool directory versions provider-defined tools with _YYYYMMDD; changing
-// that date within a known family is a version update, not a different kind.
-// Unknown discriminants remain exact, and no predefined kind aliases a function.
-func messagesToolKind(tool anthropicmessages.Tool) string {
-	if tool.IsClientFunction() {
-		return "client:custom"
-	}
-	kind := tool.Type
-	if split := strings.LastIndexByte(kind, '_'); split >= 0 && len(kind)-split-1 == 8 {
-		version := kind[split+1:]
-		dated := true
-		for _, digit := range version {
-			if digit < '0' || digit > '9' {
-				dated = false
-				break
-			}
-		}
-		if dated {
-			switch kind[:split] {
-			case "advisor", "bash", "code_execution", "computer", "memory",
-				"text_editor", "tool_search_tool_bm25", "tool_search_tool_regex", "web_fetch", "web_search":
-				kind = kind[:split]
-			}
-		}
-	}
-	return "provider:" + kind
-}
-
-// validateToolChangePlacement applies the inline-tools boundary contract to a
-// consecutive group of system messages containing a change. Text-only system
-// groups keep the decoder's existing placement support.
-func validateToolChangePlacement(messages []anthropicmessages.Message) error {
-	for i := 0; i < len(messages); {
-		if messages[i].Role != AnthropicMessageRoleSystem {
-			i++
-			continue
-		}
-		start := i
-		changePath := ""
-		for i < len(messages) && messages[i].Role == AnthropicMessageRoleSystem {
-			for j, block := range messages[i].Content.ContentBlocks {
-				if changePath == "" && (block.Type == AnthropicContentBlockTypeToolAddition || block.Type == AnthropicContentBlockTypeToolRemoval) {
-					changePath = fmt.Sprintf("messages[%d].content[%d]", i, j)
-				}
-			}
-			i++
-		}
-		if changePath == "" {
-			continue
-		}
-		// The general system-message contract also permits a paused assistant
-		// turn ending in a server-tool result, but the tool-change beta
-		// explicitly excludes that boundary: only text can be appended there.
-		if start == 0 || messages[start-1].Role != AnthropicMessageRoleUser {
-			return &wire.DecodeError{
-				Kind:    wire.DecodeContradictoryUnion,
-				Path:    changePath,
-				Message: "a tool-change system group must follow a user message; only text system messages may follow a paused assistant server-tool result",
-			}
-		}
-		if i < len(messages) && messages[i].Role != AnthropicMessageRoleAssistant {
-			return &wire.DecodeError{
-				Kind:    wire.DecodeContradictoryUnion,
-				Path:    changePath,
-				Message: "a tool-change system group must precede an assistant message or end the conversation",
-			}
-		}
-	}
-	return nil
-}
-
-// normalizeMessagesTools uses one conversion path for declared and inline
-// functions. A name index bounds replacement work linearly in the tool count.
-func normalizeMessagesTools(declared []anthropicmessages.Tool, inline []messagesInlineTool, policy LossPolicy, result *DecodeResult) error {
-	indices := make(map[string]int)
-	for i, tool := range declared {
-		if !tool.IsClientFunction() {
-			if err := result.Report.Lose(policy, FeatureAnthropicServerTools, fmt.Sprintf("tools[%d]", i),
-				fmt.Sprintf("the %q provider-defined tool has no portable function schema", tool.Type)); err != nil {
-				return err
-			}
-			continue
-		}
-		canonical, err := canonicalMessagesFunctionTool(tool)
-		if err != nil {
-			return fmt.Errorf("messages tools[%d]: %w", i, err)
-		}
-		indices[tool.Name] = len(result.Request.Tools)
-		result.Request.Tools = append(result.Request.Tools, canonical)
-	}
-	for _, definition := range inline {
-		if !definition.tool.IsClientFunction() {
-			return &UnrepresentableError{
-				Protocol: "messages",
-				Path:     definition.path + ".tool.definition",
-				Detail:   fmt.Sprintf("the %q provider-defined tool definition has no portable function schema", definition.tool.Type),
-			}
-		}
-		canonical, err := canonicalMessagesFunctionTool(definition.tool)
-		if err != nil {
-			return fmt.Errorf("%s.tool.definition: %w", definition.path, err)
-		}
-		detail := fmt.Sprintf("tool %q defined mid-conversation is offered for the whole request (the target has one global tool list, so the availability point cannot be expressed)", canonical.Name)
-		previous, exists := indices[canonical.Name]
-		redefined := false
-		if exists {
-			same, err := sameMessagesFunctionDefinition(result.Request.Tools[previous], canonical)
-			if err != nil {
-				return fmt.Errorf("%s.tool.definition.input_schema: %w", definition.path, err)
-			}
-			if same {
-				detail = fmt.Sprintf("tool %q repeats the earlier function definition; it remains offered for the whole request (the target cannot express an inline availability point)", canonical.Name)
-			} else {
-				detail = fmt.Sprintf("tool %q is redefined mid-conversation; the newest definition serves the whole request, including turns authored against the earlier definition (the target cannot express an inline availability point)", canonical.Name)
-				redefined = true
-			}
-		}
-		if redefined {
-			// A genuine supersession loses the historical meaning of the
-			// earlier definition (turns authored against it are reinterpreted
-			// under the newest schema), so it is a policy-gated loss, not just
-			// a Note: a strict policy must be able to refuse it.
-			if err := result.Report.Lose(
-				policy,
-				FeatureAnthropicToolChanges,
-				definition.path+".tool.definition",
-				"the redefined tool replaces the earlier definition for the whole request, so turns authored against the earlier definition lose their original interpretation",
-			); err != nil {
-				return err
-			}
-		}
-		// The runtime logger deduplicates feature/path pairs. One combined
-		// decision must describe both hoisting and any actual supersession.
-		if err := result.Report.Note(FeatureAnthropicToolChanges, definition.path, detail); err != nil {
-			return err
-		}
-		if exists {
-			result.Request.Tools[previous] = canonical
-		} else {
-			indices[canonical.Name] = len(result.Request.Tools)
-			result.Request.Tools = append(result.Request.Tools, canonical)
-		}
-	}
-	return nil
-}
-
-func canonicalMessagesFunctionTool(tool anthropicmessages.Tool) (CanonicalTool, error) {
-	if err := tool.Validate(); err != nil {
-		return CanonicalTool{}, err
-	}
-	if _, err := decodeJSONObject(string(tool.InputSchema)); err != nil {
-		return CanonicalTool{}, fmt.Errorf("input_schema: %w", err)
-	}
-	description := ""
-	if tool.Description != nil {
-		description = *tool.Description
-	}
-	return CanonicalTool{Name: tool.Name, Description: description, JSONSchema: tool.InputSchema}, nil
-}
-
-// sameMessagesFunctionDefinition ignores JSON object ordering, whitespace and
-// numeric lexemes when recognizing a repeated definition: 1, 1.0 and 1e0 are
-// the same schema number. UseNumber preserves each token so a large integer
-// never collapses through float64; equalJSONValues compares tokens by exact
-// value with bounded work (no unbounded big-integer expansion of a
-// client-supplied exponent).
-func sameMessagesFunctionDefinition(a, b CanonicalTool) (bool, error) {
-	if a.Name != b.Name || a.Description != b.Description {
-		return false, nil
-	}
-	if bytes.Equal(a.JSONSchema, b.JSONSchema) {
-		return true, nil
-	}
-	// encoding/json replaces unpaired UTF-16 surrogates and invalid UTF-8
-	// with U+FFFD. The raw schema sent upstream retains its original bytes,
-	// so equality of that lossy decoded view cannot establish an unchanged
-	// definition. Identical raw schemas already matched above; otherwise
-	// conservatively require the redefinition decision.
-	if !jsonStringsDecodeLosslessly(a.JSONSchema) || !jsonStringsDecodeLosslessly(b.JSONSchema) {
-		return false, nil
-	}
-	var values [2]any
-	for i, schema := range []json.RawMessage{a.JSONSchema, b.JSONSchema} {
-		decoder := json.NewDecoder(bytes.NewReader(schema))
-		decoder.UseNumber()
-		if err := decoder.Decode(&values[i]); err != nil {
-			return false, err
-		}
-	}
-	return equalJSONValues(values[0], values[1]), nil
-}
-
-// jsonStringsDecodeLosslessly checks that encoding/json can decode every
-// string in an already validated JSON document without replacing source characters.
-// Escaped backslashes are skipped, so a literal "\\ud800" is ordinary text;
-// a high-surrogate escape must be followed immediately by a low-surrogate
-// escape. The scan covers property names as well as string values and takes
-// work proportional to the schema bytes, never the values they describe.
-func jsonStringsDecodeLosslessly(raw []byte) bool {
-	if !utf8.Valid(raw) {
-		return false
-	}
-	unicodeEscape := func(at int) (uint16, bool) {
-		if len(raw)-at < 6 || raw[at] != '\\' || raw[at+1] != 'u' {
-			return 0, false
-		}
-		var value uint16
-		for _, digit := range raw[at+2 : at+6] {
-			value <<= 4
-			switch {
-			case digit >= '0' && digit <= '9':
-				value |= uint16(digit - '0')
-			case digit >= 'a' && digit <= 'f':
-				value |= uint16(digit-'a') + 10
-			case digit >= 'A' && digit <= 'F':
-				value |= uint16(digit-'A') + 10
-			default:
-				return 0, false
-			}
-		}
-		return value, true
-	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] != '\\' {
-			continue
-		}
-		if i+1 >= len(raw) {
-			return false
-		}
-		if raw[i+1] != 'u' {
-			i++ // Skip both bytes of an ordinary JSON escape.
-			continue
-		}
-		code, ok := unicodeEscape(i)
-		if !ok {
-			return false
-		}
-		switch {
-		case code >= 0xD800 && code <= 0xDBFF:
-			low, ok := unicodeEscape(i + 6)
-			if !ok || low < 0xDC00 || low > 0xDFFF {
-				return false
-			}
-			i += 11 // Both six-byte escapes, excluding the loop's increment.
-		case code >= 0xDC00 && code <= 0xDFFF:
-			return false
-		default:
-			i += 5 // One six-byte escape, excluding the loop's increment.
-		}
-	}
-	return true
-}
-
-// equalJSONValues compares decoded JSON values with exact numeric equality.
-// Only json.Number needs special handling; every other value is compared with
-// reflect.DeepEqual (the decoder already produced maps/slices/strings/bools).
-func equalJSONValues(a, b any) bool {
-	switch av := a.(type) {
-	case json.Number:
-		bv, ok := b.(json.Number)
-		if !ok {
-			return false
-		}
-		return equalJSONNumberLexemes(string(av), string(bv))
-	case map[string]any:
-		bv, ok := b.(map[string]any)
-		if !ok || len(av) != len(bv) {
-			return false
-		}
-		for key, value := range av {
-			other, present := bv[key]
-			if !present || !equalJSONValues(value, other) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		bv, ok := b.([]any)
-		if !ok || len(av) != len(bv) {
-			return false
-		}
-		for i := range av {
-			if !equalJSONValues(av[i], bv[i]) {
-				return false
-			}
-		}
-		return true
-	default:
-		return reflect.DeepEqual(a, b)
-	}
-}
-
-// equalJSONNumberLexemes compares two JSON number tokens by value without
-// expanding client-supplied exponents. A token is normalized to a sign, its
-// significant digits with trailing zeros removed, and a signed decimal
-// exponent string. Even enormous exponents need work only proportional to
-// their spelling: numeric values and powers of ten are never materialized.
-func equalJSONNumberLexemes(a, b string) bool {
-	if a == b {
-		return true
-	}
-	an, aok := parseJSONNumber(a)
-	bn, bok := parseJSONNumber(b)
-	if !aok || !bok {
-		// A decode-validated schema cannot hold a non-number here; never
-		// claim equality for a token that cannot be normalized.
-		return false
-	}
-	return an == bn
-}
-
 type canonicalJSONNumber struct {
 	sign     string
 	digits   string
 	exponent string
-}
-
-// parseJSONNumber normalizes a JSON number lexeme into a sign, significant
-// digits (trailing zeros removed) and a decimal exponent. The exponent is a
-// normalized signed digit string, adjusted only by the mantissa's fractional
-// length and removed trailing zeros. Those lengths fit int on every platform;
-// the exponent's magnitude need not. Time and space are linear in the lexeme.
-func parseJSONNumber(lexeme string) (canonicalJSONNumber, bool) {
-	var out canonicalJSONNumber
-	if lexeme == "" {
-		return out, false
-	}
-	if lexeme[0] == '-' {
-		out.sign = "-"
-		lexeme = lexeme[1:]
-	} else if lexeme[0] == '+' {
-		return out, false // JSON numbers never carry a leading +
-	}
-	if lexeme == "" {
-		return out, false
-	}
-	exponent := "0"
-	if i := strings.IndexAny(lexeme, "eE"); i >= 0 {
-		exp, ok := normalizeJSONExponent(lexeme[i+1:])
-		if !ok {
-			return out, false
-		}
-		exponent = exp
-		lexeme = lexeme[:i]
-	}
-	mantissa := lexeme
-	fractionDigits := 0
-	if i := strings.IndexByte(mantissa, '.'); i >= 0 {
-		fractionDigits = len(mantissa) - i - 1
-		mantissa = mantissa[:i] + mantissa[i+1:]
-	}
-	digits := strings.TrimLeft(mantissa, "0")
-	if digits == "" {
-		// Every zero is the same number, regardless of sign or exponent.
-		return canonicalJSONNumber{digits: "0", exponent: "0"}, true
-	}
-	trimmed := strings.TrimRight(digits, "0")
-	out.digits = trimmed
-	// Both counts are nonnegative and bounded by the mantissa length, so
-	// their difference cannot overflow int, including on 32-bit targets.
-	out.exponent = adjustJSONExponent(exponent, len(digits)-len(trimmed)-fractionDigits)
-	return out, true
-}
-
-// normalizeJSONExponent removes an optional plus and leading zeros, and
-// canonicalizes either signed zero to "0", without parsing the magnitude.
-func normalizeJSONExponent(lexeme string) (string, bool) {
-	if lexeme == "" {
-		return "", false
-	}
-	negative := false
-	if lexeme[0] == '-' || lexeme[0] == '+' {
-		negative = lexeme[0] == '-'
-		lexeme = lexeme[1:]
-	}
-	if lexeme == "" {
-		return "", false
-	}
-	for _, digit := range lexeme {
-		if digit < '0' || digit > '9' {
-			return "", false
-		}
-	}
-	lexeme = strings.TrimLeft(lexeme, "0")
-	if lexeme == "" {
-		return "0", true
-	}
-	if negative {
-		return "-" + lexeme, true
-	}
-	return lexeme, true
-}
-
-// adjustJSONExponent adds a bounded mantissa-length adjustment to a normalized
-// exponent. Decimal carry/borrow touches each input digit at most once, and
-// the result has at most one extra digit. No work depends on the exponent's value.
-func adjustJSONExponent(exponent string, adjustment int) string {
-	if adjustment == 0 {
-		return exponent
-	}
-	change := strconv.Itoa(adjustment)
-	exponentNegative, changeNegative := exponent[0] == '-', change[0] == '-'
-	if exponentNegative {
-		exponent = exponent[1:]
-	}
-	if changeNegative {
-		change = change[1:]
-	}
-	negative := exponentNegative
-	var digits string
-	if exponentNegative == changeNegative {
-		digits = addJSONDecimalDigits(exponent, change)
-	} else {
-		// Normalized unsigned decimals compare by length, then lexically.
-		order := 0
-		switch {
-		case len(exponent) < len(change):
-			order = -1
-		case len(exponent) > len(change):
-			order = 1
-		default:
-			order = strings.Compare(exponent, change)
-		}
-		switch {
-		case order == 0:
-			return "0"
-		case order > 0:
-			digits = subtractJSONDecimalDigits(exponent, change)
-		default:
-			digits = subtractJSONDecimalDigits(change, exponent)
-			negative = changeNegative
-		}
-	}
-	if negative {
-		return "-" + digits
-	}
-	return digits
-}
-
-// addJSONDecimalDigits adds normalized unsigned decimal strings.
-func addJSONDecimalDigits(a, b string) string {
-	out := make([]byte, max(len(a), len(b))+1)
-	i, j, carry := len(a)-1, len(b)-1, 0
-	for k := len(out) - 1; k >= 0; k-- {
-		value := carry
-		if i >= 0 {
-			value += int(a[i] - '0')
-			i--
-		}
-		if j >= 0 {
-			value += int(b[j] - '0')
-			j--
-		}
-		out[k] = byte(value%10) + '0'
-		carry = value / 10
-	}
-	if out[0] == '0' {
-		out = out[1:]
-	}
-	return string(out)
-}
-
-// subtractJSONDecimalDigits subtracts normalized unsigned decimals with a > b.
-func subtractJSONDecimalDigits(a, b string) string {
-	out := make([]byte, len(a))
-	j, borrow := len(b)-1, 0
-	for i := len(a) - 1; i >= 0; i-- {
-		value := int(a[i]-'0') - borrow
-		if j >= 0 {
-			value -= int(b[j] - '0')
-			j--
-		}
-		borrow = 0
-		if value < 0 {
-			value += 10
-			borrow = 1
-		}
-		out[i] = byte(value) + '0'
-	}
-	return strings.TrimLeft(string(out), "0")
-}
-
-// A message containing only these blocks carries provider tool state rather
-// than conversation content. Its hoisting or loss decisions account for the
-// state; no empty text turn is manufactured when the state disappears.
-func carriesOnlyToolState(blocks []anthropicmessages.ContentBlock) bool {
-	if len(blocks) == 0 {
-		return false
-	}
-	for _, block := range blocks {
-		switch block.Type {
-		case AnthropicContentBlockTypeToolAddition, AnthropicContentBlockTypeToolRemoval, AnthropicContentBlockTypeMCPToolListing:
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // anthropicContentToCanonical maps Anthropic message content (string or
@@ -1109,18 +439,23 @@ func anthropicContentToCanonical(
 			})
 
 		case AnthropicContentBlockTypeToolUse:
-			arguments, err := decodeJSONObject(string(block.Input))
-			if err != nil {
+			if _, err := decodeJSONObject(string(block.Input)); err != nil {
 				return nil, fmt.Errorf("content block %d: tool_use input: %w", i, err)
 			}
-			raw, err := rawMessage(arguments)
-			if err != nil {
-				return nil, fmt.Errorf("content block %d: tool_use input: %w", i, err)
+			if block.Caller != nil && block.Caller.Type != anthropicmessages.ToolCallerDirect {
+				if err := report.Lose(
+					policy,
+					FeatureAnthropicServerTools,
+					blockPath+".caller",
+					"the server-side code that issued the call cannot be reproduced",
+				); err != nil {
+					return nil, err
+				}
 			}
 			parts = append(parts, CanonicalFunctionCall{
 				CallID:    *block.ID,
 				Name:      *block.Name,
-				Arguments: raw,
+				Arguments: block.Input,
 			})
 
 		case AnthropicContentBlockTypeToolResult:
@@ -1173,18 +508,13 @@ func anthropicContentToCanonical(
 			// MCP tools are client-side tools under a server spelling:
 			// the fields are identical to tool_use, so the mapping is 1:1
 			// with no loss key.
-			arguments, err := decodeJSONObject(string(block.Input))
-			if err != nil {
-				return nil, fmt.Errorf("content block %d: mcp_tool_use input: %w", i, err)
-			}
-			raw, err := rawMessage(arguments)
-			if err != nil {
+			if _, err := decodeJSONObject(string(block.Input)); err != nil {
 				return nil, fmt.Errorf("content block %d: mcp_tool_use input: %w", i, err)
 			}
 			parts = append(parts, CanonicalFunctionCall{
 				CallID:    *block.ID,
 				Name:      *block.Name,
-				Arguments: raw,
+				Arguments: block.Input,
 			})
 
 		case AnthropicContentBlockTypeMCPToolResult:
@@ -1238,6 +568,19 @@ func anthropicContentToCanonical(
 				"the replayed MCP tool listing pins provider tools; its provider-only state is dropped, and no conversation turn is invented when the message contains only listings"); err != nil {
 				return nil, err
 			}
+
+		case AnthropicContentBlockTypeToolReference:
+			// Deferred tools are sent eagerly (noted on the tools), so the
+			// definition the reference loads is already there. Which tool it
+			// was is the tool's answer to the model and is kept as text.
+			if err := report.Note(
+				FeatureAnthropicControls,
+				blockPath,
+				"the tool reference is carried as text; its definition is sent with the request's tools",
+			); err != nil {
+				return nil, err
+			}
+			parts = append(parts, CanonicalText{Text: "Tool loaded: " + *block.ToolName})
 
 		case AnthropicContentBlockTypeServerToolUse,
 			AnthropicContentBlockTypeWebSearchToolResult,

@@ -666,7 +666,7 @@ func canonicalTurnPartsToEasyMessage(
 	message := &ResponsesEasyInputMessage{
 		Role: responsesInputRoleFromCanonical(role),
 	}
-	content, err := canonicalPartsToResponsesContent(parts)
+	content, err := canonicalPartsToResponsesContent(role, parts)
 	if err != nil {
 		return nil, err
 	}
@@ -690,20 +690,39 @@ func responsesInputRoleFromCanonical(role CanonicalRole) ResponsesInputRole {
 }
 
 // canonicalPartsToResponsesContent renders canonical content parts into the
-// Responses message content union.
+// Responses message content union. The union depends on the role: the endpoint
+// refuses anything but output_text and refusal under an assistant message
+// ("Supported values are: 'output_text' and 'refusal'."), although the
+// published schema also allows input parts there.
 func canonicalPartsToResponsesContent(
+	role CanonicalRole,
 	parts []CanonicalPart,
 ) (ResponsesInputMessageContent, error) {
 	var wireParts []ResponsesInputContentPart
 	for i, part := range parts {
 		switch value := part.(type) {
 		case CanonicalText:
+			if role == CanonicalAssistant {
+				wireParts = append(wireParts, &ResponsesOutputText{
+					Type:        "output_text",
+					Text:        value.Text,
+					Annotations: []ResponsesAnnotation{},
+				})
+				continue
+			}
 			wireParts = append(wireParts, &ResponsesInputText{
 				Type: "input_text",
 				Text: value.Text,
 			})
 
 		case CanonicalImage:
+			if role == CanonicalAssistant {
+				return ResponsesInputMessageContent{}, &UnsupportedFeatureError{
+					Protocol: "responses",
+					Path:     "input[].content",
+					Feature:  "image in an assistant message",
+				}
+			}
 			image, err := canonicalImageToResponsesInputImage(value)
 			if err != nil {
 				return ResponsesInputMessageContent{}, fmt.Errorf(
@@ -715,6 +734,13 @@ func canonicalPartsToResponsesContent(
 			wireParts = append(wireParts, image)
 
 		case CanonicalDocument:
+			if role == CanonicalAssistant {
+				return ResponsesInputMessageContent{}, &UnsupportedFeatureError{
+					Protocol: "responses",
+					Path:     "input[].content",
+					Feature:  "document in an assistant message",
+				}
+			}
 			file, err := canonicalDocumentToResponsesInputFile(value)
 			if err != nil {
 				return ResponsesInputMessageContent{}, fmt.Errorf(
@@ -726,6 +752,10 @@ func canonicalPartsToResponsesContent(
 			wireParts = append(wireParts, file)
 
 		case CanonicalRefusal:
+			if role == CanonicalAssistant {
+				wireParts = append(wireParts, &ResponsesOutputRefusal{Type: "refusal", Refusal: value.Text})
+				continue
+			}
 			return ResponsesInputMessageContent{}, &UnsupportedFeatureError{
 				Protocol: "responses",
 				Path:     "input[].content",
@@ -842,7 +872,7 @@ func canonicalPartsToFunctionOutput(
 			return ResponsesFunctionOutput{Text: &text.Text}, nil
 		}
 	}
-	content, err := canonicalPartsToResponsesContent(parts)
+	content, err := canonicalPartsToResponsesContent(CanonicalUser, parts)
 	if err != nil {
 		return ResponsesFunctionOutput{}, err
 	}

@@ -759,6 +759,10 @@ type StreamChunk struct {
 	// records one note per exchange so the derivation stays observable.
 	DerivedUsageTotal string `json:"-"`
 
+	// MissingObject reports that the upstream omitted the object
+	// discriminator; like DerivedUsageTotal it is an in-memory carrier.
+	MissingObject bool `json:"-"`
+
 	PromptTokenIDs any     `json:"prompt_token_ids,omitempty"`
 	PromptText     *string `json:"prompt_text,omitempty"`
 

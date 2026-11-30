@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
@@ -478,13 +477,7 @@ func (c *FunctionCallInput) Validate() error {
 	if c.Status != "" && !ValidStatus(c.Status) {
 		return fmt.Errorf("invalid function call status %q", c.Status)
 	}
-	if strings.TrimSpace(c.Arguments) != "" && !json.Valid([]byte(c.Arguments)) {
-		return &wire.DecodeError{
-			Kind:    wire.DecodeContradictoryUnion,
-			Path:    "arguments",
-			Message: "function call arguments are not valid JSON",
-		}
-	}
+	// Arguments is whatever text the model produced; it may not be JSON.
 	return nil
 }
 
@@ -562,12 +555,14 @@ func (o FunctionOutput) MarshalJSON() ([]byte, error) {
 	return json.Marshal(o.Parts)
 }
 
-// FunctionCallOutputInput is a function_call_output input item.
+// FunctionCallOutputInput is a function_call_output input item. An item
+// without a call_id answers no call: Codex delivers untrusted context that way
+// (codex-rs ResponseItem::FunctionCallOutput), naming its source.
 type FunctionCallOutputInput struct {
 	ID     string         `json:"id,omitempty"`
 	Type   string         `json:"type"`
 	Status ItemStatus     `json:"status,omitempty"`
-	CallID string         `json:"call_id"`
+	CallID string         `json:"call_id,omitempty"`
 	Name   string         `json:"name,omitempty"`
 	Output FunctionOutput `json:"output"`
 	// Namespace is the optional tool-group qualifier; Name stays the bare child name.
@@ -580,8 +575,8 @@ func (o *FunctionCallOutputInput) Validate() error {
 	if o.Type != "function_call_output" {
 		return fmt.Errorf("function call output type = %q", o.Type)
 	}
-	if o.CallID == "" {
-		return errors.New("function call output call_id is empty")
+	if o.CallID == "" && o.Name == "" {
+		return errors.New("function call output has neither call_id nor name")
 	}
 	if o.Status != "" && !ValidStatus(o.Status) {
 		return fmt.Errorf("invalid function call output status %q", o.Status)
@@ -604,11 +599,12 @@ type ReasoningText struct {
 	Signature wire.NullOmitString `json:"signature,omitempty"`
 }
 
-// ReasoningInput is a reasoning input item. Summary must be present (use an
+// ReasoningInput is a reasoning input item. Codex omits the id when it did not
+// store the response (codex-rs ResponseItem::Reasoning). Summary must be present (use an
 // empty array); content and encrypted_content are provider-opaque and only
 // ever passed through unchanged.
 type ReasoningInput struct {
-	ID               string              `json:"id"`
+	ID               string              `json:"id,omitempty"`
 	Type             string              `json:"type"`
 	Status           ItemStatus          `json:"status,omitempty"`
 	Summary          []ReasoningSummary  `json:"summary"`
@@ -619,9 +615,6 @@ type ReasoningInput struct {
 func (*ReasoningInput) isInputItem() {}
 
 func (r *ReasoningInput) Validate() error {
-	if r.ID == "" {
-		return errors.New("reasoning item id is empty")
-	}
 	if r.Type != "reasoning" {
 		return fmt.Errorf("reasoning item type = %q", r.Type)
 	}

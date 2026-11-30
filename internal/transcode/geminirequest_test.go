@@ -110,8 +110,13 @@ func TestDecodeGeminiRequestRejections(t *testing.T) {
 		},
 		{
 			name: "inline data of an unsupported media type",
-			body: `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"text/csv","data":"AAAA"}}]}]}`,
-			want: `mimeType "text/csv" is not supported`,
+			body: `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"audio/wav","data":"AAAA"}}]}]}`,
+			want: `mimeType "audio/wav" is not supported`,
+		},
+		{
+			name: "inline text that is not text",
+			body: `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"text/csv","data":"/w=="}}]}]}`,
+			want: "not base64 of UTF-8 text",
 		},
 		{
 			name: "function call in a user turn",
@@ -122,11 +127,6 @@ func TestDecodeGeminiRequestRejections(t *testing.T) {
 			name: "function call with non-object arguments",
 			body: `{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","args":[1]}}]}]}`,
 			want: "not a JSON object",
-		},
-		{
-			name: "function response scheduling is rejected",
-			body: `{"contents":[{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f"}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"output":"x"},"scheduling":"SILENT"}}]}]}`,
-			want: "scheduling is not supported",
 		},
 		{
 			name: "function response id matching no call",

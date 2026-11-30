@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -328,37 +329,59 @@ func (g *generator) returns(r *ast.ReturnStmt) {
 	}
 }
 
-// changedMutants drops the mutants of declarations that are the same in the
-// revision. A mutant that changes several declarations is always kept.
+// changedMutants drops the mutants of declarations whose text the package
+// already had in the revision, in any of its files. A mutant that changes
+// several declarations is always kept.
 func changedMutants(ctx context.Context, root, rev string, mutants []*mutant) ([]*mutant, error) {
-	type texts struct{ before, now map[string]string }
-	files := map[string]texts{}
+	before := map[string]map[string]string{}
+	now := map[string]map[string]string{}
 	var out []*mutant
 	for _, m := range mutants {
-		t, ok := files[m.file]
-		if !ok {
-			now, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(m.file)))
+		pkg := path.Dir(m.file)
+		if before[pkg] == nil {
+			old, err := declsAt(ctx, root, rev, pkg)
 			if err != nil {
 				return nil, err
 			}
-			old, err := output(ctx, root, "git", "show", rev+":./"+m.file)
-			if err != nil {
-				if !strings.Contains(err.Error(), "does not exist") && !strings.Contains(err.Error(), "exists on disk") {
-					return nil, err
-				}
-				old = []byte("package p\n")
-			}
-			if t.now, err = declTexts(now); err != nil {
-				return nil, err
-			}
-			if t.before, err = declTexts(old); err != nil {
-				return nil, err
-			}
-			files[m.file] = t
+			before[pkg] = old
 		}
-		if m.where == "" || t.before[m.where] != t.now[m.where] {
+		if now[m.file] == nil {
+			src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(m.file)))
+			if err != nil {
+				return nil, err
+			}
+			if now[m.file], err = declTexts(src); err != nil {
+				return nil, err
+			}
+		}
+		if m.where == "" || before[pkg][m.where] != now[m.file][m.where] {
 			out = append(out, m)
 		}
+	}
+	return out, nil
+}
+
+// declsAt returns the declarations of a package's production files in the
+// revision.
+func declsAt(ctx context.Context, root, rev, pkg string) (map[string]string, error) {
+	names, err := output(ctx, root, "git", "ls-tree", "--name-only", rev, "./"+pkg+"/")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for name := range strings.FieldsSeq(string(names)) {
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := output(ctx, root, "git", "show", rev+":./"+name)
+		if err != nil {
+			return nil, err
+		}
+		texts, err := declTexts(src)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, texts)
 	}
 	return out, nil
 }

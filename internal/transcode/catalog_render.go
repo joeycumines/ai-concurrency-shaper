@@ -378,7 +378,7 @@ func (h *CatalogHandler) anthropicEntry(model CatalogModel) anthropicCatalogEntr
 			// Audio is advertised when the table declares it; video has no
 			// wire encoding in any dialect, so no video flag is emitted —
 			// advertising receipt the gateway cannot perform would be
-			// dishonest (see scratch/modality-av-research.md).
+			// dishonest.
 			AudioInput:        anthropicSupport{Supported: slices.Contains(model.Modalities, "audio")},
 			PDFInput:          anthropicSupport{},
 			StructuredOutputs: anthropicSupport{Supported: h.structuredOutputs},

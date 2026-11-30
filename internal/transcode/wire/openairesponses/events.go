@@ -681,16 +681,43 @@ type ErrorEvent struct {
 }
 
 func (e ErrorEvent) EventType() string { return e.Type }
-func (e ErrorEvent) Validate() error {
-	if err := e.EventBase.validate("error"); err != nil {
+
+// UnmarshalJSON accepts a null code and a null or absent param: the pinned
+// contract makes both nullable, and refusing the event would replace the
+// upstream's own error with a complaint about its shape.
+func (e *ErrorEvent) UnmarshalJSON(data []byte) error {
+	var shadow struct {
+		EventBase
+		Code    *wire.NullOmitString `json:"code"`
+		Message string               `json:"message"`
+		Param   wire.NullOmitString  `json:"param"`
+	}
+	if err := wire.DecodeTolerant(data, &shadow); err != nil {
 		return err
 	}
-	if e.Code == "" {
+	var presence struct {
+		Code json.RawMessage `json:"code"`
+	}
+	if err := json.Unmarshal(data, &presence); err != nil {
+		return err
+	}
+	if presence.Code == nil {
 		return &wire.DecodeError{
 			Kind:    wire.DecodeMissingRequired,
 			Path:    "code",
 			Message: "error event requires code",
 		}
+	}
+	*e = ErrorEvent{EventBase: shadow.EventBase, Message: shadow.Message, Param: string(shadow.Param)}
+	if shadow.Code != nil {
+		e.Code = string(*shadow.Code)
+	}
+	return nil
+}
+
+func (e ErrorEvent) Validate() error {
+	if err := e.EventBase.validate("error"); err != nil {
+		return err
 	}
 	if e.Message == "" {
 		return &wire.DecodeError{

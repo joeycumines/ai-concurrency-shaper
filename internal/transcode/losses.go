@@ -87,6 +87,20 @@ const (
 	// acceptance). Deliberately NOT in lossRegistry: it is not a loss, so
 	// it is not policy-addressable via -transcode-allow-loss.
 	FeatureToolResultTextJoin Feature = "tool_result_text_join"
+	// The next three are notes about chat stream defects that have exactly one
+	// reading, so they are absorbed; like the join above they are not losses.
+	FeatureChatContentDuringToolCall Feature = "chat_content_during_tool_call"
+	FeatureChatStreamToolIndex       Feature = "chat_stream_tool_index_missing"
+	FeatureChatStreamObject          Feature = "chat_stream_object_missing"
+	// AgentContextOutput and GeminiInlineText are notes too: the content keeps
+	// its bytes and its authority in another shape.
+	FeatureAgentContextOutput Feature = "agent_context_output"
+	FeatureGeminiInlineText   Feature = "gemini_inline_text"
+	// ChatContentOrder is a note: a chat message cannot order its text against
+	// its tool calls.
+	FeatureChatContentOrder Feature = "chat_content_order"
+	// InvalidToolArguments is a note: every byte is kept.
+	FeatureInvalidToolArguments Feature = "invalid_tool_arguments"
 	// NamespaceReplayUndeclared covers replayed history whose function call
 	// names a namespace the rendering exchange does not declare. The
 	// qualifier stays on the canonical part (a Responses target carries it

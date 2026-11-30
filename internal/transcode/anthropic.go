@@ -42,6 +42,7 @@ const (
 	AnthropicContentBlockTypeToolAddition   = anthropicmessages.ContentBlockTypeToolAddition
 	AnthropicContentBlockTypeToolRemoval    = anthropicmessages.ContentBlockTypeToolRemoval
 	AnthropicContentBlockTypeMCPToolListing = anthropicmessages.ContentBlockTypeMCPToolListing
+	AnthropicContentBlockTypeToolReference  = anthropicmessages.ContentBlockTypeToolReference
 )
 
 // AnthropicSourceType is the type of an image or document source.

@@ -21,6 +21,10 @@ type pendingToolCall struct {
 	// complete accumulates every fragment for the final .done arguments.
 	complete strings.Builder
 	started  bool
+
+	// checkedComplete is the argumentsComplete verdict for checkedLen bytes.
+	checkedLen      int
+	checkedComplete bool
 }
 
 // convertToolCall buffers or emits one Chat tool-call fragment. Fragments are
@@ -43,6 +47,21 @@ func (s *chatResponsesStreamState) convertToolCall(
 			return nil, err
 		}
 		s.legacyFunctionCallNoted = true
+	}
+
+	if call.Index == nil && !s.toolIndexNoted {
+		if err := s.report.Note(
+			FeatureChatStreamToolIndex,
+			"choices[].delta.tool_calls[].index",
+			"the upstream omitted the fragment index; fragments were attributed by call id, or to the only open call",
+		); err != nil {
+			return nil, err
+		}
+		s.toolIndexNoted = true
+	}
+
+	if ignore, err := s.continuesSealedCall(call); ignore || err != nil {
+		return nil, err
 	}
 
 	// A fragment carrying the id of a call that was already sealed inline
@@ -308,6 +327,7 @@ func (s *chatResponsesStreamState) closePendingToolCalls() []ResponsesSSEEvent {
 		}
 		events = append(events, s.toolCallClosure(pending)...)
 		s.closedCalls = append(s.closedCalls, pending)
+		s.sealedIndexes[index] = pending
 		delete(s.pendingCalls, index)
 	}
 	return events

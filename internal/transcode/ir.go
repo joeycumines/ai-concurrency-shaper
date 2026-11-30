@@ -93,8 +93,8 @@ func (CanonicalDocument) isCanonicalPart() {}
 // renderers (chat, gemini, messages) have no namespace field, so each one
 // resolves the qualifier for ITS exchange through namespaceReplayResolve: the
 // declared pair renders its flat wire name, and a qualifier the exchange does
-// not declare is either refused (a surviving tool owns the bare name) or
-// rendered bare under the namespace_replay_undeclared loss. Because the
+// not declare is rendered bare, or qualified when a surviving tool owns the
+// bare name, under the namespace_replay_undeclared loss. Because the
 // decision belongs to the rendering exchange, history the continuity store
 // reconstructed is adjudicated exactly like inline history.
 type CanonicalFunctionCall struct {

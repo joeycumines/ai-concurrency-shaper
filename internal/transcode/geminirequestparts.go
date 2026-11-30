@@ -2,9 +2,13 @@ package transcode
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminigeneratecontent"
@@ -71,7 +75,7 @@ func (d *geminiDecoder) part(
 	case part.Text != nil:
 		return []CanonicalPart{CanonicalText{Text: *part.Text}}, nil
 	case part.InlineData != nil:
-		converted, err := geminiInlineData(path, *part.InlineData)
+		converted, err := d.inlineData(path+".inlineData", *part.InlineData)
 		if err != nil {
 			return nil, err
 		}
@@ -124,23 +128,39 @@ func (d *geminiDecoder) part(
 	return nil, fmt.Errorf("%s has no content", path)
 }
 
-// geminiInlineData converts inline bytes. Images and PDF documents have a
-// canonical form; every other media type is rejected rather than guessed.
-func geminiInlineData(path string, blob geminigeneratecontent.Blob) (CanonicalPart, error) {
+// inlineData converts inline bytes. Images and PDF documents have a canonical
+// form and text is text; every other media type is rejected rather than
+// guessed.
+func (d *geminiDecoder) inlineData(path string, blob geminigeneratecontent.Blob) (CanonicalPart, error) {
 	if blob.Data == "" {
-		return nil, fmt.Errorf("%s.inlineData.data is required", path)
+		return nil, fmt.Errorf("%s.data is required", path)
 	}
-	switch {
-	case strings.HasPrefix(blob.MimeType, "image/"):
+	switch mediaType, _, _ := strings.Cut(blob.MimeType, ";"); {
+	case strings.HasPrefix(mediaType, "image/"):
 		return CanonicalImage{MediaType: blob.MimeType, Base64: blob.Data}, nil
-	case blob.MimeType == "application/pdf":
+	case mediaType == "application/pdf":
 		return CanonicalDocument{MediaType: blob.MimeType, Base64: blob.Data, Filename: blob.DisplayName}, nil
+	case strings.HasPrefix(mediaType, "text/") || mediaType == "application/json":
+		text, err := base64.StdEncoding.DecodeString(blob.Data)
+		if err != nil || !utf8.Valid(text) {
+			return nil, fmt.Errorf("%s.data is not base64 of UTF-8 text", path)
+		}
+		if err := d.report.Note(FeatureGeminiInlineText, path, "inline text bytes are carried as text"); err != nil {
+			return nil, err
+		}
+		return CanonicalText{Text: string(text)}, nil
 	default:
-		return nil, fmt.Errorf(
-			"%s.inlineData.mimeType %q is not supported: inline images and application/pdf documents only",
-			path, blob.MimeType,
-		)
+		return nil, &geminiMediaError{path: path, mimeType: blob.MimeType}
 	}
+}
+
+// geminiMediaError is a media type without a canonical form.
+type geminiMediaError struct{ path, mimeType string }
+
+func (e *geminiMediaError) Error() string {
+	return fmt.Sprintf(
+		"%s.mimeType %q is not supported: inline text, images and application/pdf documents only", e.path, e.mimeType,
+	)
 }
 
 // functionCall converts a model-issued call. Missing args mean an empty
@@ -199,40 +219,125 @@ func (d *geminiDecoder) callID(path string, id string, name string) (string, err
 	}
 }
 
-// functionResponse converts a tool result. Its parts, scheduling, and
-// willContinue members have no canonical form and are rejected. The caller
-// places the result in a user turn whatever role the wire content declared.
+// functionResponse converts a tool result. The caller places the result in a
+// user turn whatever role the wire content declared.
 func (d *geminiDecoder) functionResponse(
 	path string,
 	content int,
 	resp geminigeneratecontent.FunctionResponse,
 	idless map[string]int,
 ) (CanonicalPart, error) {
+	path += ".functionResponse"
 	if resp.Name == "" {
-		return nil, fmt.Errorf("%s.functionResponse.name is required", path)
+		return nil, fmt.Errorf("%s.name is required", path)
 	}
-	if geminigeneratecontent.RawMemberPresent(resp.Parts) {
-		return nil, fmt.Errorf("%s.functionResponse.parts is not supported", path)
+	// Both steer generation of a non-blocking call, which no other dialect has.
+	if resp.Scheduling != nil || resp.WillContinue != nil {
+		if err := d.report.Lose(
+			d.policy, FeatureGeminiPartMetadata, path,
+			"the scheduling of a non-blocking function response is not forwarded",
+		); err != nil {
+			return nil, err
+		}
 	}
-	if resp.Scheduling != nil {
-		return nil, fmt.Errorf("%s.functionResponse.scheduling is not supported", path)
-	}
-	if resp.WillContinue != nil {
-		return nil, fmt.Errorf("%s.functionResponse.willContinue is not supported", path)
-	}
-	callID, err := d.matchCall(path, content, resp.ID, resp.Name, idless)
+	callID, err := d.matchCall(strings.TrimSuffix(path, ".functionResponse"), content, resp.ID, resp.Name, idless)
 	if err != nil {
 		return nil, err
 	}
-	text, isError, err := d.responseText(path, resp.Response)
+	text, isError, err := d.responseText(strings.TrimSuffix(path, ".functionResponse"), resp.Response)
 	if err != nil {
 		return nil, err
 	}
-	return CanonicalFunctionResult{
-		CallID:  callID,
-		IsError: isError,
-		Parts:   []CanonicalPart{CanonicalText{Text: text}},
-	}, nil
+	parts := []CanonicalPart{CanonicalText{Text: text}}
+	for i, part := range resp.Parts {
+		converted, err := d.responsePart(fmt.Sprintf("%s.parts[%d]", path, i), part, resp.Response)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, converted...)
+	}
+	return CanonicalFunctionResult{CallID: callID, IsError: isError, Parts: parts}, nil
+}
+
+// responsePart converts one media part of a tool result. Media without a
+// canonical form becomes a visible marker under the multimodal tool-result
+// loss: the tool already ran, so refusing would end the conversation.
+func (d *geminiDecoder) responsePart(
+	path string,
+	part geminigeneratecontent.FunctionResponsePart,
+	response json.RawMessage,
+) ([]CanonicalPart, error) {
+	for _, raw := range []json.RawMessage{
+		part.VideoMetadata, part.AudioMetadata, part.DocumentMetadata, part.SpreadsheetMetadata, part.MediaResolution,
+	} {
+		if geminigeneratecontent.RawMemberPresent(raw) || part.MediaProcessing != nil {
+			if err := d.report.Lose(
+				d.policy, FeatureGeminiPartMetadata, path,
+				"part media and metadata settings are not forwarded",
+			); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	var name, mimeType string
+	var converted CanonicalPart
+	switch {
+	case part.InlineData != nil && part.FileData != nil:
+		return nil, fmt.Errorf("%s has both inlineData and fileData", path)
+	case part.InlineData != nil:
+		name, mimeType = part.InlineData.DisplayName, part.InlineData.MimeType
+		media, err := d.inlineData(path+".inlineData", *part.InlineData)
+		if _, unsupported := errors.AsType[*geminiMediaError](err); err != nil && !unsupported {
+			return nil, err
+		}
+		converted = media
+	case part.FileData != nil:
+		name, mimeType = part.FileData.DisplayName, part.FileData.MimeType
+	default:
+		return nil, fmt.Errorf("%s has no content", path)
+	}
+	if converted == nil {
+		if err := d.report.Lose(
+			d.policy, FeatureToolResultMultimodalContent, path,
+			"media without a portable form is replaced by a marker",
+		); err != nil {
+			return nil, err
+		}
+		converted = CanonicalText{Text: "[" + mimeType + " content not forwarded]"}
+	}
+	// The response object may refer to the media by name, so a referenced name
+	// has to stay next to the bytes it names.
+	if name != "" && refersTo(response, name) {
+		return []CanonicalPart{CanonicalText{Text: name + ":"}, converted}, nil
+	}
+	return []CanonicalPart{converted}, nil
+}
+
+// refersTo reports whether a {"$ref": name} object occurs in the response.
+func refersTo(response json.RawMessage, name string) bool {
+	var value any
+	if json.Unmarshal(response, &value) != nil {
+		return false
+	}
+	var visit func(any) bool
+	visit = func(v any) bool {
+		switch v := v.(type) {
+		case map[string]any:
+			if ref, ok := v["$ref"].(string); ok && len(v) == 1 && ref == name {
+				return true
+			}
+			for _, child := range v {
+				if visit(child) {
+					return true
+				}
+			}
+		case []any:
+			return slices.ContainsFunc(v, visit)
+		}
+		return false
+	}
+	return visit(value)
 }
 
 // matchCall pairs a functionResponse with the open functionCall it answers.

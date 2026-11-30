@@ -156,8 +156,7 @@ func FieldCamelReasoningFormatJSON() []byte { return camelReasoningFormatFieldJS
 
 // FieldClaudeServerToolDefinitionJSON returns a minimized isolation vector
 // for the Claude Code web-search server-tool shape: the tools array and
-// tool_choice are byte-faithful to the live capture
-// (scratch/flowlogs/000059-39619-POST-v1_messages.json), while the envelope
+// tool_choice are byte-faithful to the live capture, while the envelope
 // is minimized (model id kept as the live wire value, max_tokens reduced,
 // the text message flattened to a string, session keys dropped) so the test
 // asserts exactly the tools disposition and nothing else. A full-session

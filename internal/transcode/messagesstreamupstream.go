@@ -789,9 +789,12 @@ func (s *anthropicUpstreamResponsesStreamState) responsesUsage() *ResponsesUsage
 	if s.startUsage == nil || s.finalUsage == nil {
 		return nil
 	}
-	cacheRead := int64(s.startUsage.CacheReadInputTokens)
-	cacheWrite := int64(s.startUsage.CacheCreationInputTokens)
-	input := int64(s.startUsage.InputTokens) + cacheRead + cacheWrite
+	// message_delta counts are cumulative and optional: an upstream that does
+	// not know its input size at message_start reports it there.
+	latest := func(start, final int) int64 { return int64(max(start, final)) }
+	cacheRead := latest(s.startUsage.CacheReadInputTokens, s.finalUsage.CacheReadInputTokens)
+	cacheWrite := latest(s.startUsage.CacheCreationInputTokens, s.finalUsage.CacheCreationInputTokens)
+	input := latest(s.startUsage.InputTokens, s.finalUsage.InputTokens) + cacheRead + cacheWrite
 	output := int64(s.finalUsage.OutputTokens)
 	usage := &ResponsesUsage{
 		InputTokens:        input,

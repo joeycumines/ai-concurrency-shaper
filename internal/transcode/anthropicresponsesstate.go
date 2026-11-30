@@ -28,8 +28,8 @@ func (s *anthropicResponsesStreamState) wireError(err error) error {
 // anthropicResponsesStreamState converts typed Responses SSE events into
 // Anthropic stream events. Failed Responses streams become Anthropic error
 // events and never end_turn; error events carry the nested Anthropic error
-// object; refusal becomes ordinary text content; OpenAI reasoning is never
-// synthesized as thinking.
+// object; refusal becomes ordinary text content; reasoning becomes thinking
+// only under the provider_reasoning_thinking capability.
 type anthropicResponsesStreamState struct {
 	ctx    *ExchangeContext
 	policy LossPolicy

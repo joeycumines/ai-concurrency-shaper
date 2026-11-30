@@ -419,21 +419,27 @@ func f(report *r, in []string) (out []string, err error) {
 
 func TestChangedSelectsOnlyFunctionsThatDiffer(t *testing.T) {
 	t.Parallel()
-	root := writeModule(t, map[string]string{"p/p.go": "package p\n\nfunc a() int { return 1 }\n\nfunc b() int { return 2 }\n"})
+	root := writeModule(t, map[string]string{"p/p.go": "package p\n\nfunc a() bool { return true }\n\nfunc b() int { return 2 }\n"})
 	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "x"}} {
 		if out, err := output(t.Context(), root, "git", args...); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(root, "p/p.go"), []byte("package p\n\nfunc a() int { return 1 }\n\nfunc b() int { return 5 }\n"), 0o600); err != nil {
-		t.Fatal(err)
+	// a moves to another file without changing.
+	for name, content := range map[string]string{
+		"p/p.go": "package p\n\nfunc b() int { return 5 }\n\nfunc isNew() bool { return true }\n",
+		"p/q.go": "package p\n\nfunc a() bool { return true }\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var out bytes.Buffer
 	if code := run(t.Context(), []string{"-root", root, "-generate", "p", "-changed", "HEAD", "-list"}, &out, &out); code != 0 {
 		t.Fatalf("exit %d\n%s", code, out.String())
 	}
-	if s := out.String(); strings.Contains(s, "p.go a ") {
-		t.Fatalf("unchanged function selected:\n%s", s)
+	if s := out.String(); strings.Contains(s, " a ") || !strings.Contains(s, "p.go isNew ") {
+		t.Fatalf("unchanged function selected, or a new one missed:\n%s", s)
 	}
 }
 

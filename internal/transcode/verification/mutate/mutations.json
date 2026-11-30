@@ -7627,7 +7627,7 @@
 	{
 		"name": "agg44_003",
 		"pkg": "internal/transcode/wire/anthropicmessages",
-		"file": "internal/transcode/wire/anthropicmessages/types.go",
+		"file": "internal/transcode/wire/anthropicmessages/citation.go",
 		"scope": "TextCitation.UnmarshalJSON",
 		"from": "\n\t\t\treturn fmt.Errorf(\"char_location citation: %w\", err)\n\t\t}\n\t\tif shadow.CitedText == nil {",
 		"to": "\n\t\t\treturn fmt.Errorf(\"char_location citation: %w\", err)\n\t\t}\n\t\tif false && shadow.CitedText == nil {",
@@ -7636,7 +7636,7 @@
 	{
 		"name": "agg44_004",
 		"pkg": "internal/transcode/wire/anthropicmessages",
-		"file": "internal/transcode/wire/anthropicmessages/types.go",
+		"file": "internal/transcode/wire/anthropicmessages/toolchange.go",
 		"scope": "ToolChange.MarshalJSON",
 		"from": "!= nil",
 		"to": "== nil",

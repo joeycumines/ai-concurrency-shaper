@@ -307,9 +307,11 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusRequestEntityTooLarge
 		}
 		h.logRequestError(r, fmt.Errorf("[%s] convert request: %s", ProvenanceLocalRequestConversionError, h.boundErrorMessage(err.Error())))
-		h.writeLocalError(r, w,
-			status, "convert request: "+h.boundErrorMessage(err.Error()),
-			ProvenanceLocalRequestConversionError)
+		message := "convert request: " + h.boundErrorMessage(err.Error())
+		if extra, ok := errors.AsType[*messagesExtraInputError](err); ok {
+			message = h.boundErrorMessage(extra.Error())
+		}
+		h.writeLocalError(r, w, status, message, ProvenanceLocalRequestConversionError)
 		return
 	}
 	fl.setUpstreamRequest(upstreamBody, context.StreamIntent)

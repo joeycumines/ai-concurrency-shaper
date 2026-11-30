@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 	"strings"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
 
 // Response-direction conversions. Each upstream response decodes exactly once

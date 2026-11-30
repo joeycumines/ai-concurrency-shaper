@@ -12,6 +12,14 @@ func (s *chatResponsesStreamState) finish(
 	finishReason string,
 ) ([]ResponsesSSEEvent, error) {
 	var events []ResponsesSSEEvent
+	if len(s.heldContent) > 0 {
+		// The calls end here at the latest, so nothing is left to wait for.
+		released, err := s.releaseContent()
+		if err != nil {
+			return nil, err
+		}
+		events = released
+	}
 
 	// Close every pending tool call: arguments done (arguments, "{}" for
 	// empty, no name — ) then output_item.done. A

@@ -81,6 +81,16 @@ func (s *chatResponsesStreamState) convertChunk(
 		}
 	}
 
+	if chunk.MissingObject && !s.chunkObjectNoted {
+		if err := s.report.Note(
+			FeatureChatStreamObject,
+			"object",
+			"the upstream omitted the chunk's object discriminator",
+		); err != nil {
+			return nil, err
+		}
+		s.chunkObjectNoted = true
+	}
 	if chunk.Usage != nil {
 		if err := s.noteDerivedUsageTotal(chunk); err != nil {
 			return nil, err
@@ -149,6 +159,39 @@ func (s *chatResponsesStreamState) convertChunk(
 
 // convertDelta converts one Chat delta into Responses events.
 func (s *chatResponsesStreamState) convertDelta(
+	delta *ChatStreamDelta,
+) ([]ResponsesSSEEvent, error) {
+	var events []ResponsesSSEEvent
+	if s.deferContent(delta) {
+		if err := s.holdContent(delta); err != nil {
+			return nil, err
+		}
+	} else {
+		content, err := s.convertContent(delta)
+		if err != nil {
+			return nil, err
+		}
+		events = content
+	}
+	for _, call := range delta.ToolCalls {
+		callEvents, err := s.convertToolCall(call)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, callEvents...)
+	}
+	if len(s.heldContent) > 0 && !s.toolCallIncomplete() {
+		released, err := s.releaseContent()
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, released...)
+	}
+	return events, nil
+}
+
+// convertContent converts the reasoning, text and refusal of one Chat delta.
+func (s *chatResponsesStreamState) convertContent(
 	delta *ChatStreamDelta,
 ) ([]ResponsesSSEEvent, error) {
 	var events []ResponsesSSEEvent
@@ -424,14 +467,6 @@ func (s *chatResponsesStreamState) convertDelta(
 			return nil, err
 		}
 		builder.WriteString(*delta.Refusal)
-	}
-
-	for _, call := range delta.ToolCalls {
-		callEvents, err := s.convertToolCall(call)
-		if err != nil {
-			return nil, err
-		}
-		events = append(events, callEvents...)
 	}
 
 	return events, nil
