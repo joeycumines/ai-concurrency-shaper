@@ -191,3 +191,18 @@ func TestMessagesUpstreamCumulativeUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestChatRequestOmitsAnAbsentSchemaDescription(t *testing.T) {
+	request := CanonicalRequest{
+		ClientModel:      "m",
+		Turns:            []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}}},
+		StructuredOutput: &CanonicalStructuredOutput{Name: "n", Schema: json.RawMessage(`{"type":"object"}`)},
+	}
+	raw, _, err := RenderChatRequest(request, testStreamContext(), ChatCapabilities{StructuredOutputs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"description"`) {
+		t.Fatal(string(raw))
+	}
+}

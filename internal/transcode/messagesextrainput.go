@@ -98,7 +98,7 @@ func fieldPath(value any, field string) string {
 }
 
 // maxFieldGroups bounds the decodes of one search.
-const maxFieldGroups = 16
+const maxFieldGroups = 8
 
 // fieldGroup is the occurrences of a field that the contract treats alike:
 // objects of one type at one position, whatever their array indexes. A field

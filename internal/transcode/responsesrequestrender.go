@@ -363,12 +363,6 @@ func RenderResponsesRequest(
 		}
 	}
 
-	if len(input) == 0 {
-		return nil, report, errors.New(
-			"the source request has no turn that can be represented in the Responses input",
-		)
-	}
-
 	out := openairesponses.Request{
 		Model:           model,
 		Instructions:    instructions,

@@ -579,8 +579,7 @@ Gemini passthrough. The presets:
 
 Native serving uses `-native-route 'gemini@/v1beta/models/{model}:generateContent'`
 with a `-model-table` entry carrying `via=gemini`: the request is forwarded
-with only the model identifier rewritten (and, on Messages, thinking blocks the
-proxy itself synthesized removed) and every other byte preserved;
+with only the model identifier rewritten and every other byte preserved;
 Gemini responses pass through byte-identical (`modelVersion` is never
 rewritten). Authenticate a Gemini upstream with `-auth-mode goog-api-key`
 (header `x-goog-api-key`; a client `?key=` query credential is refused with a
@@ -1317,7 +1316,9 @@ ai-concurrency-shaper -upstream https://opencode.ai/zen/go -name zen-go \
   -native-route chat@/v1/chat/completions
 ```
 
-A request is forwarded with only the model identifier rewritten when its
+A native Messages request also has the thinking blocks the proxy itself
+synthesized removed, since the upstream refuses a signature it did not issue.
+Otherwise a request is forwarded with only the model identifier rewritten when its
 model's `via` dialect matches the route protocol; non-streaming responses get
 the client-facing name restored, and streaming responses pass through
 byte-identically. Validation is structural only (duplicate keys, trailing
