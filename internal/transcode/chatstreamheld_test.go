@@ -286,3 +286,37 @@ func TestChatHeldContentIsBounded(t *testing.T) {
 		t.Fatal("unbounded content was held")
 	}
 }
+
+func TestChatPhase2MissingObjectIsNoted(t *testing.T) {
+	state := newChatResponsesStreamState(testStreamContext(), StrictLossPolicy(), ChatCapabilities{}, "resp_1", "m", 1, nil)
+	first, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(`{"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.Convert(first); err != nil {
+		t.Fatal(err)
+	}
+	tail, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(`{"id":"c1","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.Convert(tail); err != nil {
+		t.Fatal(err)
+	}
+	if !reportHasFeature(state.report, FeatureChatStreamObject) {
+		t.Fatalf("expected %s note on phase-2 usage tail, got %v", FeatureChatStreamObject, state.report.Losses)
+	}
+}
+
+func TestChatIndexlessEmptyTrailingContinuationIsIgnored(t *testing.T) {
+	stream := sseChatChunk(`{"tool_calls":[{"id":"c1","type":"function","function":{"name":"f","arguments":"{\"a\":1}"}}]}`, "") +
+		sseChatContent("after") +
+		sseChatChunk(`{"tool_calls":[{"function":{"arguments":""}}]}`, "") +
+		sseChatChunk(`{}`, "tool_calls") +
+		sseChatDone
+	rec := streamChatUpstream(t, ChatCapabilities{}, stream)
+	got := accumulateMessages(t, rec.Body.String())
+	if !got.finished || len(got.tools) != 1 || got.tools["f"] != `{"a":1}` {
+		t.Fatalf("unexpected result: %+v\n%s", got, rec.Body.String())
+	}
+}

@@ -684,6 +684,15 @@ $(GO_TARGET_PREFIX)proof-coverage: $(GO_TARGET_PREFIX)build
 	$(GO) -C . run $(GO_FLAGS) ./internal/transcode/verification/coveragecheck -root . -require-covered $(COVERAGE_LEDGER)
 	$(MAKE) $(GO_TARGET_PREFIX)proof-mutation
 
+# live-probe: run budgeted, free-tier-only endpoint probes (never run by tests or CI).
+# Pass flags via LIVE_PROBE_ARGS, e.g. -credentials ~/.local/share/opencode/auth.json -budget 3.
+
+LIVE_PROBE_ARGS ?=
+
+.PHONY: $(GO_TARGET_PREFIX)live-probe
+$(GO_TARGET_PREFIX)live-probe: $(GO_TARGET_PREFIX)build
+	$(GO) -C . run $(GO_FLAGS) ./internal/transcode/verification/liveprobe $(LIVE_PROBE_ARGS)
+
 # cover, cover.<go module slug>
 
 $(eval $(GO_MK_VAR_PREFIX)COVER_TARGETS := $$(addprefix $$(GO_TARGET_PREFIX)cover.,$$(GO_MODULE_SLUGS)))

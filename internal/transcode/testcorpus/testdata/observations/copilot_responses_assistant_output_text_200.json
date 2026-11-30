@@ -1,0 +1,21 @@
+{
+  "date": "2026-11-30",
+  "probe": "copilot-responses-assistant-output-text",
+  "endpoint_class": "copilot-responses",
+  "direction": "messages->responses",
+  "model": "gpt-6-luna",
+  "http_status": 200,
+  "accepted": true,
+  "structural_facts": {
+    "assistant_content_types_accepted": [
+      "output_text",
+      "refusal"
+    ],
+    "assistant_empty_output_text_accepted": true,
+    "assistant_input_image_status": 400,
+    "developer_mid_conversation_status": 200,
+    "function_call_output_without_call_id_status": 200,
+    "call_id_80_chars_status": 400,
+    "call_id_max_length_error": "Invalid 'input[1].call_id': string too long. Expected a string with maximum length 64, but got a string with length 80 instead."
+  }
+}

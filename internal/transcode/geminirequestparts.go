@@ -135,7 +135,9 @@ func (d *geminiDecoder) inlineData(path string, blob geminigeneratecontent.Blob)
 	if blob.Data == "" {
 		return nil, fmt.Errorf("%s.data is required", path)
 	}
-	switch mediaType, _, _ := strings.Cut(blob.MimeType, ";"); {
+	mediaType, _, _ := strings.Cut(blob.MimeType, ";")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	switch {
 	case strings.HasPrefix(mediaType, "image/"):
 		return CanonicalImage{MediaType: blob.MimeType, Base64: blob.Data}, nil
 	case mediaType == "application/pdf":
@@ -293,6 +295,9 @@ func (d *geminiDecoder) responsePart(
 		}
 		converted = media
 	case part.FileData != nil:
+		if strings.TrimSpace(part.FileData.FileURI) == "" {
+			return nil, fmt.Errorf("%s.fileData.fileUri is required", path)
+		}
 		name, mimeType = part.FileData.DisplayName, part.FileData.MimeType
 	default:
 		return nil, fmt.Errorf("%s has no content", path)
@@ -304,7 +309,11 @@ func (d *geminiDecoder) responsePart(
 		); err != nil {
 			return nil, err
 		}
-		converted = CanonicalText{Text: "[" + mimeType + " content not forwarded]"}
+		label := strings.TrimSpace(mimeType)
+		if label != "" {
+			label += " "
+		}
+		converted = CanonicalText{Text: "[" + label + "content not forwarded]"}
 	}
 	// The response object may refer to the media by name, so a referenced name
 	// has to stay next to the bytes it names.

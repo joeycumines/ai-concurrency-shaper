@@ -47,10 +47,11 @@ type options struct {
 	filter   string
 	results  string
 	accepted string
-	workers  int
-	timeout  time.Duration
-	list     bool
-	verbose  bool
+	workers    int
+	timeout    time.Duration
+	skipSlower time.Duration
+	list       bool
+	verbose    bool
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -66,6 +67,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&o.accepted, "accepted", "", "survivors with a written equivalence argument")
 	flags.IntVar(&o.workers, "workers", runtime.GOMAXPROCS(0), "concurrent test processes")
 	flags.DurationVar(&o.timeout, "timeout", 10*time.Second, "per-process test timeout, before adding ten times its baseline")
+	flags.DurationVar(&o.skipSlower, "skip-slower", 0, "skip covering tests whose baseline duration exceeds this bound (0 disables)")
 	flags.BoolVar(&o.list, "list", false, "list the mutants without running them")
 	flags.BoolVar(&o.verbose, "v", false, "print every verdict")
 	if err := flags.Parse(args); err != nil {
@@ -137,7 +139,7 @@ func analyse(ctx context.Context, o options, stdout io.Writer) (bool, error) {
 	verdicts := make([]verdict, 0, len(mutants))
 	var pending []*mutant
 	for _, m := range mutants {
-		if v, ok := store.lookup(resultKey(m, digests)); ok {
+		if v, ok := store.lookup(resultKey(m, digests, o.skipSlower)); ok {
 			v.Name = m.name
 			verdicts = append(verdicts, v)
 			continue
@@ -193,9 +195,12 @@ func collect(ctx context.Context, root string, o options) ([]*mutant, error) {
 	return mutants, nil
 }
 
-func resultKey(m *mutant, digests map[string]string) string {
+func resultKey(m *mutant, digests map[string]string, skipSlower time.Duration) string {
 	h := sha256.New()
 	io.WriteString(h, m.digest()+" "+m.only+" "+digests[""])
+	if skipSlower > 0 {
+		io.WriteString(h, " skip="+skipSlower.String())
+	}
 	for _, pkg := range m.testPkg {
 		io.WriteString(h, " "+pkg+" "+digests[pkg])
 	}
@@ -233,7 +238,7 @@ func decide(ctx context.Context, o options, root string, pending []*mutant, dige
 	}
 	fmt.Fprintf(stdout, "traced the baseline in %s\n", time.Since(start).Round(time.Second))
 
-	e := &executor{s: s, tests: tests, timeout: o.timeout, killers: map[string]map[string]bool{}}
+	e := &executor{s: s, tests: tests, timeout: o.timeout, skipSlower: o.skipSlower, killers: map[string]map[string]bool{}}
 	out := make([]verdict, len(pending))
 	var mu sync.Mutex
 	var recordErr error
@@ -243,7 +248,7 @@ func decide(ctx context.Context, o options, root string, pending []*mutant, dige
 			return
 		}
 		v := e.run(ctx, pending[i])
-		v.Key = resultKey(pending[i], digests)
+		v.Key = resultKey(pending[i], digests, o.skipSlower)
 		out[i] = v
 		err := store.record(v)
 		mu.Lock()

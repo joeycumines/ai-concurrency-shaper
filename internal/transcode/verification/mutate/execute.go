@@ -57,9 +57,10 @@ var errTimedOut = errors.New("timed out before a detector could fail")
 var failedTest = regexp.MustCompile(`(?m)^--- FAIL: (\w+)`)
 
 type executor struct {
-	s       *schemata
-	tests   map[string][]*testRun // by package
-	timeout time.Duration
+	s          *schemata
+	tests      map[string][]*testRun // by package
+	timeout    time.Duration
+	skipSlower time.Duration
 
 	mu      sync.Mutex
 	killers map[string]map[string]bool // reach key -> tests that caught a mutant of it
@@ -91,6 +92,9 @@ func (e *executor) run(ctx context.Context, m *mutant) verdict {
 			tests = append(tests, plan(e.tests[pkg], e.s.reachIDs[key], e.killers[key])...)
 			e.mu.Unlock()
 		}
+	}
+	if e.skipSlower > 0 && m.only == "" {
+		tests = slices.DeleteFunc(tests, func(t *testRun) bool { return t.took > e.skipSlower })
 	}
 	if len(tests) == 0 {
 		v.Status = uncovered

@@ -1,0 +1,22 @@
+{
+  "date": "2026-11-30",
+  "probe": "gemini-messages-to-gemini-basic",
+  "endpoint_class": "gemini",
+  "direction": "messages-\u003egemini",
+  "model": "gemini-3.5-flash-lite",
+  "http_status": 200,
+  "accepted": true,
+  "structural_facts": {
+    "candidate_count": 1,
+    "finish_reason": "STOP",
+    "has_thought_part": false,
+    "has_thought_signature": true,
+    "part_count": 1,
+    "response_decoded_ok": true
+  },
+  "usage": {
+    "candidatesTokenCount": 1,
+    "promptTokenCount": 5,
+    "totalTokenCount": 6
+  }
+}

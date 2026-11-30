@@ -93,14 +93,15 @@ func (p *pendingToolCall) argumentsComplete() bool {
 // already sealed. An empty continuation says nothing and is ignored; anything
 // else cannot be merged back.
 func (s *chatResponsesStreamState) continuesSealedCall(call ChatToolCallDelta) (bool, error) {
-	if call.Index == nil {
-		return false, nil
+	index := -1
+	if call.Index != nil {
+		index = *call.Index
 	}
-	sealed, ok := s.sealedIndexes[*call.Index]
+	sealed, ok := s.sealedIndexes[index]
 	if !ok {
 		return false, nil
 	}
-	if _, reopened := s.pendingCalls[*call.Index]; reopened {
+	if _, reopened := s.pendingCalls[index]; reopened {
 		return false, nil
 	}
 	if id := derefStr(call.ID); id != "" && id != sealed.callID {
@@ -112,7 +113,12 @@ func (s *chatResponsesStreamState) continuesSealedCall(call ChatToolCallDelta) (
 	if strings.TrimSpace(call.Function.Arguments) == "" {
 		return true, nil
 	}
+	if call.Index == nil {
+		return false, s.wireError(fmt.Errorf(
+			"chat tool call fragment without an index continues the sealed call %q", sealed.callID,
+		))
+	}
 	return false, s.wireError(fmt.Errorf(
-		"chat tool call fragment index %d continues the sealed call %q", *call.Index, sealed.callID,
+		"chat tool call fragment index %d continues the sealed call %q", index, sealed.callID,
 	))
 }

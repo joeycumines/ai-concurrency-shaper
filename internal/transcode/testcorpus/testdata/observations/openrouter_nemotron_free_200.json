@@ -1,0 +1,15 @@
+{
+  "date": "2026-11-30",
+  "probe": "openrouter-nemotron-free-all-three",
+  "endpoint_class": "openrouter-messages",
+  "direction": "gemini->messages",
+  "model": "nvidia/nemotron-3.5-lightning:free",
+  "http_status": 200,
+  "accepted": true,
+  "structural_facts": {
+    "chat_status": 200,
+    "responses_status": 200,
+    "messages_status": 200,
+    "thinking_signature_empty": true
+  }
+}

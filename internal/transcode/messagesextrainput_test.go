@@ -24,6 +24,22 @@ func TestMessagesUnknownFieldIsRefusedInTheClientsOwnWords(t *testing.T) {
 		"block":        {`{"model":"m","max_tokens":9,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"text","text":"a"},{"type":"tool_use","id":"t","name":"f","input":{"safeguards":1},"safeguards":{}}]}]}`, "messages.1.content.1.safeguards"},
 		"tool":         {`{"model":"m","max_tokens":9,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":{"type":"object","properties":{"surprise":{}}},"surprise":1}]}`, "tools.0.surprise"},
 		"system block": {`{"model":"m","max_tokens":9,"system":[{"type":"text","text":"s","surprise":1}],"messages":[{"role":"user","content":"hi"}]}`, "system.0.surprise"},
+		"colliding cache_control on thinking": {
+			`{"model":"m","max_tokens":9,"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":"s","cache_control":{"type":"ephemeral"}}]}]}`,
+			"messages.1.content.0.cache_control",
+		},
+		"colliding text on tool_reference": {
+			`{"model":"m","max_tokens":9,"messages":[{"role":"user","content":[{"type":"text","text":"go"}]},{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"tool_reference","tool_name":"f","text":"x"}]}]}]}`,
+			"messages.2.content.0.content.0.text",
+		},
+		"colliding name on text block": {
+			`{"model":"m","max_tokens":9,"tools":[{"name":"f","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[{"type":"text","text":"hi","name":"bad"}]}]}`,
+			"messages.0.content.0.name",
+		},
+		"multiple colliding cache_control on thinking": {
+			`{"model":"m","max_tokens":9,"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"thinking","thinking":"t1","signature":"s1","cache_control":{"type":"ephemeral"}},{"type":"thinking","thinking":"t2","signature":"s2","cache_control":{"type":"ephemeral"}}]}]}`,
+			"messages.1.content.0.cache_control",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
