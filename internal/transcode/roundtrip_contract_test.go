@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-// Canonical IR round-trip analogue (LLM-Rosetta §1/§6.2 preserve vs strip).
-// The papers define losslessness only for a DECLARED protected set and only
-// when provider metadata is retained; strip mode may legitimately differ.
-// This test states the protected set explicitly rather than claiming general
-// wire equality, and checks that a continuity miss never fabricates history.
-
 type roundTripProtected struct {
 	clientModel string
 	texts       []string

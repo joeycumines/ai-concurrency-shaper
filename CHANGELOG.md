@@ -4,6 +4,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+### Added
+
+- `-transcode-anthropic-ping-interval` (off by default) emits Anthropic `ping` keepalives on converted Messages streams.
+- `system_anywhere` keeps a mid-conversation system or developer turn in place on a Responses upstream. The leading turns stay in `instructions`.
+
+### Changed
+
+- A replayed call from an undeclared namespace whose bare name belongs to another tool is forwarded under its qualified name instead of being refused.
+- A Messages request field outside the contract is refused in the API's own words (`<path>: Extra inputs are not permitted`).
+
+### Fixed
+
+- Text that arrives during a chat tool call's arguments no longer closes the call; it follows the call. Chat chunks without `object`, tool fragments without `index`, and flat JSON upstream errors are understood.
+- Assistant history reaches Responses upstreams as `output_text` and `refusal`.
+- Gemini tool-result media parts and inline text, Codex tool outputs without a `call_id`, replayed arguments that are not a JSON object, and Messages `tool_reference` blocks and tool `caller`s no longer end a session.
+- Converted streams that end with an open thinking block or output item are refused instead of completing.
+- Thinking the proxy synthesized is removed when a conversation moves to a natively served Messages model.
+- `x-should-retry` is forwarded.
+
 ## [0.9.3] - 2026-11-27
 
 ### Added

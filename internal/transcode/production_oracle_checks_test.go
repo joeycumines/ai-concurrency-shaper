@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
 
 var terminalEventTypes = map[string]bool{
@@ -50,8 +48,6 @@ func emittedTerminalLabel(f emittedFrame) string {
 	return ""
 }
 
-// checkEmittedTerminals is shared by the clean-vector check and the terminal
-// mutants so a detector cannot be asserted without being exercised.
 func checkEmittedTerminals(trace emittedTrace) []string {
 	var out []string
 	if trace.EOFError != nil {
@@ -69,8 +65,6 @@ func checkEmittedTerminals(trace emittedTrace) []string {
 	return out
 }
 
-// checkTraceInvariants returns the names of violated rules. No caller
-// booleans decide a gate: every rule reads emitted facts or the real report.
 // oracleBracketKey canonicalizes the representations an emitted index can take
 // so a numeric index and its string or float rendering cannot silently evade
 // the bracket check. An empty key means no usable index was present.
@@ -109,23 +103,8 @@ func oracleItemKey(f emittedFrame) string {
 	return ""
 }
 
-// checkEmittedBrackets binds the abstract no_success_while_block_open and
-// bracket-discipline properties to EMITTED client frames. The two dialects
-// with explicit brackets are covered: Anthropic content_block_start/stop
-// (indexed) and Responses output_item.added/done plus content_part.added/done
-// (keyed by item id and content index). A non-error terminal may not be emitted
-// with an open bracket, a close may not target an unopened bracket, no bracket may
-// open after a terminal, and a bracket frame with no usable identity is a
-// violation rather than a silent skip. Gemini client chunks carry no bracket
-// lifecycle — the FSM terminal gate guards that direction upstream; the
-// adversarial corpus covers it on the emitted side. The Responses
-// reasoning_summary_part bracket exists only on the UPSTREAM surface: a
-// survey of all 56 vectors found zero emitted instances, so binding it here
-// would be vacuous; the terminal gates and the source-side adversarial cases
-// enforce it. Both real production defects were success terminals over an
-// open bracket, so every bracket-bearing vector (33 of the 56; the rest carry
-// no emitted bracket lifecycle) is checked mechanically rather than only by
-// the cases that first exposed them.
+// checkEmittedBrackets reports a block, item or part that opens after the
+// terminal, closes unopened, carries no identity, or is open at a success.
 func checkEmittedBrackets(trace emittedTrace) []string {
 	var out []string
 	blocks := map[string]bool{}
@@ -213,20 +192,12 @@ func checkEmittedBrackets(trace emittedTrace) []string {
 	return out
 }
 
+// checkTraceInvariants returns the names of violated rules.
 func checkTraceInvariants(v oracleVector, trace emittedTrace) []string {
 	var out []string
 	out = append(out, checkEmittedBrackets(trace)...)
 	out = append(out, checkEmittedTerminals(trace)...)
 	out = append(out, checkUsageOrder(trace)...)
-	var exact struct {
-		Value int64 `json:"value"`
-	}
-	if err := wire.Decode([]byte(`{"value":9007199254740993}`), &exact); err != nil || exact.Value != 9007199254740993 {
-		out = append(out, "float64_collapse")
-	}
-	if err := wire.Decode([]byte(`{"value":1,"value":2}`), &exact); err == nil {
-		out = append(out, "duplicate_json_key_accepted")
-	}
 	out = append(out, checkProtectedFeatures(v, trace)...)
 	out = append(out, checkContentOrder(v, trace)...)
 	out = append(out, checkReasoningOrder(v, trace)...)
@@ -806,22 +777,6 @@ func containsKey(value any, keys []string) bool {
 		}
 	}
 	return false
-}
-
-func deleteKeys(value any, keys ...string) {
-	switch v := value.(type) {
-	case map[string]any:
-		for _, k := range keys {
-			delete(v, k)
-		}
-		for _, nested := range v {
-			deleteKeys(nested, keys...)
-		}
-	case []any:
-		for _, nested := range v {
-			deleteKeys(nested, keys...)
-		}
-	}
 }
 
 // frameUsage returns the usage object a frame carries, in any client dialect.

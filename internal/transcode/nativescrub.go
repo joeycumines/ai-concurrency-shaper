@@ -9,23 +9,22 @@ import (
 // (SyntheticThinkingSignature) from a native Messages request: a conversation
 // that moves from a converted model to a natively served one replays them, and
 // the upstream refuses a signature it did not issue. A message left without
-// content is removed. Every other value keeps its
-// bytes, and a document that does not
+// content is removed. Every other byte is kept, and a document that does not
 // have the Messages shape is returned unchanged for the upstream to judge.
 func ScrubNativeThinking(body []byte) []byte {
-	if !bytes.Contains(body, []byte(SyntheticThinkingSignature)) {
+	if !bytes.Contains(body, []byte(SyntheticThinkingSignature)) && !bytes.Contains(body, []byte(`\u`)) {
 		return body
 	}
 	messages, ok := jsonMember(body, "messages")
 	if !ok {
 		return body
 	}
-	out, changed := filterJSONArray(body[messages.start:messages.end], func(message []byte) ([]byte, bool) {
+	out, changed, _ := filterJSONArray(body[messages.start:messages.end], func(message []byte) ([]byte, bool) {
 		content, ok := jsonMember(message, "content")
 		if !ok {
 			return message, true
 		}
-		blocks, changed := filterJSONArray(message[content.start:content.end], func(block []byte) ([]byte, bool) {
+		blocks, changed, empty := filterJSONArray(message[content.start:content.end], func(block []byte) ([]byte, bool) {
 			var thinking struct {
 				Type      string `json:"type"`
 				Signature string `json:"signature"`
@@ -38,7 +37,7 @@ func ScrubNativeThinking(body []byte) []byte {
 		if !changed {
 			return message, true
 		}
-		return content.splice(message, blocks), !bytes.Equal(blocks, []byte("[]"))
+		return content.splice(message, blocks), !empty
 	})
 	if !changed {
 		return body
@@ -77,28 +76,47 @@ func jsonMember(raw []byte, key string) (jsonSpan, bool) {
 }
 
 // filterJSONArray maps the elements of an array, dropping those for which keep
-// is false. It reports false, and returns raw, when no element changed or raw
-// is not an array.
-func filterJSONArray(raw []byte, each func(element []byte) (out []byte, keep bool)) ([]byte, bool) {
+// is false together with one separator each; empty reports that none is left.
+// It reports changed false, and returns raw, when no element changed or raw is
+// not an array.
+func filterJSONArray(raw []byte, each func(element []byte) (out []byte, keep bool)) (out []byte, changed, empty bool) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
-		return raw, false
+		return raw, false, false
 	}
-	var kept [][]byte
-	changed := false
+	empty = true
+	copied, end := 0, 0 // raw[:copied] is in out or dropped; end of the last element
 	for dec.More() {
 		var element json.RawMessage
 		if err := dec.Decode(&element); err != nil {
-			return raw, false
+			return raw, false, false
 		}
-		out, keep := each(element)
-		changed = changed || !keep || !bytes.Equal(out, element)
-		if keep {
-			kept = append(kept, out)
+		previous := end
+		end = int(dec.InputOffset())
+		start := end - len(element)
+		value, keep := each(element)
+		switch {
+		case !keep && empty:
+			// Nothing precedes it yet: its separator is the one that follows.
+			if previous == 0 {
+				out = append(out, raw[:start]...)
+			}
+			copied, changed = end, true
+		case !keep:
+			out = append(out, raw[copied:previous]...)
+			copied, changed = end, true
+		default:
+			if empty && previous != 0 {
+				copied = start
+			}
+			out = append(out, raw[copied:start]...)
+			out = append(out, value...)
+			copied, empty = end, false
+			changed = changed || !bytes.Equal(value, element)
 		}
 	}
 	if !changed {
-		return raw, false
+		return raw, false, false
 	}
-	return bytes.Join([][]byte{[]byte("["), bytes.Join(kept, []byte(",")), []byte("]")}, nil), true
+	return append(out, raw[copied:]...), true, empty
 }

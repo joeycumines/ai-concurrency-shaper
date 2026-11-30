@@ -112,6 +112,9 @@ func runTranslatedStream(
 					return
 				case <-ticker.C:
 					if writer.WritePing() != nil {
+						// The copy ends with the request context, not here:
+						// cancelling it would close the upstream body under the
+						// reader, whose error would read as an upstream failure.
 						return
 					}
 				}

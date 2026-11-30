@@ -2,7 +2,7 @@ package config
 
 import "testing"
 
-// Behavioral detectors for the CLI auth grammar: these functions decide what
+// The CLI auth grammar: these functions decide what
 // an operator can configure at startup, so a wrong split is a real behavior
 // change (valid config rejected or invalid config accepted).
 func TestAuthFlagGrammarHelpers(t *testing.T) {

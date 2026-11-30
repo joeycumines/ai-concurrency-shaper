@@ -63,10 +63,9 @@ func TestAppendOnlyRenderingResponsesWithPositionalSystem(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// With SystemAnywhere enabled, Responses renders positional developer items: strict prefix extension!
 	ctxPos := func() *ExchangeContext {
 		return &ExchangeContext{
-			UpstreamModel: "gpt-6-luna",
+			UpstreamModel: "upstream",
 			LossPolicy:    StrictLossPolicy(),
 			Capabilities:  ChatCapabilities{SystemAnywhere: true},
 		}
@@ -84,11 +83,19 @@ func TestAppendOnlyRenderingResponsesWithPositionalSystem(t *testing.T) {
 	}
 	m1, m2 := mustJSONMap(t, r1Bytes), mustJSONMap(t, r2Bytes)
 	assertSlicePrefix(t, "responses.input", m1["input"].([]any), m2["input"].([]any))
+	for _, m := range []map[string]any{m1, m2} {
+		if m["instructions"] != "You are a helpful assistant." {
+			t.Fatalf("instructions = %v", m["instructions"])
+		}
+	}
+	if item := m2["input"].([]any)[2].(map[string]any); item["role"] != "system" {
+		t.Fatalf("mid-conversation item = %v", item)
+	}
 
 	// Without SystemAnywhere, the mid-session system turn hoists into instructions and MUST report mid_conversation_system.
 	ctxJoin := func() *ExchangeContext {
 		return &ExchangeContext{
-			UpstreamModel: "gpt-6-luna",
+			UpstreamModel: "upstream",
 			LossPolicy:    allAllowed,
 		}
 	}

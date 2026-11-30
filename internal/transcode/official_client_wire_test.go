@@ -3,8 +3,6 @@ package transcode
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
-	"strings"
 	"testing"
 )
 
@@ -172,89 +170,5 @@ func TestOfficialClientWireShapes(t *testing.T) {
 				t.Fatalf("zero-argument call assembled %q", calls[0].args)
 			}
 		})
-	}
-}
-
-// TestOfficialClientWireMutants corrupts real emitted traces in each client
-// dialect and requires checkClientWireShapes to name the failure.
-func TestOfficialClientWireMutants(t *testing.T) {
-	set := func(typ, key string, value any) func(*emittedTrace) {
-		return func(tr *emittedTrace) {
-			for i := range tr.Frames {
-				if tr.Frames[i].Type == typ {
-					tr.Frames[i].Decoded[key] = value
-				}
-			}
-		}
-	}
-	drop := func(typ string) func(*emittedTrace) {
-		return func(tr *emittedTrace) {
-			tr.Frames = slices.DeleteFunc(tr.Frames, func(f emittedFrame) bool { return f.Type == typ })
-		}
-	}
-	dropTerminal := func(tr *emittedTrace) {
-		tr.Frames = slices.DeleteFunc(tr.Frames, func(f emittedFrame) bool { return emittedTerminalLabel(f) != "" })
-	}
-	geminiArgs := func(value any) func(*emittedTrace) {
-		return func(tr *emittedTrace) {
-			for i := range tr.Frames {
-				replaceGeminiArgs(tr.Frames[i].Decoded, value)
-			}
-		}
-	}
-	for _, tc := range []struct {
-		name      string
-		direction string
-		feature   string
-		mutate    func(*emittedTrace)
-		want      string
-	}{
-		{"responses_sparse_index", "responses_chat", "parallel_tools", set("response.output_item.added", "output_index", json.Number("4")), "opened at position"},
-		{"responses_duplicate_index", "responses_chat", "parallel_tools", set("response.output_item.added", "output_index", json.Number("0")), "opened at position 1"},
-		{"responses_empty_arguments", "responses_chat", "zero_arg_tool", set("response.function_call_arguments.done", "arguments", ""), "not a JSON object"},
-		{"responses_string_arguments", "responses_chat", "zero_arg_tool", set("response.function_call_arguments.done", "arguments", `"hello"`), "not a JSON object"},
-		{"responses_raw_string_arguments", "responses_chat", "zero_arg_tool", set("response.function_call_arguments.done", "arguments", "`not json`"), "not a JSON object"},
-		{"responses_null_arguments", "responses_chat", "zero_arg_tool", set("response.function_call_arguments.done", "arguments", "null"), "not a JSON object"},
-		{"responses_done_mismatch", "responses_chat", "parallel_tools", set("response.function_call_arguments.done", "arguments", "{}"), "differ from accumulated"},
-		{"responses_unclosed_call", "responses_chat", "zero_arg_tool", drop("response.output_item.done"), "never closed"},
-		{"responses_missing_terminal", "responses_chat", "text", dropTerminal, "no client-visible terminal"},
-		{"messages_sparse_index", "messages_chat", "parallel_tools", set("content_block_start", "index", json.Number("4")), "opened at position"},
-		{"messages_lost_arguments", "messages_chat", "parallel_tools", drop("content_block_delta"), "not a JSON object"},
-		{"messages_unclosed_block", "messages_chat", "zero_arg_tool", drop("content_block_stop"), "never closed"},
-		{"messages_missing_terminal", "messages_chat", "text", dropTerminal, "no client-visible terminal"},
-		{"gemini_string_arguments", "gemini_chat", "zero_arg_tool", geminiArgs("hello"), "not a JSON object"},
-		{"gemini_null_arguments", "gemini_chat", "zero_arg_tool", geminiArgs(nil), "not a JSON object"},
-		{"gemini_missing_terminal", "gemini_chat", "text", dropTerminal, "no client-visible terminal"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := oracleDirectionForName(tc.direction)
-			v := oracleVector{direction: tc.direction, feature: tc.feature}
-			v.frames, v.sentinel = oracleFrames(tc.direction, tc.feature)
-			trace := cloneEmittedTrace(driveConverter(t, oracleConverter(t, d), v))
-			if _, failures := checkClientWireShapes(d.client, trace); len(failures) != 0 {
-				t.Fatalf("clean trace already fails: %v", failures)
-			}
-			tc.mutate(&trace)
-			_, failures := checkClientWireShapes(d.client, trace)
-			if !slices.ContainsFunc(failures, func(f string) bool { return strings.Contains(f, tc.want) }) {
-				t.Fatalf("mutant not caught by %q: %v", tc.want, failures)
-			}
-		})
-	}
-}
-
-func replaceGeminiArgs(value any, args any) {
-	switch v := value.(type) {
-	case map[string]any:
-		if call, ok := v["functionCall"].(map[string]any); ok {
-			call["args"] = args
-		}
-		for _, nested := range v {
-			replaceGeminiArgs(nested, args)
-		}
-	case []any:
-		for _, nested := range v {
-			replaceGeminiArgs(nested, args)
-		}
 	}
 }

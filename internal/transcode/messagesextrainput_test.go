@@ -36,6 +36,16 @@ func TestMessagesUnknownFieldIsRefusedInTheClientsOwnWords(t *testing.T) {
 			`{"model":"m","max_tokens":9,"tools":[{"name":"f","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[{"type":"text","text":"hi","name":"bad"}]}]}`,
 			"messages.0.content.0.name",
 		},
+		"repeated on every tool": {
+			`{"model":"m","max_tokens":9,"messages":[{"role":"user","content":"hi"}],"tools":[` +
+				strings.TrimSuffix(strings.Repeat(`{"name":"f","input_schema":{"type":"object"},"surprise":1},`, 200), ",") + `]}`,
+			"tools.0.surprise",
+		},
+		"repeated among valid uses": {
+			`{"model":"m","max_tokens":9,"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[` +
+				strings.TrimSuffix(strings.Repeat(`{"type":"thinking","thinking":"t","signature":"s","cache_control":{"type":"ephemeral"}},`, 100), ",") + `]}]}`,
+			"messages.1.content.0.cache_control",
+		},
 		"multiple colliding cache_control on thinking": {
 			`{"model":"m","max_tokens":9,"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"thinking","thinking":"t1","signature":"s1","cache_control":{"type":"ephemeral"}},{"type":"thinking","thinking":"t2","signature":"s2","cache_control":{"type":"ephemeral"}}]}]}`,
 			"messages.1.content.0.cache_control",

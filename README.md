@@ -579,7 +579,8 @@ Gemini passthrough. The presets:
 
 Native serving uses `-native-route 'gemini@/v1beta/models/{model}:generateContent'`
 with a `-model-table` entry carrying `via=gemini`: the request is forwarded
-with only the model identifier rewritten and every other byte preserved;
+with only the model identifier rewritten (and, on Messages, thinking blocks the
+proxy itself synthesized removed) and every other byte preserved;
 Gemini responses pass through byte-identical (`modelVersion` is never
 rewritten). Authenticate a Gemini upstream with `-auth-mode goog-api-key`
 (header `x-goog-api-key`; a client `?key=` query credential is refused with a
@@ -897,8 +898,10 @@ loss and a client-authored merge; pass
 `-transcode-chat-capability system_anywhere` to restore positional
 rendering for upstreams that accept it.
 
-Both Messages and Responses upstreams hold system content in a single field
-too, and neither discards a split prompt: every system turn's text is joined in
+With `system_anywhere`, a Responses upstream likewise receives a mid-conversation
+turn in place, as an input item of its own role; the leading turns stay in
+`instructions`. Without it, both Messages and Responses upstreams hold system
+content in a single field too, and neither discards a split prompt: every system turn's text is joined in
 encounter order into that one field, so a request that carries an `instructions`
 string plus a system-role input item (or a top-level `system` plus an inline
 system message) keeps all of its prompt. Each position decision — a

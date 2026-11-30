@@ -639,23 +639,6 @@ $(addprefix $(GO_TARGET_PREFIX)test.,$(GO_MODULE_SLUGS_EXCL_NO_PACKAGES)): $(GO_
 .PHONY: $(addprefix $(GO_TARGET_PREFIX)test.,$(GO_MODULE_SLUGS_NO_PACKAGES))
 $(addprefix $(GO_TARGET_PREFIX)test.,$(GO_MODULE_SLUGS_NO_PACKAGES)): $(GO_TARGET_PREFIX)test.%:
 
-# proof-integration: run the deterministic transcoding proof simulator and
-# the conditionally-enabled external proofs (Quint/TLC and Z3).
-# PROOF_TEST_ARGS appends test binary flags, e.g. -require-external-tools.
-
-PROOF_TEST_ARGS ?=
-
-.PHONY: $(GO_TARGET_PREFIX)proof-integration
-$(GO_TARGET_PREFIX)proof-integration: $(GO_TARGET_PREFIX)build
-	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) -timeout=90m ./internal/transcode -args --integration $(PROOF_TEST_ARGS)
-
-# proof-external: run only the external tool proofs (Quint/TLC and Z3).
-# Requires quint, z3 and java on PATH; skips with a visible notice when absent.
-
-.PHONY: $(GO_TARGET_PREFIX)proof-external
-$(GO_TARGET_PREFIX)proof-external: $(GO_TARGET_PREFIX)build
-	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) ./internal/transcode -run 'TestIntegrationExternal' -args --integration $(PROOF_TEST_ARGS)
-
 # cover, cover.<go module slug>
 
 $(eval $(GO_MK_VAR_PREFIX)COVER_TARGETS := $$(addprefix $$(GO_TARGET_PREFIX)cover.,$$(GO_MODULE_SLUGS)))

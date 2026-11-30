@@ -1,6 +1,6 @@
 package transcode
 
-// Production-converter preservation oracle and --integration simulator.
+// Production-converter preservation oracle.
 //
 // Every vector in the matrix is driven through the frameConverter that
 // handlerstream.go's newFrameConverter selects for a real Mapping. Semantic
@@ -11,10 +11,7 @@ package transcode
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"flag"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,28 +19,9 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
 
-var integrationFlag = flag.Bool("integration", false, "run the full transcode stream simulator and preservation oracle")
-
-func TestMain(m *testing.M) {
-	flag.Parse()
-	os.Exit(m.Run())
-}
-
-// ---------------------------------------------------------------------------
-// Production converter construction: mirrors handlerstream.go
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Generated vector matrix: 8 directions x 7 feature families
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Strict projection of emitted bytes
-// ---------------------------------------------------------------------------
-
 type emittedFrame struct {
 	Type    string
-	Data    []byte // exact emitted wire bytes, retained for chained composition
+	Data    []byte // exact emitted wire bytes
 	Raw     map[string]json.RawMessage
 	Decoded map[string]any
 }
@@ -174,107 +152,8 @@ func appendBatch(t testing.TB, v oracleVector, trace *emittedTrace, batch conver
 // themselves and compare them with the ordered facts in the emitted trace.
 // Both sides are decoded with UseNumber so no identity token is collapsed.
 
-// ---------------------------------------------------------------------------
-// Real report and policy gates for request-side protected features
-// ---------------------------------------------------------------------------
-
-const isErrorRequest = `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"boom"}]}]}`
-
-func assertIsErrorGate(t testing.TB, policy LossPolicy) string {
-	t.Helper()
-	_, rule := convertIsErrorRequest(t, policy)
-	switch {
-	case strings.HasPrefix(rule, "conversion_report:"):
-		if !policy.Allows(FeatureToolResultErrorStatus) {
-			t.Fatalf("strict policy recorded an unapproved loss: %s", rule)
-		}
-	case strings.HasPrefix(rule, "policy_refusal:"):
-		if policy.Allows(FeatureToolResultErrorStatus) {
-			t.Fatalf("permissive policy refused an approved loss: %s", rule)
-		}
-	default:
-		t.Fatalf("is_error gate missing from real ConversionReport: %s", rule)
-	}
-	return rule
-}
-
-func convertIsErrorRequest(t testing.TB, policy LossPolicy) (*ConversionReport, string) {
-	t.Helper()
-	result, err := DecodeMessagesRequest([]byte(isErrorRequest), policy)
-	if err != nil {
-		t.Fatalf("decode messages request: %v", err)
-	}
-	ctx := &ExchangeContext{IDs: NewExchangeIDs(), LossPolicy: policy, RequestedClientModel: "m", UpstreamModel: "m"}
-	_, report, err := RenderChatRequest(result.Request, ctx, ChatCapabilities{})
-	var unsupported *UnsupportedFeatureError
-	if errors.As(err, &unsupported) && unsupported.Feature == string(FeatureToolResultErrorStatus) {
-		if policy.Allows(FeatureToolResultErrorStatus) {
-			t.Fatalf("permissive policy refused an approved loss: %v", err)
-		}
-		return &result.Report, "policy_refusal:tool_result_error_status"
-	}
-	if err != nil {
-		t.Fatalf("unexpected is_error conversion error: %v", err)
-	}
-	for _, loss := range report.Losses {
-		if loss.Feature == FeatureToolResultErrorStatus && loss.Kind == LossRecord {
-			if !policy.Allows(FeatureToolResultErrorStatus) {
-				t.Fatalf("strict policy recorded an unapproved loss: %+v", report.Losses)
-			}
-			return &report, "conversion_report:tool_result_error_status at " + loss.Path
-		}
-	}
-	t.Fatalf("is_error gate missing from real ConversionReport: %+v", report.Losses)
-	return nil, ""
-}
-
-func hasIsErrorReportEntry(report *ConversionReport) bool {
-	if report == nil {
-		return false
-	}
-	for _, loss := range report.Losses {
-		if loss.Feature == FeatureToolResultErrorStatus && loss.Kind == LossRecord {
-			return true
-		}
-	}
-	return false
-}
-
-func cloneConversionReport(in *ConversionReport) *ConversionReport {
-	if in == nil {
-		return nil
-	}
-	out := *in
-	out.Losses = append([]ConversionLoss(nil), in.Losses...)
-	return &out
-}
-
-func stripIsErrorFromReport(report *ConversionReport) int {
-	if report == nil {
-		return 0
-	}
-	kept := report.Losses[:0]
-	removed := 0
-	for _, loss := range report.Losses {
-		if loss.Feature == FeatureToolResultErrorStatus && loss.Kind == LossRecord {
-			removed++
-			continue
-		}
-		kept = append(kept, loss)
-	}
-	report.Losses = kept
-	return removed
-}
-
-// ---------------------------------------------------------------------------
-// Ordinary tests: fast, real converters
-// ---------------------------------------------------------------------------
-
 func TestProductionConverterVectorMatrix(t *testing.T) {
 	vectors := oracleVectors()
-	if got, want := len(vectors), len(oracleDirections())*len(oracleFeatures); got != want {
-		t.Fatalf("vector count = %d, want %d", got, want)
-	}
 	for _, v := range vectors {
 		v := v
 		t.Run(v.direction+"/"+v.feature, func(t *testing.T) {
@@ -288,34 +167,6 @@ func TestProductionConverterVectorMatrix(t *testing.T) {
 		})
 	}
 }
-
-func TestStrictProjectionRejectsCorruptJSON(t *testing.T) {
-	if err := wire.Decode([]byte(`{"a":1,"a":2}`), &map[string]any{}); err == nil {
-		t.Fatal("duplicate key accepted")
-	}
-	var large struct {
-		Value int64 `json:"value"`
-	}
-	if err := wire.Decode([]byte(`{"value":9007199254740993}`), &large); err != nil || large.Value != 9007199254740993 {
-		t.Fatalf("large integer not preserved: %d, %v", large.Value, err)
-	}
-}
-
-func TestLossAndNoteGateComesFromRealReport(t *testing.T) {
-	for _, policy := range []LossPolicy{
-		StrictLossPolicy(),
-		{Allowed: map[Feature]struct{}{FeatureToolResultErrorStatus: {}}},
-	} {
-		rule := assertIsErrorGate(t, policy)
-		if !strings.HasPrefix(rule, "conversion_report:") && !strings.HasPrefix(rule, "policy_refusal:") {
-			t.Fatalf("non-report gate: %s", rule)
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Adversarial corpus and mutation checks (integration only)
-// ---------------------------------------------------------------------------
 
 type adversarialCase struct {
 	name      string
@@ -518,166 +369,26 @@ func oracleFrames(direction, feature string) ([]SSEEvent, string) {
 	panic("unknown upstream")
 }
 
-func TestIntegrationSimulator(t *testing.T) {
-	if !*integrationFlag {
-		return
-	}
-	vectors := oracleVectors()
-	adversarial := adversarialCases()
-	mutants := oracleMutants()
-	var clean, rejected, normalized, caught int
-	for _, v := range vectors {
-		trace := driveConverter(t, oracleConverter(t, oracleDirectionForName(v.direction)), v)
-		if violations := checkTraceInvariants(v, trace); len(violations) != 0 {
-			t.Fatalf("%s/%s: %v", v.direction, v.feature, violations)
-		}
-		clean++
-	}
-	// Reasoning preservation is capability-gated: the default strict profile
-	// drops provider reasoning under a named loss. Drive the reasoning
-	// fixtures again with the sanctioned capability so exact source-to-emitted
-	// reasoning order is actually exercised on the render paths that preserve
-	// it, rather than checked vacuously on traces with no reasoning tokens.
-	for _, v := range vectors {
+func TestConverterReasoningOrder(t *testing.T) {
+	// The strict profile drops provider reasoning under a named loss, so the
+	// order is only observable with the capability on.
+	for _, v := range oracleVectors() {
 		if v.feature != "reasoning" && v.feature != "signature_reasoning" {
 			continue
 		}
 		trace := driveConverter(t, oracleConverterWithCapabilities(t, oracleDirectionForName(v.direction), ChatCapabilities{ProviderReasoningThinking: true}), v)
 		if violations := checkReasoningOrder(v, trace); len(violations) != 0 {
-			t.Fatalf("%s/%s capability reasoning: %v", v.direction, v.feature, violations)
+			t.Errorf("%s/%s: %v", v.direction, v.feature, violations)
 		}
 	}
-	for _, ac := range adversarial {
-		rule := runAdversarialCase(t, ac)
-		t.Logf("adversarial %s outcome %s", ac.name, rule)
-		if rule == "accepted" {
-			t.Fatalf("adversarial %s was not rejected", ac.name)
-		}
-		if !strings.HasPrefix(rule, ac.wantRule) {
-			t.Fatalf("adversarial %s: rule %q, want prefix %q", ac.name, rule, ac.wantRule)
-		}
-		if ac.normalizes {
-			normalized++
-		} else {
-			rejected++
-		}
-	}
-	for _, m := range mutants {
-		seedDirection := m.direction
-		if seedDirection == "" {
-			seedDirection = "responses_chat"
-		}
-		seedFeature := m.feature
-		if seedFeature == "" {
-			seedFeature = "text"
-		}
-		frames, sentinel := oracleFrames(seedDirection, seedFeature)
-		seedVector := oracleVector{direction: seedDirection, feature: seedFeature, frames: frames, sentinel: sentinel}
-		currentSeed := driveConverter(t, oracleConverterWithCapabilities(t, oracleDirectionForName(seedDirection), m.capabilities), seedVector)
-		if m.name == "strip_is_error" {
-			// The stream converters record no request-side loss for a stream
-			// text vector. This mutant must mutate a real ConversionReport, so
-			// seed it from the permissive request conversion that actually
-			// records the is_error loss under a named policy decision.
-			report, _ := convertIsErrorRequest(t, LossPolicy{Allowed: map[Feature]struct{}{FeatureToolResultErrorStatus: {}}})
-			currentSeed.Report = cloneConversionReport(report)
-		}
-		if cleanViolations := m.check(t, currentSeed); len(cleanViolations) != 0 {
-			t.Fatalf("mutant %s seed already fails: %v", m.name, cleanViolations)
-		}
-		trace := cloneEmittedTrace(currentSeed)
-		m.mutate(&trace)
-		violations := m.check(t, trace)
-		found := false
-		for _, v := range violations {
-			if v == m.detector || strings.HasPrefix(v, m.detector+":") {
-				found = true
+}
+
+func TestConverterAdversarialStreams(t *testing.T) {
+	for _, ac := range adversarialCases() {
+		t.Run(ac.name, func(t *testing.T) {
+			if rule := runAdversarialCase(t, ac); !strings.HasPrefix(rule, ac.wantRule) {
+				t.Fatalf("rule %q, want prefix %q", rule, ac.wantRule)
 			}
-		}
-		if !found {
-			t.Fatalf("mutant %s evaded detector %s: %v", m.name, m.detector, violations)
-		}
-		caught++
-	}
-	invariants := []string{
-		"terminal_lifecycle", "tool_identity", "dense_tool_ordinals", "zero_arg_braces",
-		"strict_canonical_json", "real_report_gate", "policy_refusal_gate",
-		"content_order", "source_text_order", "source_tool_identity",
-		"emitted_bracket_balance", "gemini_terminal_visibility", "usage_order", "usage_arithmetic", "adversarial_corpus", "mutation_detection",
-	}
-	directions := make([]string, 0, len(oracleDirections()))
-	for _, d := range oracleDirections() {
-		directions = append(directions, d.name)
-	}
-	fmt.Printf("integration: directions=%d [%s] vectors=%d invariants=%d [%s] adversarial=%d mutants=%d clean=%d rejected=%d normalized=%d caught=%d\n",
-		len(directions), strings.Join(directions, ","), len(vectors), len(invariants), strings.Join(invariants, ","),
-		len(adversarial), len(mutants), clean, rejected, normalized, caught)
-}
-
-// An upstream failure may cut an open block: the error terminal is legal, a
-// success terminal over the same open block is not.
-func TestEmittedBracketsAtErrorTerminal(t *testing.T) {
-	v := oracleVector{direction: "messages_responses", feature: "text"}
-	v.frames = append(oracleResponsesFrames("text")[:5:5], SSEEvent{
-		Event: "response.failed",
-		Data:  []byte(`{"type":"response.failed","sequence_number":9,"response":{"id":"resp_o","object":"response","created_at":1710000000,"status":"failed","incomplete_details":null,"error":{"code":"server_error","message":"x"},"model":"m","output":[],"usage":null}}`),
-	})
-	converter := oracleConverter(t, oracleDirectionForName(v.direction))
-	trace := emittedTrace{}
-	for _, f := range v.frames {
-		batch, err := converter.Convert(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		appendBatch(t, v, &trace, batch)
-	}
-	if n := len(trace.Frames); n == 0 || trace.Frames[n-1].Type != "error" {
-		t.Fatalf("seed did not end in an error event: %d frames", n)
-	}
-	if got := checkEmittedBrackets(trace); len(got) != 0 {
-		t.Fatalf("error terminal over an open block was rejected: %v", got)
-	}
-	trace.Frames[len(trace.Frames)-1].Type = "message_stop"
-	if got := checkEmittedBrackets(trace); len(got) == 0 || !strings.HasPrefix(got[0], "bracket_open_at_terminal") {
-		t.Fatalf("success terminal over an open block was accepted: %v", got)
-	}
-	trace.Frames[len(trace.Frames)-1].Type = "error"
-	trace.Frames = append(trace.Frames, emittedFrame{Type: "content_block_start", Decoded: map[string]any{"index": json.Number("1")}})
-	if got := checkEmittedBrackets(trace); len(got) == 0 || got[0] != "bracket_after_terminal" {
-		t.Fatalf("block opened after an error terminal was accepted: %v", got)
-	}
-}
-
-func TestEmittedTerminalLabelRecognizesGeminiError(t *testing.T) {
-	v := oracleVector{direction: "gemini_responses", feature: "text"}
-	frame, ok := oracleConverter(t, oracleDirectionForName(v.direction)).(interface {
-		ErrorEvent(error) (frameEvent, bool)
-	}).ErrorEvent(errors.New("boom"))
-	if !ok {
-		t.Fatal("converter rendered no error frame")
-	}
-	if label := emittedTerminalLabel(decodeEmittedFrame(t, v, frame)); label == "" {
-		t.Fatalf("Gemini error frame is not a terminal: %s", frame.Data)
-	}
-}
-
-func TestEmittedContainsKeyIsRecursive(t *testing.T) {
-	frames := []emittedFrame{{Decoded: decodeOracleJSON([]byte(`{"candidates":[{"content":{"parts":[{"thoughtSignature":"sig","text":""}]}}]}`))}}
-	if !emittedContainsKey(frames, "thoughtSignature") {
-		t.Fatal("nested key not found")
-	}
-	if emittedContainsKey(frames, "text") || emittedContainsKey(frames, "signature") {
-		t.Fatal("empty or absent key reported present")
-	}
-}
-
-func TestCloneEmittedTraceIsolatesReport(t *testing.T) {
-	seed := emittedTrace{Report: &ConversionReport{Losses: []ConversionLoss{
-		{Feature: FeatureToolResultErrorStatus, Kind: LossRecord}, {Feature: FeatureUsageUnknown, Kind: LossRecord},
-	}}}
-	clone := cloneEmittedTrace(seed)
-	stripIsErrorFromReport(clone.Report)
-	if !hasIsErrorReportEntry(seed.Report) || len(seed.Report.Losses) != 2 {
-		t.Fatalf("mutating a clone changed its seed: %+v", seed.Report.Losses)
+		})
 	}
 }

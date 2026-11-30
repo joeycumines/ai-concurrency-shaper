@@ -187,8 +187,9 @@ type ChatCapabilities struct {
 	ProviderReasoningThinking bool
 
 	// SystemAnywhere renders system/developer turns positionally exactly as
-	// decoded, for upstreams that accept system messages anywhere (e.g. the
-	// genuine OpenAI chat endpoint). When unset — the default —
+	// decoded, for chat upstreams that accept system messages anywhere (e.g. the
+	// genuine OpenAI chat endpoint), and keeps a mid-conversation turn in
+	// place as an input item of its own role on a Responses upstream. When unset — the default —
 	// system-channel turns consolidate into one leading system message
 	// under the mid_conversation_system loss policy (open-weights
 	// chat templates reject any system message after index 0).
@@ -245,8 +246,8 @@ type Mapping struct {
 	AllowedClientQuery map[string]struct{}
 
 	// AnthropicPingInterval, when positive on a ClientMessages route, emits
-	// periodic `event: ping` keepalive frames during upstream silence after
-	// message_start and before any terminal event. Never used on Gemini.
+	// `event: ping` at that interval between message_start and the terminal
+	// event.
 	AnthropicPingInterval time.Duration
 }
 

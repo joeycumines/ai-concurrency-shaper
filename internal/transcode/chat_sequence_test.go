@@ -8,7 +8,7 @@ import (
 
 // Every short sequence of chat operations is driven through the production
 // converter, and each trace that reaches a terminal must satisfy the emitted
-// bracket and terminal properties. It runs only under --integration.
+// bracket and terminal properties.
 
 func probeChatOperation(operation int, step int) ChatStreamResponse {
 	delta := ChatStreamDelta{}
@@ -53,10 +53,7 @@ func probeSequences() [][]int {
 	return out
 }
 
-func TestIntegrationChatSequences(t *testing.T) {
-	if !*integrationFlag {
-		return
-	}
+func TestChatSequences(t *testing.T) {
 	queries := 0
 	for _, ops := range probeSequences() {
 		converter := newChatToResponsesConverter(newChatResponsesStreamState(
@@ -103,7 +100,7 @@ func TestIntegrationChatSequences(t *testing.T) {
 			continue // rejected/empty trace: no lifecycle to check
 		}
 		if violations := checkEmittedBrackets(trace); len(violations) != 0 {
-			t.Fatalf("probe sequence %v violated the model's bracket property: %v", ops, violations)
+			t.Fatalf("probe sequence %v left a bracket open: %v", ops, violations)
 		}
 		if len(trace.TerminalHits) == 0 {
 			continue // aborted or truncated: the terminal property is not exercised

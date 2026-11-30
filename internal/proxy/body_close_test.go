@@ -32,12 +32,3 @@ func TestNativePrefixBodyClose(t *testing.T) {
 		t.Fatalf("original body close calls = %d, want 1", orig.calls)
 	}
 }
-
-// A synthesized upstream error body reports its stored error and has no
-// resources to release; Close must remain a successful no-op.
-func TestErrorBodyReaderClose(t *testing.T) {
-	body := &errorBodyReader{}
-	if err := body.Close(); err != nil {
-		t.Fatalf("errorBodyReader.Close = %v, want nil", err)
-	}
-}

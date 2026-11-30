@@ -310,12 +310,6 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		message := "convert request: " + h.boundErrorMessage(err.Error())
 		if extra, ok := errors.AsType[*messagesExtraInputError](err); ok {
 			message = h.boundErrorMessage(extra.Error())
-		} else if h.cfg.Mapping.ClientProtocol == ClientMessages {
-			if ufe, ok := errors.AsType[*UnsupportedFeatureError](err); ok {
-				if tok, ok := capabilityRejectedToken(Feature(ufe.Feature)); ok {
-					message = tok
-				}
-			}
 		}
 		h.writeLocalError(r, w, status, message, ProvenanceLocalRequestConversionError)
 		return

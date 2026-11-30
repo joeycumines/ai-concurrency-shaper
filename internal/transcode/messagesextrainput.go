@@ -54,8 +54,6 @@ func messagesDecodeError(body []byte, err error) error {
 	return &messagesExtraInputError{path: path, cause: err}
 }
 
-const maxFieldCandidates = 16
-
 type fieldCandidate struct {
 	path string
 	obj  map[string]any
@@ -64,62 +62,93 @@ type fieldCandidate struct {
 // fieldPath returns the dotted path of an object where field is actually
 // rejected by the strict Messages decoder. When the same key name also appears
 // validly elsewhere in the request (for example cache_control on a system
-// block vs. on a thinking block), each candidate is checked against
+// block vs. on a thinking block), each kind of occurrence is checked against
 // wire.Decode so a valid field is never blamed.
 func fieldPath(value any, field string) string {
-	candidates := collectFieldCandidates(value, field)
-	// Telling candidates apart decodes the request once for each, so a request
-	// repeating the key many times keeps the decoder's own error.
-	if len(candidates) == 0 || len(candidates) > maxFieldCandidates {
+	groups := groupFieldCandidates(field, collectFieldCandidates(value, field))
+	switch {
+	case len(groups) == 0 || len(groups) > maxFieldGroups:
 		return ""
+	case len(groups) == 1:
+		return groups[0].path
 	}
-	if len(candidates) == 1 {
-		return candidates[0].path
-	}
-	// First pass: test removing field from each candidate individually.
-	// Deleting a genuinely unknown field clears that DecodeUnknownField error
-	// without introducing a validation error on a valid sibling.
-	for _, c := range candidates {
-		if clearsUnknownField(value, c, field) {
-			return c.path
+	// First pass: removing a genuinely unknown field clears the error without
+	// introducing a validation error on a valid sibling.
+	for _, g := range groups {
+		g.remove()
+		cleared := clearsErrorWithoutValidationFailure(value, field)
+		g.restore()
+		if cleared {
+			return g.path
 		}
 	}
-	// Second pass: multiple invalid occurrences of the same unknown field in
-	// one request. Peel off occurrences from the back while the same unknown
-	// field error persists, leaving valid required fields untouched.
-	var removed []struct {
-		c   fieldCandidate
-		val any
-	}
-	defer func() {
-		for _, r := range removed {
-			r.c.obj[field] = r.val
-		}
-	}()
-	for i := len(candidates) - 1; i >= 0; i-- {
-		c := candidates[i]
-		orig := c.obj[field]
-		delete(c.obj, field)
+	// Second pass: several groups are unknown. Peel them off from the back
+	// while the error persists, leaving valid required fields untouched.
+	for _, g := range slices.Backward(groups) {
+		g.remove()
 		if isSameUnknownField(value, field) {
-			removed = append(removed, struct {
-				c   fieldCandidate
-				val any
-			}{c, orig})
 			continue
 		}
 		if clearsErrorWithoutValidationFailure(value, field) {
-			return c.path
+			return g.path
 		}
-		c.obj[field] = orig
+		g.restore()
 	}
 	return ""
 }
 
-func clearsUnknownField(root any, c fieldCandidate, field string) bool {
-	orig := c.obj[field]
-	delete(c.obj, field)
-	defer func() { c.obj[field] = orig }()
-	return clearsErrorWithoutValidationFailure(root, field)
+// maxFieldGroups bounds the decodes of one search.
+const maxFieldGroups = 16
+
+// fieldGroup is the occurrences of a field that the contract treats alike:
+// objects of one type at one position, whatever their array indexes. A field
+// repeated on every block or tool is therefore one group.
+type fieldGroup struct {
+	path    string // of the first occurrence
+	field   string
+	objects []map[string]any
+	values  []any
+}
+
+func groupFieldCandidates(field string, candidates []fieldCandidate) []*fieldGroup {
+	type key struct {
+		shape string
+		typ   any
+	}
+	var groups []*fieldGroup
+	byKey := map[key]*fieldGroup{}
+	for _, c := range candidates {
+		segments := strings.Split(c.path, ".")
+		for i, segment := range segments {
+			if _, err := strconv.Atoi(segment); err == nil {
+				segments[i] = "*"
+			}
+		}
+		typ, _ := c.obj["type"].(string)
+		k := key{strings.Join(segments, "."), typ}
+		g := byKey[k]
+		if g == nil {
+			g = &fieldGroup{path: c.path, field: field}
+			byKey[k] = g
+			groups = append(groups, g)
+		}
+		g.objects = append(g.objects, c.obj)
+	}
+	return groups
+}
+
+func (g *fieldGroup) remove() {
+	g.values = make([]any, len(g.objects))
+	for i, object := range g.objects {
+		g.values[i] = object[g.field]
+		delete(object, g.field)
+	}
+}
+
+func (g *fieldGroup) restore() {
+	for i, object := range g.objects {
+		object[g.field] = g.values[i]
+	}
 }
 
 func clearsErrorWithoutValidationFailure(root any, field string) bool {

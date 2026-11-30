@@ -212,6 +212,9 @@ func validateMBFlag(name string, value int64, shift uint) error {
 // empty means the table is not configured and the provider-scope -transcode-model
 // values are the only model-mapping source.
 func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
+	if p.TranscodeAnthropicPing < 0 {
+		return fmt.Errorf("-transcode-anthropic-ping-interval must not be negative (got %s)", p.TranscodeAnthropicPing)
+	}
 	if err := validateMBFlag("-transcode-max-request-mb", p.TranscodeMaxRequestMB, 20); err != nil {
 		return err
 	}
@@ -442,9 +445,6 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 			mappings[i].BodyLimits.SuccessfulResponseBytes = p.TranscodeMaxResponseMB << 20
 		}
 		mappings[i].FlowLogDir = p.TranscodeFlowLogDir
-		if p.TranscodeAnthropicPing < 0 {
-			return fmt.Errorf("-transcode-anthropic-ping-interval must not be negative (got %s)", p.TranscodeAnthropicPing)
-		}
 		if mappings[i].ClientProtocol == transcode.ClientMessages {
 			mappings[i].Mapping.AnthropicPingInterval = p.TranscodeAnthropicPing
 		}

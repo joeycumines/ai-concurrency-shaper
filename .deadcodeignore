@@ -7,7 +7,6 @@
 # Test-only packages + CONFIRMED false positives. Read the deadcode tool's `go doc` for details re: false positives.
 internal/tui/tuitest/helper.go:*
 internal/transcode/testcorpus/*
-internal/transcode/verification/*
 
 # Pinned wire-package API exercised only by tests or external callers: the
 # deadcode tool analyzes reachability from THIS module's binary entry, so

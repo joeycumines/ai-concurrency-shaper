@@ -66,26 +66,23 @@ func RenderResponsesRequest(
 	// precedes it.
 	sawClientDialog := false
 	sawRetainedDialog := false
+	// The leading system turns stay in instructions either way; only a turn
+	// that has a position in the dialog can keep it.
 	positionalSystem := context != nil && context.Capabilities.SystemAnywhere
 	for i, turn := range request.Turns {
 		retained := i < request.RetainedTurns
 		switch turn.Role {
 		case CanonicalSystem, CanonicalDeveloper:
-			if positionalSystem {
-				if retained {
-					sawRetainedDialog = true
-				} else {
-					sawClientDialog = true
-				}
+			midDialog := sawClientDialog
+			if retained {
+				midDialog = sawRetainedDialog || sawClientDialog
+			}
+			if positionalSystem && midDialog {
 				conversationTurns = append(conversationTurns, struct {
 					turn  CanonicalTurn
 					index int
 				}{turn: turn, index: i})
 				continue
-			}
-			midDialog := sawClientDialog
-			if retained {
-				midDialog = sawRetainedDialog || sawClientDialog
 			}
 			systemTurns = append(systemTurns, systemChannelTurn{
 				turn:      turn,
@@ -267,7 +264,7 @@ func RenderResponsesRequest(
 			if len(parts) == 0 {
 				continue
 			}
-			item, err := canonicalTurnPartsToEasyMessage(CanonicalDeveloper, parts)
+			item, err := canonicalTurnPartsToEasyMessage(turn.Role, parts)
 			if err != nil {
 				return nil, report, err
 			}

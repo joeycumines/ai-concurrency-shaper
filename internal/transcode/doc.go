@@ -185,11 +185,6 @@
 //
 // # Stream FSM
 //
-// docs/transcoding-contract-matrix.md maps the supported stream directions: each
-// direction's source and target event alphabets, owning state machine,
-// terminal condition, deferred metadata, protected identity, and governing
-// invariants.
-//
 // Every supported stream event (chat chunks, responses events, anthropic
 // events, gemini generateContent chunks) passes through one lifecycle state
 // machine per direction
