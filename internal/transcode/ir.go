@@ -364,6 +364,15 @@ type ExchangeContext struct {
 	EnvelopeCodec         *EnvelopeCodec
 	EnvelopeProvider      string
 	EnvelopeAccountDigest string
+
+	// MidSystemInline selects append-only inline user-role rendering for
+	// mid-conversation system turns on targets without native positional system.
+	MidSystemInline bool
+
+	// AnthropicVersion carries the target Messages upstream anthropic-version
+	// header value (e.g. "2023-06-01" or "2026-10-21") so renderers can enforce
+	// version-specific wire rules (such as no sampling fields on 2026-10-21).
+	AnthropicVersion string
 }
 
 // sealReasoning seals opaque upstream reasoning bytes under the exchange's

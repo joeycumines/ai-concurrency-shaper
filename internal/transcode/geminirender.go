@@ -163,6 +163,13 @@ func RenderGeminiRequest(
 		if retained {
 			midDialog = sawRetainedDialog || sawClientDialog
 		}
+		// When inline mid-system mode is selected, leave mid-conversation system
+		// turns out of systemInstruction so the leading prefix stays append-only;
+		// the content loop below renders them inline as user content under
+		// mid_conversation_system.
+		if midDialog && context != nil && context.MidSystemInline {
+			continue
+		}
 		// Render the turn's parts FIRST: a turn whose parts all took a drop
 		// decision contributes nothing, so it occupies no position and takes
 		// no role decision. Charging before knowing the contribution would
@@ -262,10 +269,36 @@ func RenderGeminiRequest(
 		}
 	}
 
+	sawDialogForInline := false
 	for i, turn := range request.Turns {
 		if turn.Role == CanonicalSystem || turn.Role == CanonicalDeveloper {
+			if !sawDialogForInline || context == nil || !context.MidSystemInline {
+				continue
+			}
+			path := fmt.Sprintf("turns[%d]", i)
+			if err := chargePosition(
+				request,
+				i,
+				FeatureMidConversationSystem,
+				path,
+				"mid-conversation system turn rendered inline as user content to keep the Gemini prefix append-only (authority demoted)",
+				&report,
+				policy,
+			); err != nil {
+				return nil, report, err
+			}
+			var inlineParts []geminiRenderPart
+			for _, part := range turn.Parts {
+				if txt, ok := part.(CanonicalText); ok && txt.Text != "" {
+					inlineParts = append(inlineParts, geminiRenderPart{Text: new(txt.Text)})
+				}
+			}
+			if len(inlineParts) > 0 {
+				out.Contents = append(out.Contents, geminiRenderContent{Role: "user", Parts: inlineParts})
+			}
 			continue
 		}
+		sawDialogForInline = true
 		var role string
 		switch turn.Role {
 		case CanonicalUser:

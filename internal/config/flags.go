@@ -232,6 +232,12 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.boolVar(&p.TranscodeGeminiMessages, "transcode-gemini-messages", false, "preset: map POST /v1beta/models/{model}:generateContent to upstream /v1/messages")
 	r.boolVar(&p.TranscodeResponsesGemini, "transcode-responses-gemini", false, "preset: map POST /v1/responses to upstream gemini /v1beta")
 	r.boolVar(&p.TranscodeMessagesGemini, "transcode-messages-gemini", false, "preset: map POST /v1/messages to upstream gemini /v1beta")
+	r.boolVar(&p.TranscodeResponsesInteractions, "transcode-responses-interactions", false, "preset: map POST /v1/responses to upstream gemini-interactions /v1beta/interactions")
+	r.boolVar(&p.TranscodeMessagesInteractions, "transcode-messages-interactions", false, "preset: map POST /v1/messages to upstream gemini-interactions /v1beta/interactions")
+	r.boolVar(&p.TranscodeInteractionsChat, "transcode-interactions-chat", false, "preset: map POST /v1beta/interactions to upstream /v1/chat/completions")
+	r.boolVar(&p.TranscodeInteractionsResponses, "transcode-interactions-responses", false, "preset: map POST /v1beta/interactions to upstream /v1/responses")
+	r.boolVar(&p.TranscodeInteractionsMessages, "transcode-interactions-messages", false, "preset: map POST /v1beta/interactions to upstream /v1/messages")
+	r.boolVar(&p.TranscodeInteractionsGemini, "transcode-interactions-gemini", false, "preset: map POST /v1beta/interactions to upstream gemini /v1beta")
 	r.stringListVar(&p.NativeRouteFlags, "native-route", "repeatable natively served route: protocol@path with protocol responses|messages|chat|gemini (model identifier rewritten, body otherwise forwarded verbatim; gemini paths take the form <prefix>/models/{model}:generateContent)")
 	r.boolVar(&p.Opencode, "opencode", false, "emit the first-party opencode request shape upstream (User-Agent, session affinity, client attribution)")
 	r.stringVar(&p.OpencodeUserAgent, "opencode-user-agent", transcode.DefaultOpencodeUserAgent, "User-Agent the -opencode preset asserts upstream (the impersonation value)")
@@ -257,6 +263,7 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.stringListVar(&p.TranscodeEnvelopeKeys, "transcode-envelope-key", "repeatable HMAC key secret source (env:VAR or file:PATH) for stateless reasoning envelopes; first signs, all verify; empty disables")
 	r.stringVar(&p.TranscodeVerify, "transcode-verify", "off", "runtime translation validation mode: off | observe (observe logs deduplicated privacy-safe fingerprints only)")
 	r.durationVar(&p.TranscodeAnthropicPing, "transcode-anthropic-ping-interval", 0, "emit Anthropic SSE ping keepalives during upstream silence on Messages routes (0 disables; never emitted on Gemini)")
+	r.stringVar(&p.TranscodeMidSystemMode, "transcode-mid-system-mode", "hoist", "how mid-conversation system turns are encoded on targets without native positional system: hoist (default, preserves authority) | inline (append-only prefix, demotes authority)")
 
 	// Upstream transport and Sesame endpoint options.
 	r.stringVar(&p.Transport, "transport", "", "upstream transport mode: direct | sesame (default: direct unless an RC dial target, -rc-server or -sesame-endpoint, is configured)")

@@ -209,9 +209,15 @@ type Provider struct {
 	TranscodeGeminiChat        bool
 	TranscodeGeminiResponses   bool
 	TranscodeGeminiMessages    bool
-	TranscodeResponsesGemini   bool
-	TranscodeMessagesGemini    bool
-	TranscodeMessagesResponses bool
+	TranscodeResponsesGemini       bool
+	TranscodeMessagesGemini        bool
+	TranscodeMessagesResponses     bool
+	TranscodeResponsesInteractions bool
+	TranscodeMessagesInteractions  bool
+	TranscodeInteractionsChat      bool
+	TranscodeInteractionsResponses bool
+	TranscodeInteractionsMessages  bool
+	TranscodeInteractionsGemini    bool
 	// NativeRouteFlags holds the raw -native-route values; resolved into
 	// NativeRoute declarations by resolveTranscode.
 	NativeRouteFlags []string
@@ -242,6 +248,7 @@ type Provider struct {
 	TranscodeEnvelopeKeys        []string
 	TranscodeVerify              string
 	TranscodeAnthropicPing       time.Duration
+	TranscodeMidSystemMode       string
 
 	// ---- Circuit breaker (provider scope) ----
 

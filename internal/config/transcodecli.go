@@ -684,8 +684,18 @@ type geminiPresetFlags struct {
 	MessagesGemini  bool
 }
 
+type interactionsPresetFlags struct {
+	ResponsesInteractions bool
+	MessagesInteractions  bool
+	InteractionsChat      bool
+	InteractionsResponses bool
+	InteractionsMessages  bool
+	InteractionsGemini    bool
+}
+
 type transcodeCLIOptions struct {
 	geminiPresets       geminiPresetFlags
+	interactionsPresets interactionsPresetFlags
 	lossPolicy          transcode.LossPolicy
 	negatedLosses       map[transcode.Feature]struct{}
 	capabilities        transcode.ChatCapabilities

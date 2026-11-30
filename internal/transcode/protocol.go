@@ -258,6 +258,12 @@ type Mapping struct {
 	// periodic `event: ping` keepalive frames during upstream silence after
 	// message_start and before any terminal event. Never used on Gemini.
 	AnthropicPingInterval time.Duration
+
+	// MidSystemMode selects how mid-conversation system turns are encoded on
+	// targets without native positional system support (Gemini and Chat without
+	// system_anywhere): "hoist" (default, preserves authority, breaks prefix) or
+	// "inline" (keeps prefix append-only, demotes authority to user role).
+	MidSystemMode string
 }
 
 // Validate checks the whole immutable route configuration so a misconfigured

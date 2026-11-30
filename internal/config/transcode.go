@@ -115,6 +115,66 @@ func buildTranscodeMappings(
 			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
 		}))
 	}
+	if opts.interactionsPresets.ResponsesInteractions {
+		mappings = append(mappings, lossMapping(transcode.Mapping{
+			ClientRoute:      mustRouteKey(httpMethodPost, "/v1/responses"),
+			ClientProtocol:   transcode.ClientResponses,
+			UpstreamProtocol: transcode.UpstreamGeminiInteractions,
+			UpstreamPath:     "/v1beta/interactions",
+			ModelMap:         transcode.ModelMap{AllowIdentity: true},
+			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
+		}))
+	}
+	if opts.interactionsPresets.MessagesInteractions {
+		mappings = append(mappings, lossMapping(transcode.Mapping{
+			ClientRoute:      mustRouteKey(httpMethodPost, "/v1/messages"),
+			ClientProtocol:   transcode.ClientMessages,
+			UpstreamProtocol: transcode.UpstreamGeminiInteractions,
+			UpstreamPath:     "/v1beta/interactions",
+			ModelMap:         transcode.ModelMap{AllowIdentity: true},
+			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
+		}))
+	}
+	if opts.interactionsPresets.InteractionsChat {
+		mappings = append(mappings, lossMapping(transcode.Mapping{
+			ClientRoute:      mustRouteKey(httpMethodPost, "/v1beta/interactions"),
+			ClientProtocol:   transcode.ClientGeminiInteractions,
+			UpstreamProtocol: transcode.UpstreamChatCompletions,
+			UpstreamPath:     "/v1/chat/completions",
+			ModelMap:         transcode.ModelMap{AllowIdentity: true},
+			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
+		}))
+	}
+	if opts.interactionsPresets.InteractionsResponses {
+		mappings = append(mappings, lossMapping(transcode.Mapping{
+			ClientRoute:      mustRouteKey(httpMethodPost, "/v1beta/interactions"),
+			ClientProtocol:   transcode.ClientGeminiInteractions,
+			UpstreamProtocol: transcode.UpstreamResponses,
+			UpstreamPath:     "/v1/responses",
+			ModelMap:         transcode.ModelMap{AllowIdentity: true},
+			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
+		}))
+	}
+	if opts.interactionsPresets.InteractionsMessages {
+		mappings = append(mappings, lossMapping(transcode.Mapping{
+			ClientRoute:      mustRouteKey(httpMethodPost, "/v1beta/interactions"),
+			ClientProtocol:   transcode.ClientGeminiInteractions,
+			UpstreamProtocol: transcode.UpstreamMessages,
+			UpstreamPath:     "/v1/messages",
+			ModelMap:         transcode.ModelMap{AllowIdentity: true},
+			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
+		}))
+	}
+	if opts.interactionsPresets.InteractionsGemini {
+		mappings = append(mappings, lossMapping(transcode.Mapping{
+			ClientRoute:      mustRouteKey(httpMethodPost, "/v1beta/interactions"),
+			ClientProtocol:   transcode.ClientGeminiInteractions,
+			UpstreamProtocol: transcode.UpstreamGemini,
+			UpstreamPath:     "/v1beta",
+			ModelMap:         transcode.ModelMap{AllowIdentity: true},
+			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
+		}))
+	}
 	if messagesChat {
 		mappings = append(mappings, lossMapping(transcode.Mapping{
 			ClientRoute:      mustRouteKey(httpMethodPost, "/v1/messages"),
@@ -351,6 +411,14 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		negatedQuery:        negatedQuery,
 		strictDefaults:      p.TranscodeStrictDefaults,
 		responsesMessages:   p.TranscodeResponsesMessages,
+		interactionsPresets: interactionsPresetFlags{
+			ResponsesInteractions: p.TranscodeResponsesInteractions,
+			MessagesInteractions:  p.TranscodeMessagesInteractions,
+			InteractionsChat:      p.TranscodeInteractionsChat,
+			InteractionsResponses: p.TranscodeInteractionsResponses,
+			InteractionsMessages:  p.TranscodeInteractionsMessages,
+			InteractionsGemini:    p.TranscodeInteractionsGemini,
+		},
 		geminiPresets: geminiPresetFlags{
 			GeminiChat:      p.TranscodeGeminiChat,
 			GeminiResponses: p.TranscodeGeminiResponses,
@@ -464,6 +532,12 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		}
 		if mappings[i].ClientProtocol == transcode.ClientMessages {
 			mappings[i].Mapping.AnthropicPingInterval = p.TranscodeAnthropicPing
+		}
+		switch p.TranscodeMidSystemMode {
+		case "", "hoist", "inline":
+			mappings[i].Mapping.MidSystemMode = p.TranscodeMidSystemMode
+		default:
+			return fmt.Errorf("-transcode-mid-system-mode %q must be hoist or inline", p.TranscodeMidSystemMode)
 		}
 		if len(p.TranscodeEnvelopeKeys) > 0 {
 			codec, err := loadEnvelopeCodec(p.TranscodeEnvelopeKeys)

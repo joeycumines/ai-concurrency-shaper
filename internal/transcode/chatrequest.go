@@ -4,7 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
+
+func isGPT6PlusModel(model string) bool {
+	m := strings.ToLower(model)
+	return strings.HasPrefix(m, "gpt-6") || strings.Contains(m, "/gpt-6")
+}
 
 func RenderChatRequest(
 	request CanonicalRequest,
@@ -26,6 +32,12 @@ func RenderChatRequest(
 	model := request.ClientModel
 	if context != nil && context.UpstreamModel != "" {
 		model = context.UpstreamModel
+	}
+	if len(request.Tools) > 0 && isGPT6PlusModel(model) {
+		return nil, report, fmt.Errorf(
+			"model %q refuses tools on Chat Completions; configure a Responses mapping (-transcode-messages-responses / -transcode-gemini-responses) instead",
+			model,
+		)
 	}
 
 	out := ChatRequest{

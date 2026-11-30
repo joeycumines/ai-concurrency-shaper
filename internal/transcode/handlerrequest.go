@@ -63,6 +63,8 @@ func (h *TranscodeHandler) convertRequest(
 		EnvelopeCodec:         mapping.EnvelopeCodec,
 		EnvelopeProvider:      string(mapping.UpstreamProtocol),
 		EnvelopeAccountDigest: mapping.AccountScopeDigest,
+		MidSystemInline:       mapping.MidSystemMode == "inline",
+		AnthropicVersion:      mapping.Auth.AnthropicVersion,
 	}
 
 	// Resolve the client model through the mapping once the decoded request
