@@ -204,6 +204,7 @@ type Provider struct {
 
 	TranscodeRoutes            []string
 	TranscodeResponsesChat     bool
+	TranscodeResponsesMessages bool
 	TranscodeMessagesChat      bool
 	TranscodeGeminiChat        bool
 	TranscodeGeminiResponses   bool

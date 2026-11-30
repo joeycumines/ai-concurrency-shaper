@@ -105,6 +105,16 @@ func buildTranscodeMappings(
 			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
 		}))
 	}
+	if opts.responsesMessages {
+		mappings = append(mappings, lossMapping(transcode.Mapping{
+			ClientRoute:      mustRouteKey(httpMethodPost, "/v1/responses"),
+			ClientProtocol:   transcode.ClientResponses,
+			UpstreamProtocol: transcode.UpstreamMessages,
+			UpstreamPath:     "/v1/messages",
+			ModelMap:         transcode.ModelMap{AllowIdentity: true},
+			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
+		}))
+	}
 	if messagesChat {
 		mappings = append(mappings, lossMapping(transcode.Mapping{
 			ClientRoute:      mustRouteKey(httpMethodPost, "/v1/messages"),
@@ -340,6 +350,7 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		clientQuery:         allowedQuery,
 		negatedQuery:        negatedQuery,
 		strictDefaults:      p.TranscodeStrictDefaults,
+		responsesMessages:   p.TranscodeResponsesMessages,
 		geminiPresets: geminiPresetFlags{
 			GeminiChat:      p.TranscodeGeminiChat,
 			GeminiResponses: p.TranscodeGeminiResponses,

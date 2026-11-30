@@ -200,6 +200,8 @@ func (h *TranscodeHandler) convertRequest(
 			)
 		case UpstreamResponses:
 			rendered, report, err = RenderResponsesRequest(result.Request, context)
+		case UpstreamMessages:
+			rendered, report, err = RenderMessagesRequest(result.Request, context)
 		case UpstreamGemini:
 			rendered, report, err = RenderGeminiRequest(result.Request, context)
 		default:

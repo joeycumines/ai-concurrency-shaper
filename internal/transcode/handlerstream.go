@@ -173,6 +173,10 @@ func (h *TranscodeHandler) newFrameConverter(
 		)
 		return newChatToResponsesConverter(state), nil
 
+	case client == ClientResponses && upstream == UpstreamMessages:
+		upstreamState := newAnthropicUpstreamResponsesStreamState(responseID, model, h.cfg.Mapping.LossPolicy)
+		return newMessagesToResponsesConverter(upstreamState), nil
+
 	case client == ClientGemini && upstream == UpstreamChatCompletions:
 		chat := newChatResponsesStreamState(
 			context,

@@ -693,4 +693,5 @@ type transcodeCLIOptions struct {
 	clientQuery         map[string]struct{}
 	negatedQuery        map[string]struct{}
 	strictDefaults      bool
+	responsesMessages   bool
 }

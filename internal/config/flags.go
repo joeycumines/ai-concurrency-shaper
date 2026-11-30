@@ -224,6 +224,7 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	// Transcoding (provider scope).
 	r.stringListVar(&p.TranscodeRoutes, "transcode-route", "repeatable route mapping: clientProtocol@clientPath=upstreamProtocol@upstreamPath")
 	r.boolVar(&p.TranscodeResponsesChat, "transcode-responses-chat", false, "preset: map POST /v1/responses to upstream /v1/chat/completions")
+	r.boolVar(&p.TranscodeResponsesMessages, "transcode-responses-messages", false, "preset: map POST /v1/responses to upstream /v1/messages")
 	r.boolVar(&p.TranscodeMessagesChat, "transcode-messages-chat", false, "preset: map POST /v1/messages to upstream /v1/chat/completions")
 	r.boolVar(&p.TranscodeMessagesResponses, "transcode-messages-responses", false, "preset: map POST /v1/messages to upstream /v1/responses")
 	r.boolVar(&p.TranscodeGeminiChat, "transcode-gemini-chat", false, "preset: map POST /v1beta/models/{model}:generateContent to upstream /v1/chat/completions")

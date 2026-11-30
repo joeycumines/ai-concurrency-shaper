@@ -280,6 +280,9 @@ func (m Mapping) Validate() error {
 	case m.ClientProtocol == ClientResponses &&
 		m.UpstreamProtocol == UpstreamChatCompletions:
 
+	case m.ClientProtocol == ClientResponses &&
+		m.UpstreamProtocol == UpstreamMessages:
+
 	case m.ClientProtocol == ClientGemini &&
 		m.UpstreamProtocol == UpstreamChatCompletions:
 

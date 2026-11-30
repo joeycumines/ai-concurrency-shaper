@@ -202,6 +202,19 @@ func (h *TranscodeHandler) convertResponse(
 			report.Losses = append(report.Losses, decodeReport.Losses...)
 			h.logConversionReport(report, r, "response")
 			return converted, ProvenanceLocalResponseConversionError, nil
+		case UpstreamMessages:
+			response, decodeReport, err := DecodeMessagesResponse(body, h.cfg.Mapping.LossPolicy)
+			if err != nil {
+				return nil, conversionProvenance(err), err
+			}
+			converted, report, err := RenderResponsesResponse(response, context)
+			if err != nil {
+				return nil, conversionProvenance(err), err
+			}
+			h.recordContinuityFromEnvelope(r, context, response, converted)
+			report.Losses = append(report.Losses, decodeReport.Losses...)
+			h.logConversionReport(report, r, "response")
+			return converted, ProvenanceLocalResponseConversionError, nil
 		case UpstreamGemini:
 			response, decodeReport, err := DecodeGeminiResponse(
 				body,
