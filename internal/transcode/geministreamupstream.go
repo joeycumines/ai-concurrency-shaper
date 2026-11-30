@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -38,6 +39,9 @@ type geminiResponsesStreamState struct {
 
 	// echo is the original Responses request, when the client is Responses.
 	echo *ResponsesRequestEcho
+
+	// upstream is whose stream the items come from; Gemini's when empty.
+	upstream UpstreamProtocol
 
 	budget streamBudget
 	report ConversionReport
@@ -78,6 +82,9 @@ type geminiResponsesStreamState struct {
 	// key, like the chat stream state: a long stream may repeat the same
 	// arithmetic inconsistency in several chunks.
 	usageClampNotes usageClampNotes
+
+	// thought is the thought text since the last signature, which signs it.
+	thought strings.Builder
 
 	// thoughtBufs accumulates streamed thought text per reasoning item.
 	thoughtBufs map[geminiPartKey]*strings.Builder
@@ -142,7 +149,7 @@ func newGeminiResponsesStreamState(
 }
 
 func (s *geminiResponsesStreamState) wireError(err error) error {
-	return upstreamWireError(UpstreamGemini, http.StatusOK, err)
+	return upstreamWireError(cmp.Or(s.upstream, UpstreamGemini), http.StatusOK, err)
 }
 
 // checkAccumulated bounds the per-buffer and exchange-wide accumulated

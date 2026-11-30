@@ -367,6 +367,9 @@ func (s *anthropicResponsesStreamState) convertEvent(
 		// reaches an upstream. Without the capability the events are
 		// dropped with the documented loss.
 		if !s.capabilities.ProviderReasoningThinking {
+			if s.ctx.sealsReasoning() {
+				return nil, nil // decided when the item is done
+			}
 			return nil, s.loseReasoningOnce()
 		}
 		switch value := value.(type) {

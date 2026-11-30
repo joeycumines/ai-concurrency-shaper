@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,17 +10,15 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/anthropicmessages"
 )
 
-// DecodeMessagesResponse decodes an Anthropic Messages response into the
+// decodeMessagesResponse decodes an Anthropic Messages response into the
 // canonical response. The envelope decodes tolerantly, so provider extension
 // fields are skipped, while each content block decodes strictly through its
 // per-arm decoder. Thinking and server-side blocks are approved losses under
 // policy or rejections. A usage object that is absent makes every count
 // unknown; a present usage object must carry its required input and output
-// totals before those counts can be known.
-func DecodeMessagesResponse(
-	body []byte,
-	policy LossPolicy,
-) (CanonicalResponse, ConversionReport, error) {
+// totals before those counts can be known. Tool names return to the client's
+// own, and thinking is carried as the exchange permits.
+func decodeMessagesResponse(body []byte, context *ExchangeContext) (CanonicalResponse, ConversionReport, error) {
 	var report ConversionReport
 	var resp anthropicmessages.Response
 	if err := wire.DecodeTolerant(body, &resp); err != nil {
@@ -49,7 +48,7 @@ func DecodeMessagesResponse(
 	if err != nil {
 		return CanonicalResponse{}, report, err
 	}
-	items, err := messagesItems(resp.Content, policy, &report)
+	items, err := messagesItems(resp.Content, context, &report)
 	if err != nil {
 		return CanonicalResponse{}, report, err
 	}
@@ -125,9 +124,10 @@ func messagesStop(resp anthropicmessages.Response) (
 // text and calls is kept.
 func messagesItems(
 	blocks []anthropicmessages.ContentBlock,
-	policy LossPolicy,
+	context *ExchangeContext,
 	report *ConversionReport,
 ) ([]CanonicalResponseItem, error) {
+	policy := context.lossPolicy()
 	var items []CanonicalResponseItem
 	var message *CanonicalMessageItem
 	for i := range blocks {
@@ -139,7 +139,7 @@ func messagesItems(
 				return nil, &UnrepresentableError{
 					Protocol: "messages",
 					Path:     path + ".citations",
-					Detail:   "text citations have no Gemini response form",
+					Detail:   "text citations have no form in the client dialect",
 				}
 			}
 			if message == nil {
@@ -158,22 +158,26 @@ func messagesItems(
 					fmt.Errorf("%s tool_use input is not a JSON object", path),
 				)
 			}
+			name, namespace := context.ToolNames.clientCallName(derefString(block.Name))
 			items = append(items, &CanonicalFunctionCallItem{
 				CallID:    derefString(block.ID),
-				Name:      derefString(block.Name),
+				Name:      name,
+				Namespace: namespace,
 				Arguments: args,
 			})
 
 		case anthropicmessages.ContentBlockTypeThinking,
 			anthropicmessages.ContentBlockTypeRedactedThinking:
 			message = nil
-			if err := report.Lose(
-				policy,
-				FeatureAuthenticatedThinking,
-				path,
-				"the provider's authenticated thinking block cannot be reproduced in a Gemini response",
-			); err != nil {
+			shown, sealed, err := thinkingItems(block, context, report, path)
+			if err != nil {
 				return nil, err
+			}
+			if shown != nil {
+				items = append(items, shown)
+			}
+			if sealed != nil {
+				items = append(items, sealed)
 			}
 
 		case anthropicmessages.ContentBlockTypeMCPToolListing:
@@ -217,7 +221,7 @@ func messagesItems(
 				policy,
 				FeatureAnthropicServerTools,
 				path,
-				"server-side tool output cannot be reproduced in a Gemini response",
+				"server-side tool output cannot be reproduced in the client dialect",
 			); err != nil {
 				return nil, err
 			}
@@ -266,3 +270,35 @@ func derefString(value *string) string {
 	}
 	return *value
 }
+
+// thinkingItems converts one thinking block: its text, where the operator shows
+// provider reasoning, and the block itself, where envelopes carry it back.
+func thinkingItems(
+	block *anthropicmessages.ContentBlock,
+	context *ExchangeContext,
+	report *ConversionReport,
+	path string,
+) (shown, sealed CanonicalResponseItem, err error) {
+	if text := derefString(block.Thinking); text != "" && context.Capabilities.ProviderReasoningThinking {
+		shown = &CanonicalMessageItem{Role: CanonicalAssistant, Parts: []CanonicalPart{
+			CanonicalThinkingPart{Text: text, Signature: SyntheticThinkingSignature},
+		}}
+		if err := report.Note(FeatureProviderReasoningText, path, providerThinkingShownDetail); err != nil {
+			return nil, nil, err
+		}
+	}
+	raw, err := json.Marshal(block)
+	if err != nil {
+		return nil, nil, err
+	}
+	if token, ok := context.sealReasoning(reasoningAnthropicBlock, raw); ok {
+		sealed, err = canonicalSealedReasoning(context.IDs, token)
+		return shown, sealed, err
+	}
+	return shown, nil, report.Lose(context.lossPolicy(), FeatureAuthenticatedThinking, path, authenticatedThinkingLostDetail)
+}
+
+const (
+	providerThinkingShownDetail     = "the provider's thinking text is shown as the client's own reasoning form (provider_reasoning_thinking encoding)"
+	authenticatedThinkingLostDetail = "the provider's authenticated thinking block cannot be reproduced for this client"
+)

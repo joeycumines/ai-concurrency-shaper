@@ -154,6 +154,10 @@ func responsesInputToTurns(
 			})
 
 		case *ResponsesReasoningInput:
+			if token := string(value.EncryptedContent); isReasoningEnvelope(token) {
+				turns = appendAssistantPart(turns, CanonicalReasoning{Token: token})
+				continue
+			}
 			// Reasoning items are source-specific artifacts. They may pass
 			// through unchanged only to a Responses target; crossing
 			// protocols is decided by RequirePortableArtifacts.
@@ -181,6 +185,16 @@ func responsesInputToTurns(
 		}
 	}
 	return turns, nil
+}
+
+// appendAssistantPart appends a part to the last assistant turn, or opens a new
+// assistant turn.
+func appendAssistantPart(turns []CanonicalTurn, part CanonicalPart) []CanonicalTurn {
+	if n := len(turns); n > 0 && turns[n-1].Role == CanonicalAssistant {
+		turns[n-1].Parts = append(turns[n-1].Parts, part)
+		return turns
+	}
+	return append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: []CanonicalPart{part}})
 }
 
 // replayedArguments returns the arguments of a replayed call as a JSON object.
@@ -318,10 +332,17 @@ func responsesInputContentPartToCanonical(
 		}, nil
 
 	case *ResponsesInputFile:
+		mediaType, data := "", value.FileData
+		if strings.HasPrefix(data, "data:") {
+			var err error
+			if mediaType, data, err = splitDataURL(data); err != nil {
+				return nil, fmt.Errorf("input_file: %w", err)
+			}
+		}
 		return CanonicalDocument{
-			MediaType: "",
+			MediaType: mediaType,
 			URL:       value.FileURL,
-			Base64:    value.FileData,
+			Base64:    data,
 			FileID:    value.FileID,
 			Filename:  value.Filename,
 		}, nil
@@ -474,16 +495,28 @@ func annotatedInputPartLosses(
 	return nil
 }
 
-// splitImageDataURL parses a base64 data URL of the form
-// data:<media-type>;<parameters>;base64,<data>. The parameters section must
-// include the base64 parameter — anything else is rejected, never silently
-// reinterpreted. A non-data URL returns empty media
-// type and data.
+// splitImageDataURL parses the data URL of an image. A non-data URL returns an
+// empty media type and data.
 func splitImageDataURL(url string) (mediaType string, base64Data string, err error) {
-	const prefix = "data:"
-	if !bytes.HasPrefix([]byte(url), []byte(prefix)) {
+	if !strings.HasPrefix(url, "data:") {
 		return "", "", nil
 	}
+	if mediaType, base64Data, err = splitDataURL(url); err != nil {
+		return "", "", err
+	}
+	switch mediaType {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+		return mediaType, base64Data, nil
+	}
+	return "", "", fmt.Errorf("unsupported image media type %q", mediaType)
+}
+
+// splitDataURL parses a base64 data URL of the form
+// data:<media-type>;<parameters>;base64,<data>. The parameters section must
+// include the base64 parameter — anything else is rejected, never silently
+// reinterpreted.
+func splitDataURL(url string) (mediaType string, base64Data string, err error) {
+	const prefix = "data:"
 	rest := url[len(prefix):]
 	comma := bytes.IndexByte([]byte(rest), ',')
 	if comma < 0 {
@@ -504,11 +537,6 @@ func splitImageDataURL(url string) (mediaType string, base64Data string, err err
 	}
 	if !foundBase64 {
 		return "", "", errors.New("data URL parameters must include base64")
-	}
-	switch mediaType {
-	case "image/jpeg", "image/png", "image/gif", "image/webp":
-	default:
-		return "", "", fmt.Errorf("unsupported image media type %q", mediaType)
 	}
 	return mediaType, base64Data, nil
 }

@@ -280,6 +280,10 @@ func responseItemsToTurns(response CanonicalResponse) ([]CanonicalTurn, int) {
 			if len(parts) == 0 {
 				continue
 			}
+			if len(turns) > 0 && endsInReasoning(turns) {
+				turns[len(turns)-1].Parts = append(turns[len(turns)-1].Parts, parts...)
+				continue
+			}
 			turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: parts})
 		case *CanonicalFunctionCallItem:
 			// Retained history is re-validated by the REQUEST-side renderer,
@@ -310,7 +314,13 @@ func responseItemsToTurns(response CanonicalResponse) ([]CanonicalTurn, int) {
 		case *CanonicalFunctionResultItem:
 			continue
 		case *CanonicalReasoningItem:
-			continue
+			item, err := decodeReasoningItem(value)
+			if err != nil || !isReasoningEnvelope(string(item.EncryptedContent)) {
+				continue
+			}
+			turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: []CanonicalPart{
+				CanonicalReasoning{Token: string(item.EncryptedContent)},
+			}})
 		default:
 			continue
 		}
@@ -351,7 +361,7 @@ func (h *TranscodeHandler) recordContinuityFromEnvelope(r *http.Request, context
 	if len(turns) == 0 {
 		return
 	}
-	storeFalse := false
+	storeFalse := context.NoStore
 	if echo := context.OriginalResponsesRequest; echo != nil && echo.Store != nil {
 		storeFalse = !*echo.Store
 	}

@@ -103,6 +103,9 @@ type CanonicalFunctionCall struct {
 	Name      string
 	Namespace string
 	Arguments json.RawMessage // validated complete JSON object
+
+	// ThoughtSignature is the signature a Gemini upstream put on the call.
+	ThoughtSignature string
 }
 
 func (CanonicalFunctionCall) isCanonicalPart() {}
@@ -180,6 +183,9 @@ func (t *ToolNames) flatName(ref ToolNameRef) (string, bool) {
 
 // CanonicalStructuredOutput is a structured-output schema.
 type CanonicalStructuredOutput struct {
+	// Enforced is a client dialect that always constrains output to its schema.
+	Enforced bool
+
 	Name        string
 	Description string
 	Schema      json.RawMessage
@@ -264,6 +270,10 @@ type DecodeResult struct {
 	// so the response renderer can restore the namespace qualifier.
 	ToolNames *ToolNames
 
+	// InstructionTurns counts the leading turns that are scoped to this request
+	// alone: a follow-up that names it does not inherit them.
+	InstructionTurns int
+
 	// StreamSet is true when the request body explicitly carried a stream
 	// field (true or false). The handler applies the documented stream-intent
 	// precedence: a present body field is authoritative over the client
@@ -340,6 +350,16 @@ type ExchangeContext struct {
 	// an empty store.
 	GeminiSignatures     *GeminiSignatureStore
 	GeminiSignatureScope string
+
+	// NoStore is a client's refusal to have its conversation retained.
+	NoStore bool
+
+	// ReasoningCodec, when set, carries opaque upstream reasoning through the
+	// client in envelopes bound to ReasoningProvider, UpstreamModel and
+	// ReasoningAccount.
+	ReasoningCodec    *ReasoningCodec
+	ReasoningProvider string
+	ReasoningAccount  string
 }
 
 // lossPolicy returns the exchange loss policy, or the strictest policy when

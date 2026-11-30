@@ -26,6 +26,10 @@ func (d *geminiDecoder) part(
 	part geminigeneratecontent.Part,
 	idless map[string]int,
 ) ([]CanonicalPart, error) {
+	if part.ThoughtSignature != nil && isReasoningEnvelope(*part.ThoughtSignature) &&
+		part.Thought != nil && *part.Thought && role == CanonicalAssistant {
+		return []CanonicalPart{CanonicalReasoning{Token: *part.ThoughtSignature}}, nil
+	}
 	if part.ThoughtSignature != nil {
 		if err := d.report.Lose(
 			d.policy, FeatureGeminiThoughtSignature, path+".thoughtSignature",

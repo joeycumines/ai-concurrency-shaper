@@ -477,6 +477,44 @@ func (s *anthropicResponsesStreamState) loseReasoningOnce() error {
 	return nil
 }
 
+// reasoningItemDone carries the item's opaque reasoning as a thinking block of
+// its own, with nothing to show: the readable summary, where the client may see
+// it, was already streamed.
+func (s *anthropicResponsesStreamState) reasoningItemDone(item *ResponsesReasoningOutputItem) ([]AnthropicStreamEvent, error) {
+	token, ok := s.ctx.reasoningItemToken(item)
+	if !ok {
+		shown := s.capabilities.ProviderReasoningThinking && len(reasoningSummaryTexts(item)) > 0
+		if shown && item.EncryptedContent == "" && len(item.Content) == 0 {
+			return nil, nil
+		}
+		if !s.capabilities.ProviderReasoningThinking || item.EncryptedContent != "" || len(item.Content) > 0 {
+			return nil, s.loseReasoningOnce()
+		}
+		return nil, nil
+	}
+	if s.anyContentBlockOpen() {
+		return nil, s.wireError(fmt.Errorf("reasoning item %q ended while another content block is open", item.ID))
+	}
+	if err := s.budget.addPart(); err != nil {
+		return nil, s.wireError(err)
+	}
+	if err := s.chargeIdentity(len(token)); err != nil {
+		return nil, err
+	}
+	index := int(s.blockIndex)
+	s.blockIndex++
+	start, signature := AnthropicContentBlock{
+		Type: AnthropicContentBlockTypeThinking, Thinking: new(string), Signature: new(string),
+	}, token
+	return []AnthropicStreamEvent{
+		{Type: AnthropicStreamEventTypeContentBlockStart, Index: &index, ContentBlock: &start},
+		{Type: AnthropicStreamEventTypeContentBlockDelta, Index: &index, Delta: &AnthropicStreamDelta{
+			Type: AnthropicStreamDeltaTypeSignatureDelta, Signature: &signature,
+		}},
+		{Type: AnthropicStreamEventTypeContentBlockStop, Index: &index},
+	}, nil
+}
+
 // reasoningPartAdded opens the native thinking content block for a
 // reasoning item (provider_reasoning_thinking). The block start carries the
 // empty thinking text and empty signature; the signature delta (the marker)

@@ -9,7 +9,7 @@ import (
 )
 
 // upstreamClientQuery returns the client query the upstream may see. The
-// Gemini alt selector describes the client's own representation, so it is
+// Google alt selector describes the client's own representation, so it is
 // removed before the allowlist check. The result is a copy: r.URL is never
 // mutated. A malformed query is refused (see parseClientQuery), never
 // partially read.
@@ -18,7 +18,7 @@ func upstreamClientQuery(r *http.Request, client ClientProtocol) (url.Values, er
 	if err != nil {
 		return nil, err
 	}
-	if client == ClientGemini {
+	if client == ClientGemini || client == ClientInteractions {
 		query.Del("alt")
 	}
 	return query, nil

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminigeneratecontent"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminiinteractions"
 )
 
 // Anthropic HTTP error contract:
@@ -123,7 +124,17 @@ func ReadCanonicalUpstreamError(
 			return normalizeCanonicalError(result), nil
 		}
 
-	case UpstreamGemini:
+	case UpstreamGemini, UpstreamInteractions:
+		// Interactions spells its code as a string; the frontend before it
+		// answers with the envelope every Google API shares.
+		if upstream == UpstreamInteractions {
+			var envelope geminiinteractions.ErrorBody
+			if err := json.Unmarshal(body, &envelope); err == nil && envelope.Error.Message != "" {
+				result.Message, result.Code = envelope.Error.Message, envelope.Error.Code
+				result.Type = typeForStatus(result.Status)
+				return normalizeCanonicalError(result), nil
+			}
+		}
 		// A decodable envelope never falls back to the raw body: that would
 		// copy its details into the client error. The message comes from the
 		// envelope, or from its status when the message is empty.
@@ -316,8 +327,12 @@ func WriteDialectHTTPError(
 		w.WriteHeader(apiErr.Status)
 		return writeAll(w, payload)
 
-	case ClientGemini:
-		payload, err := json.Marshal(geminiClientError(apiErr))
+	case ClientGemini, ClientInteractions:
+		var body any = geminiClientError(apiErr)
+		if target == ClientInteractions {
+			body = geminiinteractions.ErrorBody{Error: interactionsError(apiErr)}
+		}
+		payload, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}

@@ -6,7 +6,7 @@ Sits in front of an upstream HTTP API (e.g. Anthropic, OpenAI) and limits concur
 
 The goal is that the upstream never *observes* more concurrency than you configured. Providers detect excess concurrency on their side, with their own accounting lag, and answer with 429s or temporary bans. So the proxy does more than count in-flight requests: it holds slots across the provider's accounting window after releases, cancellations, and failures, and a circuit breaker stops a failing upstream from being hammered.
 
-Optionally, it also transcodes between the OpenAI Responses, OpenAI Chat Completions, Anthropic Messages, and Gemini GenerateContent APIs (see [Transcoding](#transcoding)). Run with `-tui` for a terminal dashboard with live metrics and request inspection.
+Optionally, it also transcodes between the OpenAI Responses, OpenAI Chat Completions, Anthropic Messages, Gemini GenerateContent, and Gemini Interactions APIs (see [Transcoding](#transcoding)). Run with `-tui` for a terminal dashboard with live metrics and request inspection.
 
 <p align="center">
   <img src="docs/assets/tui.webp" alt="TUI dashboard showing live request metrics" width="800">
@@ -470,10 +470,19 @@ ai-concurrency-shaper \
 
 The proxy can transcode requests between the OpenAI Responses API
 (`/v1/responses`), the OpenAI Chat Completions API (`/v1/chat/completions`,
-upstream only), the Anthropic Messages API (`/v1/messages`), and the Gemini
+upstream only), the Anthropic Messages API (`/v1/messages`), the Gemini
 GenerateContent API (`/v1beta/models/{model}:generateContent` and
-`:streamGenerateContent`). A
-transcoded route is **method + path** scoped and intercepts only the
+`:streamGenerateContent`), and the Gemini Interactions API
+(`/v1beta/interactions`):
+
+| Client \ Upstream | Chat | Responses | Messages | Gemini | Interactions |
+|---|---|---|---|---|---|
+| Responses | yes | native | yes | yes | yes |
+| Messages | yes | yes | native | yes | yes |
+| Gemini | yes | yes | yes | native | yes |
+| Interactions | yes | yes | yes | yes | native |
+
+A transcoded route is **method + path** scoped and intercepts only the
 configured client route; every other route stays a transparent passthrough.
 Transcoding is **off by default** — no mapping, no interception.
 
@@ -485,6 +494,7 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 |------|-------|---------|-------------|
 | `-transcode-route` | provider | _(repeatable)_ | Explicit transcode route mapping (`client-proto@client-path=upstream-proto@upstream-path`) |
 | `-transcode-responses-chat` | provider | `false` | Preset: Responses client (`POST /v1/responses`) → Chat upstream (`POST /v1/chat/completions`) |
+| `-transcode-responses-messages` | provider | `false` | Preset: Responses client (`POST /v1/responses`) → Messages upstream (`POST /v1/messages`) |
 | `-transcode-messages-chat` | provider | `false` | Preset: Messages client (`POST /v1/messages`) → Chat upstream (`POST /v1/chat/completions`) |
 | `-transcode-messages-responses` | provider | `false` | Preset: Messages client (`POST /v1/messages`) → Responses upstream (`POST /v1/responses`) |
 | `-transcode-gemini-chat` | provider | `false` | Preset: Gemini client (`POST /v1beta/models/{model}:generateContent`, both operations) → Chat upstream (`POST /v1/chat/completions`) |
@@ -494,6 +504,7 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 | `-transcode-messages-gemini` | provider | `false` | Preset: Messages client (`POST /v1/messages`) → Gemini upstream (`/v1beta`) |
 | `-transcode-gemini-signature-capacity` | provider | `4096` | Max retained Gemini function-call thought signatures (0 = default 4096) |
 | `-transcode-gemini-signature-ttl` | provider | `1h` | Max age of a retained Gemini thought signature (0 = default 1h) |
+| `-transcode-envelope-key` | provider | _(repeatable)_ | Secret source (`env:VAR` or `file:PATH`, at least 32 bytes) of a key that carries opaque upstream reasoning through clients. The first seals, every one verifies (see [Reasoning envelopes](#reasoning-envelopes--transcode-envelope-key)) |
 | `-transcode-chat-capability` | provider | _(repeatable)_ | Enable or withdraw (`!name`) an optional chat upstream capability |
 | `-transcode-allow-client-query` | provider | _(repeatable)_ | Forward client query parameter (`name` or withdraw `!name`) |
 | `-transcode-allow-loss` | provider | _(repeatable)_ | Approve non-portable semantic loss by granular key (or withdraw `!key`) |
@@ -511,7 +522,7 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 | `-transcode-max-request-mb` | provider | `10` | Max unmarshaled request body size (MB) for transcoding |
 | `-transcode-max-response-mb` | provider | `10` | Max unmarshaled non-streaming response body size (MB) for transcoding |
 | `-transcode-flowlog-dir` | provider | `` (disabled) | Existing directory that receives one unredacted JSON record per transcoded exchange, capturing the full flow (client request, converted upstream request, upstream response, downstream response); empty disables the recorder |
-| `-native-route` | provider | _(repeatable)_ | Natively served route: `protocol@path` with protocol `responses`, `messages`, `chat`, or `gemini` (model identifier rewritten, body otherwise forwarded verbatim; a Gemini path takes the form `<prefix>/models/{model}:generateContent`). A request whose model's `via` dialect matches is forwarded with only the model identifier rewritten; a mismatch — or a model the native map cannot resolve at all, such as a `-transcode-profile` name — falls through to any transcode mapping on the same path (see [Native passthrough](#native-passthrough)) |
+| `-native-route` | provider | _(repeatable)_ | Natively served route: `protocol@path` with protocol `responses`, `messages`, `chat`, `gemini`, or `interactions` (model identifier rewritten, body otherwise forwarded verbatim; a Gemini path takes the form `<prefix>/models/{model}:generateContent`). A request whose model's `via` dialect matches is forwarded with only the model identifier rewritten; a mismatch — or a model the native map cannot resolve at all, such as a `-transcode-profile` name — falls through to any transcode mapping on the same path (see [Native passthrough](#native-passthrough)) |
 | `-opencode` | provider | `false` | Emit the opencode first-party request shape upstream: `User-Agent`, `x-opencode-client`, session affinity and identity headers (see [opencode Zen and Go](#opencode-zen-and-go)) |
 | `-opencode-user-agent` | provider | `opencode/1.18.35` | `User-Agent` the `-opencode` preset asserts upstream |
 | `-opencode-client` | provider | `cli` | `x-opencode-client` the `-opencode` preset asserts upstream |
@@ -544,6 +555,14 @@ ai-concurrency-shaper -upstream https://api.openai.com \
 ai-concurrency-shaper -upstream https://generativelanguage.googleapis.com \
   -transcode-responses-gemini
 
+# Interactions client -> Chat upstream, and Responses client -> Interactions upstream
+ai-concurrency-shaper -upstream https://api.example.com \
+  -transcode-route "interactions@/v1beta/interactions=chat-completions@/v1/chat/completions"
+ai-concurrency-shaper -upstream https://generativelanguage.googleapis.com \
+  -auth-mode goog-api-key -auth-source env:GEMINI_API_KEY \
+  -transcode-envelope-key file:/etc/shaper/envelope.key \
+  -transcode-route "responses@/v1/responses=interactions@/v1beta/interactions"
+
 # Native Gemini passthrough (no conversion at all)
 ai-concurrency-shaper -upstream https://generativelanguage.googleapis.com \
   -auth-mode goog-api-key -auth-source env:GEMINI_API_KEY \
@@ -565,9 +584,7 @@ Gemini clients call `POST /v1beta/models/{model}:generateContent` and
 `POST /v1beta/models/{model}:streamGenerateContent`. The **path model is
 authoritative**: both operations are parsed from the path's last colon-split
 segment (never by the route matcher), and one mapping key serves both. The
-supported directions are Gemini → Chat Completions, Gemini → Responses,
-Gemini → Messages, Responses → Gemini, and Messages → Gemini, plus native
-Gemini passthrough. The presets:
+presets:
 
 | Preset | Client route | Upstream |
 |--------|--------------|----------|
@@ -627,6 +644,31 @@ Gemini method except `generateContent`/`streamGenerateContent` (so
 `GET /v1beta/models` discovery passes through untouched), `tunedModels`,
 multiple candidates, non-text modalities, audio/video input, `fileData`,
 and Gemini server-side tools.
+
+### Gemini Interactions
+
+`-transcode-route` maps `interactions@PATH` as a client protocol over Chat,
+Responses, Messages and Gemini upstreams, and as an upstream for Responses,
+Messages and Gemini clients. `-native-route interactions@/v1beta/interactions`
+serves it unconverted. Only the create request is mapped: retrieving, cancelling
+and deleting an interaction pass through.
+
+- **Upstream requests are stateless.** The conversation travels in `input` with
+  `store:false`.
+- **A client's `previous_interaction_id`** resolves against the
+  [continuity store](#conversation-continuity-store--transcode-continuity) when
+  it is enabled, and is otherwise the `previous_response_id` loss. `store:false`
+  retains nothing. `store:true` is a `gemini_request_controls` loss: the proxy
+  has no interaction to retrieve later.
+- **Refused:** agents, background runs, continuation tokens, cached content,
+  webhooks, environments and any output modality but text. Provider-executed
+  tools and their steps are the `gemini_provider_tools` loss (not approved by
+  default).
+- **Early ends.** The API has one status, `incomplete`, for every early end, so a
+  refusal and a length limit read the same.
+- **Thought signatures** of an Interactions upstream return to it only with a
+  reasoning envelope key; without one they are the
+  `gemini_response_thought_signature` loss.
 
 #### agy conformance
 
@@ -1276,11 +1318,42 @@ error, not a runtime surprise.
 
 By default, request transcoding is stateless: each exchange is converted and forwarded independently. If a Responses client sends a follow-up request referencing `previous_response_id` against a stateless chat upstream (`/v1/chat/completions`), the chat API cannot resolve the historical conversation chain, resulting in an observable `previous_response_id` loss.
 
+The same holds for an Interactions client's `previous_interaction_id`.
+
 `-transcode-continuity` (provider scope) enables an in-memory conversation continuity store for the provider's transcoded routes:
 - When enabled, the proxy stores canonical conversation turns indexed by emitted Responses IDs (`response.id`).
 - When a subsequent client request supplies `previous_response_id`, the store reconstructs the previous conversation chain and prepends it to the upstream chat request.
 - Store bounds are configured via `-transcode-continuity-capacity` (default 1024 chains) and `-transcode-continuity-ttl` (default 30m).
 - If a referenced ID has expired, was evicted, or is unknown, the request does not fail; it degrades to the standard observable loss.
+
+### Reasoning envelopes (-transcode-envelope-key)
+
+Upstreams attach opaque values to their reasoning (Anthropic thinking signatures,
+Responses `encrypted_content`, Gemini and Interactions thought signatures) and
+expect them back on the next turn. Another dialect has no field for them, so by
+default a converted conversation loses them under a named loss.
+
+With a key, the proxy seals each one into the field of the client's dialect that
+clients return unread: a `thinking` signature, `encrypted_content`, or a thought
+signature. When the client replays it, the proxy opens it and the upstream
+receives its own artifact where it put it. Nothing is stored, so
+restarts and replicas that share the key work.
+
+- An envelope is authenticated (HMAC-SHA-256), not encrypted: a client that
+  decodes it sees what the upstream sent. It cannot alter it.
+- It is bound to the provider, the upstream model and the credential source. One
+  that belongs elsewhere is the `authenticated_thinking` loss. So is one that
+  arrives with no key configured. One that does not verify is refused with a 400.
+- To rotate, put the new key first and keep the old one until conversations that
+  carry it are over.
+- Envelopes never reach an upstream: conversions open or drop them and native
+  routes drop them.
+
+```sh
+openssl rand -base64 48 > /etc/shaper/envelope.key
+ai-concurrency-shaper -upstream https://api.anthropic.com \
+  -transcode-responses-messages -transcode-envelope-key file:/etc/shaper/envelope.key
+```
 
 ### `count_tokens` against a chat-only upstream
 
@@ -1316,8 +1389,9 @@ ai-concurrency-shaper -upstream https://opencode.ai/zen/go -name zen-go \
   -native-route chat@/v1/chat/completions
 ```
 
-A native Messages request also has the thinking blocks the proxy itself
-synthesized removed, since the upstream refuses a signature it did not issue.
+A native request also has the reasoning the proxy itself owns removed (thinking
+it synthesized and [envelopes](#reasoning-envelopes--transcode-envelope-key) it
+sealed), since the upstream refuses a signature it did not issue.
 Otherwise a request is forwarded with only the model identifier rewritten when its
 model's `via` dialect matches the route protocol; non-streaming responses get
 the client-facing name restored, and streaming responses pass through

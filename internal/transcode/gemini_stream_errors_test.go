@@ -53,10 +53,12 @@ func TestGeminiStreamUpstreamAccumulatedBounds(t *testing.T) {
 }
 
 // A failed Chat-to-Gemini stream must end with a Gemini error envelope, not
-// an empty frame. The converter is built through the production mapping path
-// the exact composition used on a real route.
+// an empty frame.
 func TestChatToGeminiConverterErrorEvent(t *testing.T) {
-	c := oracleConverter(t, oracleDirectionForName("gemini_chat"))
+	c := newChatToGeminiConverter(
+		newChatResponsesStreamState(testStreamContext(), StrictLossPolicy(), ChatCapabilities{}, "resp_1", "m", 1, nil),
+		newGeminiStreamClientState(testStreamContext(), UpstreamChatCompletions, StrictLossPolicy(), "resp_1", "m"),
+	)
 	frame, ok := c.ErrorEvent(errors.New("stream failed"))
 	if !ok {
 		t.Fatal("ErrorEvent reported no frame for a failed stream")

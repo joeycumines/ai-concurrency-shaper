@@ -15,7 +15,7 @@ func TestParseNativeProtocolGemini(t *testing.T) {
 		t.Fatalf("ParseNativeProtocol(gemini) = %q, want %q", got, NativeGemini)
 	}
 	_, err = ParseNativeProtocol("bogus")
-	if err == nil || !strings.Contains(err.Error(), "or gemini") {
+	if err == nil || !strings.Contains(err.Error(), "gemini") {
 		t.Fatalf("ParseNativeProtocol(bogus) error = %v, want the vocabulary to name gemini", err)
 	}
 }

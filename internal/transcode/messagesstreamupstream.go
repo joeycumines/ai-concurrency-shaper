@@ -8,12 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/anthropicmessages"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openairesponses"
 )
 
 // anthropicUpstreamResponsesStreamState converts Anthropic Messages stream
-// events into the typed Responses events the Gemini client state consumes.
+// events into typed Responses events, for a Responses client or for the Gemini
+// client state to consume.
 // Each visible content block becomes one output item, in block order.
 // Discarded blocks retain their kind and lifecycle state: omitting their
 // payload does not permit an invalid delta or an unclosed block. The Gemini
@@ -31,10 +32,16 @@ type anthropicUpstreamResponsesStreamState struct {
 	report     ConversionReport
 	budget     streamBudget
 
+	// ctx names the client's tools and carries opaque reasoning; echo is the
+	// request of a Responses client, whose envelopes return it.
+	ctx  *ExchangeContext
+	echo *ResponsesRequestEcho
+
 	started      bool
 	stopped      bool
 	sequence     int64
 	nextOutput   int64
+	output       []ResponsesOutputItem // closed items, in output order
 	blocks       map[int64]*anthropicStreamBlock
 	startUsage   *anthropicmessages.Usage
 	finalUsage   *anthropicmessages.Usage
@@ -74,8 +81,13 @@ type anthropicStreamBlock struct {
 	itemID      string
 	callID      string
 	name        string
+	namespace   string
 	text        strings.Builder
 	args        strings.Builder
+	signature   strings.Builder
+	redacted    string
+	shown       bool // thinking text is streamed as a reasoning summary
+	summarized  bool // its summary part was announced
 	closed      bool
 }
 
@@ -210,11 +222,18 @@ func (s *anthropicUpstreamResponsesStreamState) messageStart(
 		s.startStopReason = &reason
 		s.sawStartStopValue = true
 	}
-	return []ResponsesSSEEvent{ResponseCreatedEvent{
+	events := []ResponsesSSEEvent{ResponseCreatedEvent{
 		Type:           "response.created",
 		SequenceNumber: s.nextSequence(),
 		Response:       s.envelope("in_progress", nil, nil),
-	}}, nil
+	}}
+	if s.echo != nil {
+		events = append(events, openairesponses.InProgressEvent{
+			EventBase: openairesponses.EventBase{Type: "response.in_progress", SequenceNumber: s.nextSequence()},
+			Response:  s.envelope("in_progress", nil, nil),
+		})
+	}
+	return events, nil
 }
 
 func (s *anthropicUpstreamResponsesStreamState) blockStart(
@@ -231,7 +250,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 			return nil, &UnrepresentableError{
 				Protocol: "messages",
 				Path:     "content_block.citations",
-				Detail:   "text citations have no Gemini response form",
+				Detail:   "text citations have no form in the client dialect",
 			}
 		}
 		if err := s.budget.addItem(); err != nil {
@@ -243,7 +262,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 		tracked := &anthropicStreamBlock{
 			kind:        block.Type,
 			outputIndex: s.nextOutput,
-			itemID:      fmt.Sprintf("msg_%d", s.nextOutput),
+			itemID:      s.newItemID("msg_"),
 		}
 		s.nextOutput++
 		s.blocks[index] = tracked
@@ -291,18 +310,20 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 		if err := s.budget.addToolCall(); err != nil {
 			return nil, s.wireError(err)
 		}
-		callID, name := derefString(block.ID), derefString(block.Name)
+		callID := derefString(block.ID)
+		name, namespace := s.ctx.toolNames().clientCallName(derefString(block.Name))
 		// The call identity is repeated in the done events and the terminal
 		// envelope, so it is retained semantic state like the arguments.
-		if err := s.budget.addSemanticBytes(int64(len(callID) + len(name))); err != nil {
+		if err := s.budget.addSemanticBytes(int64(len(callID) + len(name) + len(namespace))); err != nil {
 			return nil, s.wireError(err)
 		}
 		tracked := &anthropicStreamBlock{
 			kind:        block.Type,
 			outputIndex: s.nextOutput,
-			itemID:      fmt.Sprintf("fc_%d", s.nextOutput),
+			itemID:      s.newItemID("fc_"),
 			callID:      callID,
 			name:        name,
+			namespace:   namespace,
 		}
 		s.nextOutput++
 		s.blocks[index] = tracked
@@ -312,7 +333,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 			OutputIndex:    tracked.outputIndex,
 			Item: &ResponsesFunctionCallOutputItem{
 				ID: tracked.itemID, Type: "function_call", Status: ResponsesItemInProgress,
-				CallID: tracked.callID, Name: tracked.name, Arguments: "",
+				CallID: tracked.callID, Name: tracked.name, Namespace: tracked.namespace, Arguments: "",
 			},
 		}}, nil
 
@@ -321,19 +342,27 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 		if err := s.budget.addStateEntries(1); err != nil {
 			return nil, s.wireError(err)
 		}
-		if !s.authenticatedThinkingLossRecorded {
-			s.authenticatedThinkingLossRecorded = true
-			if err := s.report.Lose(
-				s.policy,
-				FeatureAuthenticatedThinking,
-				"content_block",
-				"the provider's authenticated thinking block cannot be reproduced in a Gemini stream",
-			); err != nil {
+		tracked := &anthropicStreamBlock{
+			kind:     block.Type,
+			redacted: derefString(block.Data),
+			shown:    s.ctx != nil && s.ctx.Capabilities.ProviderReasoningThinking,
+		}
+		s.blocks[index] = tracked
+		if !s.ctx.sealsReasoning() {
+			if err := s.loseAuthenticatedThinking(); err != nil {
 				return nil, err
 			}
 		}
-		s.blocks[index] = &anthropicStreamBlock{kind: block.Type, ignored: true}
-		return nil, nil
+		if !tracked.shown && !s.ctx.sealsReasoning() {
+			// Discarded: nothing of it is retained, so nothing is charged.
+			tracked.ignored, tracked.redacted = true, ""
+			return nil, nil
+		}
+		if err := s.budget.addSemanticBytes(int64(len(tracked.redacted))); err != nil {
+			return nil, s.wireError(err)
+		}
+		tracked.signature.WriteString(derefString(block.Signature))
+		return s.thinkingDelta(tracked, derefString(block.Thinking))
 
 	case anthropicmessages.ContentBlockTypeMCPToolListing:
 		// The MCP connector's fetched tool list (mcp-client-2026-09-15). It
@@ -380,7 +409,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 				s.policy,
 				FeatureAnthropicServerTools,
 				"content_block",
-				"server-side tool output cannot be reproduced in a Gemini stream",
+				"server-side tool output cannot be reproduced in the client dialect",
 			); err != nil {
 				return nil, err
 			}
@@ -468,11 +497,22 @@ func (s *anthropicUpstreamResponsesStreamState) blockDelta(
 			Delta:          partial,
 		}}, nil
 
+	case anthropicmessages.StreamDeltaTypeThinkingDelta:
+		return s.thinkingDelta(tracked, derefString(delta.Thinking))
+
+	case anthropicmessages.StreamDeltaTypeSignatureDelta:
+		signature := derefString(delta.Signature)
+		if err := s.budget.addSemanticBytes(int64(len(signature))); err != nil {
+			return nil, s.wireError(err)
+		}
+		tracked.signature.WriteString(signature)
+		return nil, nil
+
 	case anthropicmessages.StreamDeltaTypeCitationsDelta:
 		return nil, &UnrepresentableError{
 			Protocol: "messages",
 			Path:     "content_block_delta.citation",
-			Detail:   "text citations have no Gemini response form",
+			Detail:   "text citations have no form in the client dialect",
 		}
 
 	default:
@@ -482,64 +522,6 @@ func (s *anthropicUpstreamResponsesStreamState) blockDelta(
 			fmt.Errorf("anthropic delta type %q is not valid on a visible block", delta.Type),
 		)
 	}
-}
-
-// validateAnthropicBlockDelta keeps the delta union consistent with the block
-// that receives it. Thinking and server-tool arguments may be discarded under
-// an approved loss, but their deltas still need the correct kind and payload.
-// Blocks whose complete payload arrives in content_block_start accept no delta.
-func validateAnthropicBlockDelta(
-	kind anthropicmessages.ContentBlockType,
-	delta anthropicmessages.StreamDelta,
-) error {
-	remaining := delta
-	remaining.Type = ""
-	var field string
-	var present bool
-	switch delta.Type {
-	case anthropicmessages.StreamDeltaTypeTextDelta:
-		if kind == anthropicmessages.ContentBlockTypeText {
-			field, present = "text", delta.Text != nil
-			remaining.Text = nil
-		}
-	case anthropicmessages.StreamDeltaTypeInputJSONDelta:
-		switch kind {
-		case anthropicmessages.ContentBlockTypeToolUse,
-			anthropicmessages.ContentBlockTypeServerToolUse,
-			anthropicmessages.ContentBlockTypeMCPToolUse,
-			anthropicmessages.ContentBlockTypeCodeExecution:
-			// code_execution is an admitted compatibility spelling for an
-			// invocation; the documented API uses server_tool_use with that
-			// name. Keep its argument deltas while checking their shape.
-			field, present = "partial_json", delta.PartialJSON != nil
-			remaining.PartialJSON = nil
-		}
-	case anthropicmessages.StreamDeltaTypeThinkingDelta:
-		if kind == anthropicmessages.ContentBlockTypeThinking {
-			field, present = "thinking", delta.Thinking != nil
-			remaining.Thinking = nil
-		}
-	case anthropicmessages.StreamDeltaTypeSignatureDelta:
-		if kind == anthropicmessages.ContentBlockTypeThinking {
-			field, present = "signature", delta.Signature != nil
-			remaining.Signature = nil
-		}
-	case anthropicmessages.StreamDeltaTypeCitationsDelta:
-		if kind == anthropicmessages.ContentBlockTypeText {
-			field, present = "citation", delta.Citation != nil
-			remaining.Citation = nil
-		}
-	}
-	if field == "" {
-		return fmt.Errorf("anthropic delta type %q is not valid on a %q block", delta.Type, kind)
-	}
-	if !present {
-		return fmt.Errorf("anthropic %s has no %s", delta.Type, field)
-	}
-	if remaining != (anthropicmessages.StreamDelta{}) {
-		return fmt.Errorf("anthropic %s carries fields from another delta arm", delta.Type)
-	}
-	return nil
 }
 
 // textDelta records one text fragment and returns its delta event.
@@ -584,8 +566,18 @@ func (s *anthropicUpstreamResponsesStreamState) blockStop(
 		return nil, nil
 	}
 	switch tracked.kind {
+	case anthropicmessages.ContentBlockTypeThinking, anthropicmessages.ContentBlockTypeRedactedThinking:
+		return s.thinkingStop(tracked)
+
 	case anthropicmessages.ContentBlockTypeText:
 		text := tracked.text.String()
+		message := &ResponsesOutputMessage{
+			ID: tracked.itemID, Type: "message", Role: "assistant", Status: ResponsesItemCompleted,
+			Content: ResponsesOutputContentParts{&ResponsesOutputText{
+				Type: "output_text", Text: text, Annotations: []ResponsesAnnotation{},
+			}},
+		}
+		s.output = append(s.output, message)
 		return []ResponsesSSEEvent{
 			ResponseTextDoneEvent{
 				Type:           "response.output_text.done",
@@ -610,10 +602,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockStop(
 				Type:           "response.output_item.done",
 				SequenceNumber: s.nextSequence(),
 				OutputIndex:    tracked.outputIndex,
-				Item: &ResponsesOutputMessage{
-					ID: tracked.itemID, Type: "message", Role: "assistant",
-					Status: ResponsesItemCompleted, Content: ResponsesOutputContentParts{},
-				},
+				Item:           message,
 			},
 		}, nil
 
@@ -623,6 +612,11 @@ func (s *anthropicUpstreamResponsesStreamState) blockStop(
 			// A tool call without argument deltas has an empty object as its input.
 			arguments = "{}"
 		}
+		call := &ResponsesFunctionCallOutputItem{
+			ID: tracked.itemID, Type: "function_call", Status: ResponsesItemCompleted,
+			CallID: tracked.callID, Name: tracked.name, Namespace: tracked.namespace, Arguments: arguments,
+		}
+		s.output = append(s.output, call)
 		return []ResponsesSSEEvent{
 			ResponseFunctionCallArgumentsDoneEvent{
 				Type:           "response.function_call_arguments.done",
@@ -635,508 +629,133 @@ func (s *anthropicUpstreamResponsesStreamState) blockStop(
 				Type:           "response.output_item.done",
 				SequenceNumber: s.nextSequence(),
 				OutputIndex:    tracked.outputIndex,
-				Item: &ResponsesFunctionCallOutputItem{
-					ID: tracked.itemID, Type: "function_call", Status: ResponsesItemCompleted,
-					CallID: tracked.callID, Name: tracked.name, Arguments: arguments,
-				},
+				Item:           call,
 			},
 		}, nil
 	}
 	return nil, nil
 }
 
-func (s *anthropicUpstreamResponsesStreamState) messageDelta(
-	event anthropicmessages.StreamEvent,
-) ([]ResponsesSSEEvent, error) {
-	if !s.started {
-		return nil, upstreamWireError(UpstreamMessages, http.StatusOK, errors.New("anthropic message_delta before message_start"))
+// thinkingDelta keeps a thinking fragment for the envelope and streams it as a
+// reasoning summary where the operator shows provider reasoning.
+func (s *anthropicUpstreamResponsesStreamState) thinkingDelta(tracked *anthropicStreamBlock, text string) ([]ResponsesSSEEvent, error) {
+	if text == "" {
+		return nil, nil
 	}
-	if !s.contentPhaseEnded {
-		// The first message_delta ends the content phase whether or not it
-		// carries a stop reason; the closure check runs once at that
-		// transition, not per repeated delta.
-		if err := s.requireClosedBlocks(event.Type); err != nil {
+	if err := s.budget.addSemanticBytes(int64(len(text))); err != nil {
+		return nil, s.wireError(err)
+	}
+	tracked.text.WriteString(text)
+	if !tracked.shown {
+		return nil, nil
+	}
+	var events []ResponsesSSEEvent
+	if !tracked.summarized {
+		if err := s.budget.addItem(); err != nil {
+			return nil, s.wireError(err)
+		}
+		if err := s.budget.addPart(); err != nil {
+			return nil, s.wireError(err)
+		}
+		tracked.summarized = true
+		tracked.itemID, tracked.outputIndex = s.newItemID("rs_"), s.nextOutput
+		s.nextOutput++
+		if err := s.report.Note(FeatureProviderReasoningText, "content_block", providerThinkingShownDetail); err != nil {
 			return nil, err
 		}
-		s.contentPhaseEnded = true
-	}
-	if event.Delta != nil && event.Delta.StopReason != nil {
-		if s.sawStopValue && s.stopReason != *event.Delta.StopReason {
-			// A contradictory second stop reason is malformed wire: the
-			// later value could overwrite a refusal into a success terminal.
-			// A repeated identical reason is allowed (providers send a second
-			// message_delta for cumulative usage), so only the conflicting
-			// case fails the exchange.
-			return nil, s.wireError(fmt.Errorf(
-				"anthropic message_delta stop_reason %q contradicts earlier %q",
-				*event.Delta.StopReason, s.stopReason,
-			))
-		}
-		if s.sawStartStopValue && *s.startStopReason != *event.Delta.StopReason {
-			// The message_start already declared this stop reason; a delta
-			// claiming a different one contradicts the start metadata.
-			return nil, s.wireError(fmt.Errorf(
-				"anthropic message_delta stop_reason %q contradicts message_start %q",
-				*event.Delta.StopReason, *s.startStopReason,
-			))
-		}
-		s.stopReason = *event.Delta.StopReason
-		s.sawStopValue = true
-	}
-	if event.Usage != nil {
-		s.finalUsage = event.Usage
-	}
-	return nil, nil
-}
-
-// requireClosedBlocks checks visible and discarded blocks alike. The first
-// message_delta follows every block's stop, independently of when a stop reason
-// arrives. Once that phase starts, the closed block set cannot change.
-func (s *anthropicUpstreamResponsesStreamState) requireClosedBlocks(event anthropicmessages.StreamEventType) error {
-	// A map's iteration order is random; report the earliest unclosed block so
-	// the diagnostic is stable across runs when several blocks are open.
-	var first int64 = -1
-	for index, block := range s.blocks {
-		if !block.closed && (first < 0 || index < first) {
-			first = index
-		}
-	}
-	if first >= 0 {
-		return s.wireError(fmt.Errorf("anthropic %s before content block %d stopped", event, first))
-	}
-	return nil
-}
-
-// messageStop ends the response. Every block must be closed and a stop reason
-// must have arrived, because the terminal event reports the stop reason.
-func (s *anthropicUpstreamResponsesStreamState) messageStop() ([]ResponsesSSEEvent, error) {
-	if !s.started {
-		return nil, upstreamWireError(UpstreamMessages, http.StatusOK, errors.New("anthropic message_stop before message_start"))
-	}
-	if err := s.requireClosedBlocks(anthropicmessages.StreamEventTypeMessageStop); err != nil {
-		return nil, err
-	}
-	if !s.sawStopValue {
-		return nil, upstreamWireError(UpstreamMessages, http.StatusOK, errors.New("anthropic message_stop without a stop_reason"))
-	}
-	if s.sawStartStopValue && *s.startStopReason != s.stopReason {
-		// The start envelope declared a different stop reason; committing a
-		// terminal under another reason would discard the start metadata.
-		return nil, s.wireError(fmt.Errorf(
-			"anthropic message_stop stop_reason %q contradicts message_start %q",
-			s.stopReason, *s.startStopReason,
-		))
-	}
-
-	// The stop reason decides first: a stop the terminal cannot carry refuses
-	// the stream before any terminal state or note commits.
-	var incompleteReason string
-	switch s.stopReason {
-	case anthropicmessages.StopReasonEndTurn,
-		anthropicmessages.StopReasonStopSequence,
-		anthropicmessages.StopReasonToolUse:
-	case anthropicmessages.StopReasonMaxTokens:
-		incompleteReason = "max_output_tokens"
-	case anthropicmessages.StopReasonRefusal:
-		incompleteReason = "content_filter"
-	case anthropicmessages.StopReasonPauseTurn:
-		return nil, &UnrepresentableError{
-			Protocol: "messages",
-			Path:     "stop_reason",
-			Detail:   "pause_turn asks the client to resend the conversation and has no single-response form",
-		}
-	default:
-		return nil, upstreamWireError(
-			UpstreamMessages,
-			http.StatusOK,
-			fmt.Errorf("anthropic stop_reason %q is unknown", s.stopReason),
+		events = append(events,
+			ResponseOutputItemAddedEvent{
+				Type: "response.output_item.added", SequenceNumber: s.nextSequence(), OutputIndex: tracked.outputIndex,
+				Item: &ResponsesReasoningOutputItem{
+					ID: tracked.itemID, Type: "reasoning", Status: ResponsesItemInProgress, Summary: []ResponsesReasoningSummary{},
+				},
+			},
+			ResponseReasoningSummaryPartAddedEvent{
+				Type: "response.reasoning_summary_part.added", SequenceNumber: s.nextSequence(),
+				ItemID: tracked.itemID, OutputIndex: tracked.outputIndex,
+				Part: openairesponses.SummaryTextPart{Type: "summary_text"},
+			},
 		)
 	}
-
-	s.stopped = true
-	usage := s.responsesUsage()
-	if usage != nil {
-		// The note describes a terminal that committed, so it follows the
-		// stop-reason decision.
-		if err := s.report.Note(
-			FeatureUsageTotalDerived,
-			"usage.total_tokens",
-			"the Anthropic stream reports no total; the total is the input plus the output",
-		); err != nil {
-			return nil, err
-		}
-	}
-	if incompleteReason == "" {
-		return []ResponsesSSEEvent{ResponseCompletedEvent{
-			Type:           "response.completed",
-			SequenceNumber: s.nextSequence(),
-			Response:       s.envelope("completed", usage, nil),
-		}}, nil
-	}
-	return []ResponsesSSEEvent{ResponseIncompleteEvent{
-		Type:           "response.incomplete",
-		SequenceNumber: s.nextSequence(),
-		Response: s.envelope("incomplete", usage, &ResponsesIncompleteDetails{
-			Reason: incompleteReason,
-		}),
-	}}, nil
+	return append(events, ResponseReasoningSummaryTextDeltaEvent{
+		Type: "response.reasoning_summary_text.delta", SequenceNumber: s.nextSequence(),
+		ItemID: tracked.itemID, OutputIndex: tracked.outputIndex, Delta: text,
+	}), nil
 }
 
-// responsesUsage builds the terminal envelope usage. It is present only when
-// both usage objects arrived, because a Responses usage object has no unknown
-// count. The output count is the final cumulative value.
-func (s *anthropicUpstreamResponsesStreamState) responsesUsage() *ResponsesUsage {
-	if s.startUsage == nil || s.finalUsage == nil {
+// thinkingStop closes the shown summary and carries the block itself in an
+// item of its own.
+func (s *anthropicUpstreamResponsesStreamState) loseAuthenticatedThinking() error {
+	if s.authenticatedThinkingLossRecorded {
 		return nil
 	}
-	// message_delta counts are cumulative and optional: an upstream that does
-	// not know its input size at message_start reports it there.
-	latest := func(start, final int) int64 { return int64(max(start, final)) }
-	cacheRead := latest(s.startUsage.CacheReadInputTokens, s.finalUsage.CacheReadInputTokens)
-	cacheWrite := latest(s.startUsage.CacheCreationInputTokens, s.finalUsage.CacheCreationInputTokens)
-	input := latest(s.startUsage.InputTokens, s.finalUsage.InputTokens) + cacheRead + cacheWrite
-	output := int64(s.finalUsage.OutputTokens)
-	usage := &ResponsesUsage{
-		InputTokens:        input,
-		InputTokensDetails: &UsageInputTokensDetails{CachedTokens: cacheRead},
-		OutputTokens:       output,
-		TotalTokens:        input + output,
-	}
-	if s.finalUsage.OutputTokensDetails != nil {
-		usage.OutputTokensDetails = &UsageOutputTokensDetails{
-			ReasoningTokens: int64(s.finalUsage.OutputTokensDetails.ThinkingTokens),
+	s.authenticatedThinkingLossRecorded = true
+	return s.report.Lose(s.policy, FeatureAuthenticatedThinking, "content_block", authenticatedThinkingLostDetail)
+}
+
+func (s *anthropicUpstreamResponsesStreamState) thinkingStop(tracked *anthropicStreamBlock) ([]ResponsesSSEEvent, error) {
+	var events []ResponsesSSEEvent
+	text := tracked.text.String()
+	if tracked.summarized {
+		item := &ResponsesReasoningOutputItem{
+			ID: tracked.itemID, Type: "reasoning", Status: ResponsesItemCompleted,
+			Summary: []ResponsesReasoningSummary{{Type: "summary_text", Text: text}},
 		}
-	}
-	return usage
-}
-
-func (s *anthropicUpstreamResponsesStreamState) envelope(
-	status string,
-	usage *ResponsesUsage,
-	incomplete *ResponsesIncompleteDetails,
-) ResponseEnvelope {
-	return ResponseEnvelope{
-		ID:                s.responseID,
-		Object:            "response",
-		CreatedAt:         s.createdAt,
-		Status:            status,
-		Model:             s.model,
-		Output:            []ResponsesOutputItem{},
-		Usage:             usage,
-		IncompleteDetails: incomplete,
-	}
-}
-
-func (s *anthropicUpstreamResponsesStreamState) nextSequence() int64 {
-	sequence := s.sequence
-	s.sequence++
-	return sequence
-}
-
-// messagesToGeminiConverter composes the Anthropic-to-Responses state with the
-// Gemini client state in memory, like the other composed converters.
-type messagesToGeminiConverter struct {
-	deliveryGate
-
-	upstream *anthropicUpstreamResponsesStreamState
-	gemini   *geminiStreamClientState
-
-	// streamError latches the converter's own failure — a frame it could not
-	// decode or convert — so a caller that ignores the returned error cannot
-	// still obtain a clean terminal from a later frame or EOF.
-	streamError error
-}
-
-func newMessagesToGeminiConverter(
-	upstream *anthropicUpstreamResponsesStreamState,
-	gemini *geminiStreamClientState,
-) *messagesToGeminiConverter {
-	return &messagesToGeminiConverter{upstream: upstream, gemini: gemini}
-}
-
-// Convert processes one upstream Anthropic SSE frame. The first failure of
-// any kind latches: every later call, and FinalizeEOF, propagates it.
-func (c *messagesToGeminiConverter) Convert(frame SSEEvent) (convertedBatch, error) {
-	if c.streamError != nil {
-		return convertedBatch{}, c.streamError
-	}
-	upstreamMark, geminiMark := c.upstream.beginCall(), c.gemini.beginCall()
-	batch, err := c.convertFrame(frame)
-	if err == nil {
-		batch, err = c.gate(batch)
-	}
-	if err != nil {
-		c.upstream.rollbackCall(upstreamMark)
-		c.gemini.rollbackCall(geminiMark)
-		c.streamError = err
-		return convertedBatch{}, err
-	}
-	return batch, nil
-}
-
-// convertFrame converts one frame, leaving failure latching to Convert.
-func (c *messagesToGeminiConverter) convertFrame(frame SSEEvent) (convertedBatch, error) {
-	if c.upstream.streamError != nil {
-		return convertedBatch{}, c.upstream.streamError
-	}
-	if c.gemini.streamError != nil {
-		return convertedBatch{}, c.gemini.streamError
-	}
-	event, err := decodeAnthropicStreamFrame(frame)
-	if err != nil {
-		return convertedBatch{}, err
-	}
-	events, err := c.upstream.Convert(event)
-	if err != nil {
-		return convertedBatch{}, err
-	}
-	batch, err := convertGeminiEvents(c.gemini, events)
-	if err != nil && c.upstream.streamError != nil {
-		// An upstream error event latched the upstream state and was
-		// re-rendered by the Gemini state as its own failure: the upstream
-		// instance is the root failure, so Convert and FinalizeEOF report the
-		// same one.
-		return convertedBatch{}, c.upstream.streamError
-	}
-	return batch, err
-}
-
-// FinalizeEOF reports a truncation when the upstream ended before message_stop.
-func (c *messagesToGeminiConverter) FinalizeEOF() (convertedBatch, error) {
-	if c.streamError != nil {
-		return convertedBatch{}, c.streamError
-	}
-	upstreamMark, geminiMark := c.upstream.beginCall(), c.gemini.beginCall()
-	batch, err := c.finalizeEOF()
-	if err == nil {
-		batch, err = c.gate(batch)
-	}
-	if err != nil {
-		c.upstream.rollbackCall(upstreamMark)
-		c.gemini.rollbackCall(geminiMark)
-		c.streamError = err
-		return convertedBatch{}, err
-	}
-	return batch, nil
-}
-
-// finalizeEOF reports a truncation unless both message_stop and the Gemini
-// terminal it produces were committed, leaving failure latching to
-// FinalizeEOF.
-func (c *messagesToGeminiConverter) finalizeEOF() (convertedBatch, error) {
-	if c.upstream.streamError != nil {
-		return convertedBatch{}, c.upstream.streamError
-	}
-	if c.gemini.streamError != nil {
-		return convertedBatch{}, c.gemini.streamError
-	}
-	if !c.upstream.stopped {
-		return convertedBatch{}, upstreamWireError(
-			UpstreamMessages, http.StatusOK, errStreamTruncated,
+		s.output = append(s.output, item)
+		events = append(events,
+			ResponseReasoningSummaryTextDoneEvent{
+				Type: "response.reasoning_summary_text.done", SequenceNumber: s.nextSequence(),
+				ItemID: item.ID, OutputIndex: tracked.outputIndex, Text: text,
+			},
+			ResponseReasoningSummaryPartDoneEvent{
+				Type: "response.reasoning_summary_part.done", SequenceNumber: s.nextSequence(),
+				ItemID: item.ID, OutputIndex: tracked.outputIndex,
+				Part: openairesponses.SummaryTextPart{Type: "summary_text", Text: text},
+			},
+			ResponseOutputItemDoneEvent{
+				Type: "response.output_item.done", SequenceNumber: s.nextSequence(), OutputIndex: tracked.outputIndex, Item: item,
+			},
 		)
 	}
-	// message_stop commits a terminal on the Gemini client; a stop without a
-	// committed terminal is not a clean end of the stream.
-	if !c.gemini.sawTerminal {
-		return convertedBatch{}, upstreamWireError(
-			UpstreamMessages,
-			http.StatusOK,
-			errors.New("messages stream stopped without a committed terminal"),
-		)
+	block := anthropicmessages.ContentBlock{Type: tracked.kind}
+	if tracked.kind == anthropicmessages.ContentBlockTypeRedactedThinking {
+		block.Data = &tracked.redacted
+	} else {
+		block.Thinking, block.Signature = &text, new(tracked.signature.String())
 	}
-	return convertedBatch{Terminal: true}, nil
-}
-
-// ErrorEvent renders a failure as the Gemini data-only error frame.
-func (c *messagesToGeminiConverter) ErrorEvent(err error) (frameEvent, bool) {
-	return geminiStreamErrorFrame(err)
-}
-
-// ConversionReport returns the losses and notes of both states.
-func (c *messagesToGeminiConverter) ConversionReport() *ConversionReport {
-	return mergeConversionReports(&c.upstream.report, &c.gemini.report)
-}
-
-// decodeAnthropicStreamFrame decodes one upstream frame. The event envelope
-// (including the message and usage objects) is the provider's
-// subject-to-change surface, so it is decoded tolerantly: an unknown field
-// such as usage.service_tier is skipped. Content stays strict: content blocks
-// decode through their per-arm union decoder, and a content_block_delta's
-// delta is decoded again strictly so an unknown field on content is still
-// rejected. The SSE event name must match the JSON type when the frame names
-// one.
-func decodeAnthropicStreamFrame(frame SSEEvent) (anthropicmessages.StreamEvent, error) {
-	var event anthropicmessages.StreamEvent
-	data := trimJSONSpace(frame.Data)
-	if err := wire.DecodeTolerant(data, &event); err != nil {
-		return event, upstreamWireError(UpstreamMessages, http.StatusOK, err)
-	}
-	// Envelope extensions remain tolerant. Known payload members, however,
-	// belong to particular event arms; accepting them elsewhere would silently
-	// discard content before the block lifecycle can see it. Check presence
-	// here as well as decoded values below so explicit null cannot mask a
-	// contradictory arm.
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return event, upstreamWireError(UpstreamMessages, http.StatusOK, err)
-	}
-	switch event.Type {
-	case anthropicmessages.StreamEventTypeMessageStart:
-		if event.Message != nil && event.Message.Usage != nil {
-			if err := validateMessagesUsagePresence(raw["message"], "message.usage", true); err != nil {
-				return event, upstreamWireError(UpstreamMessages, http.StatusOK, err)
-			}
-		}
-	case anthropicmessages.StreamEventTypeMessageDelta:
-		if event.Usage != nil {
-			if err := validateMessagesUsagePresence(data, "usage", false); err != nil {
-				return event, upstreamWireError(UpstreamMessages, http.StatusOK, err)
-			}
-		}
-	}
-	for field := range raw {
-		if !anthropicEventFieldAllowed(event.Type, field) {
-			return event, upstreamWireError(UpstreamMessages, http.StatusOK,
-				fmt.Errorf("anthropic %s carries %s from another event arm", event.Type, field))
-		}
-	}
-	if event.Type == anthropicmessages.StreamEventTypeContentBlockDelta && event.Delta != nil {
-		if err := validateAnthropicDeltaFields(raw["delta"], event.Delta.Type); err != nil {
-			return event, upstreamWireError(UpstreamMessages, http.StatusOK, fmt.Errorf("content_block_delta delta: %w", err))
-		}
-	}
-	if event.Type == anthropicmessages.StreamEventTypeMessageDelta && event.Delta != nil {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw["delta"], &fields); err != nil {
-			return event, upstreamWireError(UpstreamMessages, http.StatusOK, err)
-		}
-		for field := range fields {
-			switch field {
-			case "type", "text", "partial_json", "thinking", "signature", "citation":
-				return event, upstreamWireError(UpstreamMessages, http.StatusOK,
-					fmt.Errorf("anthropic message_delta carries content delta field %q", field))
-			}
-		}
-	}
-	if frame.Event != "" && frame.Event != string(event.Type) {
-		return event, upstreamWireError(
-			UpstreamMessages,
-			http.StatusOK,
-			fmt.Errorf("anthropic event name %q does not match its type %q", frame.Event, event.Type),
-		)
-	}
-	return event, nil
-}
-
-// anthropicEventFieldAllowed restricts known payload fields to their event arm
-// without rejecting unrelated provider extensions on the event envelope.
-func anthropicEventFieldAllowed(kind anthropicmessages.StreamEventType, field string) bool {
-	switch field {
-	case "message":
-		return kind == anthropicmessages.StreamEventTypeMessageStart
-	case "index":
-		return kind == anthropicmessages.StreamEventTypeContentBlockStart ||
-			kind == anthropicmessages.StreamEventTypeContentBlockDelta ||
-			kind == anthropicmessages.StreamEventTypeContentBlockStop
-	case "content_block":
-		return kind == anthropicmessages.StreamEventTypeContentBlockStart
-	case "delta":
-		return kind == anthropicmessages.StreamEventTypeContentBlockDelta ||
-			kind == anthropicmessages.StreamEventTypeMessageDelta
-	case "usage":
-		return kind == anthropicmessages.StreamEventTypeMessageDelta
-	case "error":
-		return kind == anthropicmessages.StreamEventTypeError
-	default:
-		return true
-	}
-}
-
-// validateAnthropicEventPayload also protects callers supplying decoded
-// events directly. A message delta carries stop/usage metadata, never content
-// fragments; unknown metadata is handled tolerantly by the wire decoder.
-func validateAnthropicEventPayload(event anthropicmessages.StreamEvent) error {
-	for _, field := range []struct {
-		name    string
-		present bool
-	}{
-		{"message", event.Message != nil},
-		{"index", event.Index != nil},
-		{"content_block", event.ContentBlock != nil},
-		{"delta", event.Delta != nil},
-		{"usage", event.Usage != nil},
-		{"error", event.Error != nil},
-	} {
-		if field.present && !anthropicEventFieldAllowed(event.Type, field.name) {
-			return fmt.Errorf("anthropic %s carries %s from another event arm", event.Type, field.name)
-		}
-	}
-	if event.Type == anthropicmessages.StreamEventTypeMessageDelta && event.Delta != nil {
-		remaining := *event.Delta
-		remaining.StopReason, remaining.StopSequence = nil, nil
-		if remaining != (anthropicmessages.StreamDelta{}) {
-			return errors.New("anthropic message_delta carries content delta fields")
-		}
-	}
-	return nil
-}
-
-// validateAnthropicDeltaFields decodes a content delta against its own arm.
-// The broad StreamDelta struct also carries message_delta fields, so decoding
-// against it alone would admit another arm's keys, including explicit nulls
-// that a pointer-based semantic check cannot distinguish from absence.
-func validateAnthropicDeltaFields(raw json.RawMessage, kind anthropicmessages.StreamDeltaType) error {
-	switch kind {
-	case anthropicmessages.StreamDeltaTypeTextDelta:
-		var delta struct {
-			Type anthropicmessages.StreamDeltaType `json:"type"`
-			Text *string                           `json:"text"`
-		}
-		return wire.Decode(raw, &delta)
-	case anthropicmessages.StreamDeltaTypeInputJSONDelta:
-		var delta struct {
-			Type        anthropicmessages.StreamDeltaType `json:"type"`
-			PartialJSON *string                           `json:"partial_json"`
-		}
-		return wire.Decode(raw, &delta)
-	case anthropicmessages.StreamDeltaTypeThinkingDelta:
-		var delta struct {
-			Type     anthropicmessages.StreamDeltaType `json:"type"`
-			Thinking *string                           `json:"thinking"`
-		}
-		return wire.Decode(raw, &delta)
-	case anthropicmessages.StreamDeltaTypeSignatureDelta:
-		var delta struct {
-			Type      anthropicmessages.StreamDeltaType `json:"type"`
-			Signature *string                           `json:"signature"`
-		}
-		return wire.Decode(raw, &delta)
-	case anthropicmessages.StreamDeltaTypeCitationsDelta:
-		var delta struct {
-			Type     anthropicmessages.StreamDeltaType `json:"type"`
-			Citation *anthropicmessages.TextCitation   `json:"citation"`
-		}
-		return wire.Decode(raw, &delta)
-	default:
-		return fmt.Errorf("unknown anthropic content delta type %q", kind)
-	}
-}
-
-// convertGeminiEvents feeds Responses events to the Gemini state and marshals
-// the chunks it produces into one batch.
-func convertGeminiEvents(gemini *geminiStreamClientState, events []ResponsesSSEEvent) (convertedBatch, error) {
-	var chunks []geminiResponse
-	for _, event := range events {
-		converted, err := gemini.Convert(event)
-		if err != nil {
-			return convertedBatch{}, err
-		}
-		chunks = append(chunks, converted...)
-	}
-	batch, err := marshalGeminiChunks(chunks)
+	raw, err := json.Marshal(block)
 	if err != nil {
-		return convertedBatch{}, err
+		return nil, err
 	}
-	batch.Terminal = gemini.sawTerminal
-	return batch, nil
+	token, ok := s.ctx.sealReasoning(reasoningAnthropicBlock, raw)
+	if !ok {
+		return events, s.loseAuthenticatedThinking()
+	}
+	if err := s.budget.addItem(); err != nil {
+		return nil, s.wireError(err)
+	}
+	if err := s.budget.addSemanticBytes(int64(len(token))); err != nil {
+		return nil, s.wireError(err)
+	}
+	item := sealedReasoningItem(s.newItemID("rs_"), token)
+	s.output = append(s.output, item)
+	outputIndex := s.nextOutput
+	s.nextOutput++
+	return append(events,
+		ResponseOutputItemAddedEvent{
+			Type: "response.output_item.added", SequenceNumber: s.nextSequence(), OutputIndex: outputIndex, Item: item,
+		},
+		ResponseOutputItemDoneEvent{
+			Type: "response.output_item.done", SequenceNumber: s.nextSequence(), OutputIndex: outputIndex, Item: item,
+		},
+	), nil
+}
+
+// newItemID mints an output item id: unique across exchanges for a client that
+// keeps them, positional inside a composition.
+func (s *anthropicUpstreamResponsesStreamState) newItemID(prefix string) string {
+	if s.echo != nil {
+		return s.ctx.IDs.New(prefix)
+	}
+	return fmt.Sprintf("%s%d", prefix, s.nextOutput)
 }

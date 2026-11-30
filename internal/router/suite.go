@@ -219,7 +219,7 @@ func isCatalogRoute(path string) bool {
 
 func isCompletionRoute(path string) bool {
 	switch path {
-	case "/v1/responses", "/v1/messages", "/v1/chat/completions",
+	case "/v1/responses", "/v1/messages", "/v1/chat/completions", "/v1beta/interactions",
 		// Claude Code probes token counting when a gateway advertises the
 		// Anthropic Messages format. It is optional (the client falls back
 		// to local estimation), but the answer must still be a
@@ -358,9 +358,10 @@ func (h *CatalogSuiteHandler) shapeForCompletion(r *http.Request) transcode.Cata
 		return transcode.CatalogShapeCodex
 	case "/v1/messages", "/v1/messages/count_tokens":
 		return transcode.CatalogShapeAnthropic
-	case "/v1/chat/completions":
-		// Chat completions is an OpenAI-shaped API; its errors must not
-		// be rendered in whatever shape the suite's catalog defaults to.
+	case "/v1/chat/completions", "/v1beta/interactions":
+		// Their errors must not be rendered in whatever shape the suite's
+		// catalog defaults to. The OpenAI error object has the members of the
+		// Interactions one.
 		return transcode.CatalogShapeOpenAI
 	default:
 		if h.defaultShape != "" {

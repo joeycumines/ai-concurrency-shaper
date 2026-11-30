@@ -283,7 +283,7 @@ func (d *geminiDecoder) generationConfig(
 		return err
 	}
 	if schema != nil {
-		out.StructuredOutput = &CanonicalStructuredOutput{Name: "response", Schema: schema, Strict: false}
+		out.StructuredOutput = &CanonicalStructuredOutput{Name: "response", Schema: schema, Enforced: true}
 	}
 	return nil
 }

@@ -519,6 +519,9 @@ func RenderChatRequest(
 		} else {
 			// The canonical schema is passed through byte-exact (validated
 			// as exactly one JSON object at decode).
+			if err := noteUnenforcedSchema(request.StructuredOutput, &report); err != nil {
+				return nil, report, err
+			}
 			out.ResponseFormat = &ChatResponseFormat{
 				Type: ChatResponseFormatJSONSchema,
 				JSONSchema: &ChatJSONSchemaFormat{

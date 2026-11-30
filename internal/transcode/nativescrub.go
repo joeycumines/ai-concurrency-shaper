@@ -5,44 +5,126 @@ import (
 	"encoding/json"
 )
 
-// ScrubNativeThinking removes the thinking blocks this proxy synthesized
-// (SyntheticThinkingSignature) from a native Messages request: a conversation
-// that moves from a converted model to a natively served one replays them, and
-// the upstream refuses a signature it did not issue. A message left without
-// content is removed. Every other byte is kept, and a document that does not
-// have the Messages shape is returned unchanged for the upstream to judge.
-func ScrubNativeThinking(body []byte) []byte {
-	if !bytes.Contains(body, []byte(SyntheticThinkingSignature)) && !bytes.Contains(body, []byte(`\u`)) {
+// ScrubNativeReasoning removes the reasoning this proxy owns from a native
+// request: thinking it synthesized and envelopes it sealed. A conversation that
+// moves from a converted model to a natively served one replays them, and the
+// upstream refuses a signature it did not issue. An item that is only reasoning
+// is removed, with the message it leaves empty; a part that is the client's own
+// content loses the signature alone. Every other byte is kept, and a document of
+// another shape is returned unchanged for the upstream to judge.
+func ScrubNativeReasoning(protocol NativeProtocol, body []byte) []byte {
+	if !bytes.Contains(body, []byte(SyntheticThinkingSignature)) &&
+		!bytes.Contains(body, []byte(reasoningEnvelopePrefix)) && !bytes.Contains(body, []byte(`\u`)) {
 		return body
 	}
-	messages, ok := jsonMember(body, "messages")
+	switch protocol {
+	case NativeMessages:
+		return editMember(body, "messages", func(message []byte) ([]byte, bool) {
+			return editNested(message, "content", func(block []byte) ([]byte, bool) {
+				kind := stringMember(block, "type")
+				thinking := kind == string(AnthropicContentBlockTypeThinking) || kind == string(AnthropicContentBlockTypeRedactedThinking)
+				return block, !thinking || !ownsSignature(stringMember(block, "signature")) && !ownsSignature(stringMember(block, "data"))
+			})
+		})
+	case NativeResponses:
+		return editMember(body, "input", func(item []byte) ([]byte, bool) {
+			return item, !ownsSignature(stringMember(item, "encrypted_content"))
+		})
+	case NativeInteractions:
+		return editMember(body, "input", func(step []byte) ([]byte, bool) {
+			return step, stringMember(step, "type") != "thought" || !ownsSignature(stringMember(step, "signature"))
+		})
+	case NativeGemini:
+		return editMember(body, "contents", func(content []byte) ([]byte, bool) {
+			return editNested(content, "parts", func(part []byte) ([]byte, bool) {
+				rest := part
+				for _, name := range []string{"thoughtSignature", "thought_signature"} { // the API reads both
+					if ownsSignature(stringMember(rest, name)) {
+						rest = dropMember(rest, name)
+					}
+				}
+				if len(rest) == len(part) {
+					return part, true
+				}
+				var members map[string]json.RawMessage
+				if json.Unmarshal(rest, &members) != nil {
+					return rest, true
+				}
+				return rest, len(members) > 0 && string(members["thought"]) != "true"
+			})
+		})
+	}
+	return body
+}
+
+// ownsSignature reports whether an opaque value is one this proxy made.
+func ownsSignature(s string) bool { return s == SyntheticThinkingSignature || isReasoningEnvelope(s) }
+
+// editMember maps the elements of an array member of a document.
+func editMember(body []byte, key string, each func([]byte) ([]byte, bool)) []byte {
+	member, ok := jsonMember(body, key)
 	if !ok {
 		return body
 	}
-	out, changed, _ := filterJSONArray(body[messages.start:messages.end], func(message []byte) ([]byte, bool) {
-		content, ok := jsonMember(message, "content")
-		if !ok {
-			return message, true
-		}
-		blocks, changed, empty := filterJSONArray(message[content.start:content.end], func(block []byte) ([]byte, bool) {
-			var thinking struct {
-				Type      string `json:"type"`
-				Signature string `json:"signature"`
-			}
-			synthetic := json.Unmarshal(block, &thinking) == nil &&
-				thinking.Type == string(AnthropicContentBlockTypeThinking) &&
-				thinking.Signature == SyntheticThinkingSignature
-			return block, !synthetic
-		})
-		if !changed {
-			return message, true
-		}
-		return content.splice(message, blocks), !empty
-	})
+	out, changed, _ := filterJSONArray(body[member.start:member.end], each)
 	if !changed {
 		return body
 	}
-	return messages.splice(body, out)
+	return member.splice(body, out)
+}
+
+// editNested maps the elements of an array member of one element, which is
+// dropped when the edit leaves nothing in it.
+func editNested(element []byte, key string, each func([]byte) ([]byte, bool)) ([]byte, bool) {
+	member, ok := jsonMember(element, key)
+	if !ok {
+		return element, true
+	}
+	out, changed, empty := filterJSONArray(element[member.start:member.end], each)
+	if !changed {
+		return element, true
+	}
+	return member.splice(element, out), !empty
+}
+
+// dropMember removes one member of an object, with one separator.
+func dropMember(object []byte, key string) []byte {
+	dec := json.NewDecoder(bytes.NewReader(object))
+	if _, err := dec.Token(); err != nil {
+		return object
+	}
+	previous := int(dec.InputOffset())
+	first := true
+	for dec.More() {
+		name, err := dec.Token()
+		if err != nil {
+			return object
+		}
+		nameEnd := int(dec.InputOffset())
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return object
+		}
+		end := int(dec.InputOffset())
+		if name != key {
+			previous, first = end, false
+			continue
+		}
+		if !first {
+			return bytes.Join([][]byte{object[:previous], object[end:]}, nil)
+		}
+		// The first member's separator is the one that follows it.
+		if dec.More() {
+			start := bytes.IndexByte(object[end:], ',') + end + 1
+			for start < len(object) && object[start] <= ' ' {
+				start++
+			}
+			name := bytes.IndexByte(object[previous:nameEnd], '"') + previous
+			return bytes.Join([][]byte{object[:name], object[start:]}, nil)
+		}
+		return bytes.Join([][]byte{object[:previous], object[end:]}, nil)
+	}
+	return object
 }
 
 // jsonSpan is the byte range of one value in a JSON document.
@@ -50,6 +132,14 @@ type jsonSpan struct{ start, end int }
 
 func (s jsonSpan) splice(raw, value []byte) []byte {
 	return bytes.Join([][]byte{raw[:s.start], value, raw[s.end:]}, nil)
+}
+
+// stringMember is the value of a string member with exactly this name, or "".
+func stringMember(object []byte, key string) (value string) {
+	if member, ok := jsonMember(object, key); ok {
+		_ = json.Unmarshal(object[member.start:member.end], &value)
+	}
+	return value
 }
 
 // jsonMember locates the value of an object's member.

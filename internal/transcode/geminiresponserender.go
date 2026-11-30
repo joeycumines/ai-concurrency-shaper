@@ -29,9 +29,10 @@ type geminiContent struct {
 // geminiPart is one rendered output part. Text is a pointer so an empty text
 // part is still emitted.
 type geminiPart struct {
-	Text         *string             `json:"text,omitempty"`
-	Thought      *bool               `json:"thought,omitempty"`
-	FunctionCall *geminiFunctionCall `json:"functionCall,omitempty"`
+	Text             *string             `json:"text,omitempty"`
+	Thought          *bool               `json:"thought,omitempty"`
+	ThoughtSignature *string             `json:"thoughtSignature,omitempty"`
+	FunctionCall     *geminiFunctionCall `json:"functionCall,omitempty"`
 }
 
 type geminiFunctionCall struct {
@@ -170,6 +171,24 @@ func geminiResponseParts(
 				return nil, "", err
 			}
 		case *CanonicalReasoningItem:
+			reasoning, err := decodeReasoningItem(value)
+			if err != nil {
+				return nil, "", fmt.Errorf("response reasoning item: %w", err)
+			}
+			for _, text := range reasoningSummaryTexts(reasoning) {
+				rendered, err := geminiOutputPart(CanonicalThinkingPart{Text: text}, context, report)
+				if err != nil {
+					return nil, "", err
+				}
+				parts = append(parts, rendered...)
+			}
+			if token, ok := context.reasoningItemToken(reasoning); ok {
+				parts = append(parts, geminiEnvelopePart(token))
+				continue
+			}
+			if len(reasoningSummaryTexts(reasoning)) > 0 && reasoning.EncryptedContent == "" && len(reasoning.Content) == 0 {
+				continue
+			}
 			if !reasoningRecorded {
 				reasoningRecorded = true
 				if err := report.Lose(
@@ -188,6 +207,12 @@ func geminiResponseParts(
 		return nil, "", err
 	}
 	return parts, finish, nil
+}
+
+// geminiEnvelopePart carries a reasoning envelope: a thought with nothing to
+// show, which a client returns as it received it.
+func geminiEnvelopePart(token string) geminiPart {
+	return geminiPart{Text: new(string), Thought: new(true), ThoughtSignature: &token}
 }
 
 // geminiOutputPart renders one message part. Refusal text is ordinary text

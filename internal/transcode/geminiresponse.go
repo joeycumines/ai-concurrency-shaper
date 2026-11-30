@@ -40,7 +40,7 @@ var refusalFinishReasons = map[string]bool{
 	"LANGUAGE":                 true,
 }
 
-// DecodeGeminiResponse decodes a non-streaming Gemini GenerateContent
+// decodeGeminiReply decodes a non-streaming Gemini GenerateContent
 // response into the canonical response (R2G, M2G). The envelope decode is
 // tolerant (unknown envelope, candidate, and usage members are skipped and
 // never forwarded); content parts stay strict through Part.UnmarshalJSON.
@@ -49,30 +49,19 @@ var refusalFinishReasons = map[string]bool{
 // *UnrepresentableError (local, breaker-neutral). A refused decode returns an
 // empty report: the losses and notes of a conversion that does not complete
 // are not reported.
-func DecodeGeminiResponse(
-	body []byte,
-	capabilities ChatCapabilities,
-	policy LossPolicy,
-	ids *ExchangeIDs,
-	names *ToolNames,
-) (CanonicalResponse, ConversionReport, error) {
-	response, report, err := decodeGeminiResponse(body, capabilities, policy, ids, names)
+func decodeGeminiReply(body []byte, context *ExchangeContext) (CanonicalResponse, ConversionReport, error) {
+	response, report, err := decodeGeminiResponse(body, context)
 	if err != nil {
 		return CanonicalResponse{}, ConversionReport{}, err
 	}
 	return response, report, nil
 }
 
-// decodeGeminiResponse is the decode behind DecodeGeminiResponse. On error its
-// report may hold entries recorded before the refusal; DecodeGeminiResponse
+// decodeGeminiResponse is the decode behind decodeGeminiReply. On error its
+// report may hold entries recorded before the refusal; decodeGeminiReply
 // discards them.
-func decodeGeminiResponse(
-	body []byte,
-	capabilities ChatCapabilities,
-	policy LossPolicy,
-	ids *ExchangeIDs,
-	names *ToolNames,
-) (CanonicalResponse, ConversionReport, error) {
+func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalResponse, ConversionReport, error) {
+	capabilities, policy, ids, names := context.Capabilities, context.LossPolicy, context.IDs, context.ToolNames
 	var report ConversionReport
 	resp, err := geminigeneratecontent.DecodeResponse(body)
 	if err != nil {
@@ -274,6 +263,41 @@ func decodeGeminiResponse(
 				pendingText.Reset()
 			}
 		}
+		flushMessage := func() {
+			flushText()
+			if len(message.Parts) > 0 {
+				response.Items = append(response.Items, message)
+				message = &CanonicalMessageItem{Role: CanonicalAssistant}
+			}
+		}
+		// seal appends opaque reasoning at its place in the reply.
+		seal := func(kind reasoningKind, signed geminiSignature) (bool, error) {
+			raw, err := json.Marshal(signed)
+			if err != nil {
+				return false, err
+			}
+			token, ok := context.sealReasoning(kind, raw)
+			if !ok {
+				return false, nil
+			}
+			flushMessage()
+			item, err := canonicalSealedReasoning(ids, token)
+			if err == nil {
+				response.Items = append(response.Items, item)
+			}
+			return true, err
+		}
+		signedPart := func(part geminigeneratecontent.Part, path string) error {
+			if sealed, err := seal(reasoningGeminiPart, geminiPartSignature(part)); sealed || err != nil {
+				return err
+			}
+			return report.Lose(
+				policy,
+				FeatureGeminiResponseThoughtSignature,
+				path+".thoughtSignature",
+				"a thought signature on a non-function-call part cannot be reproduced in the target response",
+			)
+		}
 		for j, part := range candidate.Content.Parts {
 			partPath := fmt.Sprintf("candidates[].content.parts[%d]", j)
 			switch {
@@ -330,17 +354,13 @@ func decodeGeminiResponse(
 					pendingText.WriteString(*part.Text)
 				}
 				if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
-					if err := report.Lose(
-						policy,
-						FeatureGeminiResponseThoughtSignature,
-						partPath+".thoughtSignature",
-						"a thought signature on a non-function-call part cannot be reproduced in the target response",
-					); err != nil {
+					if err := signedPart(part, partPath); err != nil {
 						return CanonicalResponse{}, report, err
 					}
 				}
 			case part.FunctionCall != nil:
-				flushText()
+				// The call takes its place after the content before it.
+				flushMessage()
 				call := part.FunctionCall
 				if call.Name == "" {
 					return CanonicalResponse{}, report, upstreamWireError(
@@ -373,6 +393,11 @@ func decodeGeminiResponse(
 				// receives its declared bare name plus the separate
 				// namespace qualifier, exactly like the streaming decode.
 				name, namespace := names.clientCallName(call.Name)
+				if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
+					if _, err := seal(reasoningGeminiCall, geminiSignature{Signature: *part.ThoughtSignature, CallID: callID}); err != nil {
+						return CanonicalResponse{}, report, err
+					}
+				}
 				item := &CanonicalFunctionCallItem{
 					CallID:    callID,
 					Name:      name,
@@ -418,12 +443,7 @@ func decodeGeminiResponse(
 			default:
 				// A signature-only part (no payload) or an empty part.
 				if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
-					if err := report.Lose(
-						policy,
-						FeatureGeminiResponseThoughtSignature,
-						partPath+".thoughtSignature",
-						"a thought signature on a non-function-call part cannot be reproduced in the target response",
-					); err != nil {
+					if err := signedPart(part, partPath); err != nil {
 						return CanonicalResponse{}, report, err
 					}
 				}
@@ -460,10 +480,7 @@ func decodeGeminiResponse(
 				}
 			}
 		}
-		flushText()
-		if len(message.Parts) > 0 {
-			response.Items = append(response.Items, message)
-		}
+		flushMessage()
 	}
 
 	// Finish reason.
@@ -597,4 +614,14 @@ func decodeGeminiResponse(
 func jsonObjectShaped(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed)
+}
+
+// geminiPartSignature is the artifact of a signed part that is not a call. A
+// visible text has already reached the client, so only a thought keeps its own.
+func geminiPartSignature(part geminigeneratecontent.Part) geminiSignature {
+	signed := geminiSignature{Signature: *part.ThoughtSignature}
+	if part.Thought != nil && *part.Thought {
+		signed.Thought, signed.Text = true, derefString(part.Text)
+	}
+	return signed
 }

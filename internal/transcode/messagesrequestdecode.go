@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/anthropicmessages"
@@ -63,12 +65,9 @@ func DecodeMessagesRequest(
 	}
 	result.Request.TopK = envelope.TopK
 
-	// The modern Anthropic envelope controls are client-side semantics with
-	// no target representation: output_config.budget_tokens is an output
-	// budget whose effective cap is already carried by max_tokens, and
-	// context_management directs server-side conversation trimming. They are
-	// never silently stripped — each present control is an explicit
-	// loss/reject decision under anthropic_controls.
+	// Neither context management nor an output control (effort, task_budget)
+	// has a target representation, so each present one is an explicit
+	// loss/reject decision. The output format does, and is carried.
 	if envelope.ContextManagement != nil {
 		if err := result.Report.Lose(
 			policy,
@@ -79,12 +78,30 @@ func DecodeMessagesRequest(
 			return DecodeResult{}, err
 		}
 	}
-	if envelope.OutputConfig != nil {
+	for _, name := range slices.Sorted(maps.Keys(envelope.OutputConfig)) {
+		raw := envelope.OutputConfig[name]
+		if string(raw) == "null" {
+			continue
+		}
+		if name == "format" {
+			var format anthropicmessages.OutputFormat
+			if err := wire.Decode(raw, &format); err != nil {
+				return DecodeResult{}, fmt.Errorf("output_config.format: %w", err)
+			}
+			if format.Type != "json_schema" {
+				return DecodeResult{}, fmt.Errorf("output_config.format type %q is not supported", format.Type)
+			}
+			if _, err := wire.JSONObject(string(format.Schema)); err != nil {
+				return DecodeResult{}, errors.New("output_config.format.schema must be a JSON object")
+			}
+			result.Request.StructuredOutput = &CanonicalStructuredOutput{Name: "response", Schema: format.Schema, Enforced: true}
+			continue
+		}
 		if err := result.Report.Lose(
 			policy,
 			FeatureAnthropicControls,
-			"output_config",
-			"the output_config budget duplicates max_tokens, which the target already carries",
+			"output_config."+name,
+			"this output control has no representation in the target request",
 		); err != nil {
 			return DecodeResult{}, err
 		}
@@ -490,6 +507,10 @@ func anthropicContentToCanonical(
 			if block.Type == AnthropicContentBlockTypeThinking &&
 				block.Signature != nil &&
 				*block.Signature == SyntheticThinkingSignature {
+				continue
+			}
+			if block.Type == AnthropicContentBlockTypeThinking && block.Signature != nil && isReasoningEnvelope(*block.Signature) {
+				parts = append(parts, CanonicalReasoning{Token: *block.Signature})
 				continue
 			}
 			// Thinking blocks are source-authenticated artifacts. They may

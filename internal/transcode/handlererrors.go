@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/circuitbreaker"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminiinteractions"
 )
 
 // writeLocalError writes a plain-text local error. Dialect-correct rendering
@@ -85,6 +86,9 @@ func WriteCommittedStreamError(
 			Message:        apiErr.Message,
 			Param:          "",
 		})
+	case ClientInteractions:
+		value := interactionsError(apiErr)
+		payload, err = json.Marshal(geminiinteractions.Event{EventType: "error", Error: &value})
 	case ClientGemini:
 		// Gemini's streamGenerateContent carries no SSE event names: the
 		// error envelope is the data payload of an unnamed frame.

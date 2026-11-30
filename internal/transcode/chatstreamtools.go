@@ -146,10 +146,7 @@ func (s *chatResponsesStreamState) convertToolCall(
 				index--
 			}
 		}
-		pending = &pendingToolCall{
-			outputIndex: s.itemIndex,
-		}
-		s.itemIndex++
+		pending = &pendingToolCall{}
 		s.pendingCalls[index] = pending
 	} else if call.Index != nil {
 		// The fragment resolved by id (or the single-pending fallback) but
@@ -231,6 +228,11 @@ func (s *chatResponsesStreamState) convertToolCall(
 		events = append(events, closed...)
 		pending.itemID = s.ctx.IDs.New("fc_")
 		pending.started = true
+		// The position belongs to the announcement: content may arrive while
+		// the identity is incomplete, and clients append items in the order
+		// they are announced.
+		pending.outputIndex = s.itemIndex
+		s.itemIndex++
 		callName, callNamespace := s.ctx.ToolNames.clientCallName(pending.name)
 		events = append(events, s.builder.OutputItemAdded(
 			pending.outputIndex,

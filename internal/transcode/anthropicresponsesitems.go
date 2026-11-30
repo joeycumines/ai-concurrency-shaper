@@ -49,7 +49,7 @@ func (s *anthropicResponsesStreamState) outputItemAdded(
 		// deltas render as native thinking blocks (see the
 		// reasoning-summary handlers). Without the capability the item is
 		// dropped with the documented loss.
-		if !s.capabilities.ProviderReasoningThinking {
+		if !s.capabilities.ProviderReasoningThinking && !s.ctx.sealsReasoning() {
 			return nil, s.loseReasoningOnce()
 		}
 		return nil, nil
@@ -308,10 +308,8 @@ func (s *anthropicResponsesStreamState) outputItemDone(
 		s.doneItems[item.ID] = struct{}{}
 		return nil, nil
 	case *ResponsesReasoningOutputItem:
-		// Reasoning items were dropped on add; identity and type already
-		// reconciled above.
 		s.doneItems[item.ID] = struct{}{}
-		return nil, nil
+		return s.reasoningItemDone(item)
 	}
 
 	call, ok := event.Item.(*ResponsesFunctionCallOutputItem)

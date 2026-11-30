@@ -366,6 +366,7 @@ func DecodeResponsesRequest(
 			Role:  CanonicalSystem,
 			Parts: []CanonicalPart{CanonicalText{Text: *request.Instructions}},
 		})
+		result.InstructionTurns = 1
 	}
 	if request.Input != nil {
 		if err := request.Input.Validate(); err != nil {

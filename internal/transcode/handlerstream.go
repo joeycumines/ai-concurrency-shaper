@@ -132,7 +132,7 @@ func (h *TranscodeHandler) streamResponse(
 	// exactly like the non-streaming path. Any converter implementing
 	// continuityTurnSource participates; every other direction is a no-op.
 	if classification == streamOutcomeSuccess && h.cfg.Continuity != nil &&
-		h.cfg.Mapping.ClientProtocol == ClientResponses {
+		(h.cfg.Mapping.ClientProtocol == ClientResponses || h.cfg.Mapping.ClientProtocol == ClientInteractions) {
 		if src, ok := converter.(continuityTurnSource); ok && src != nil {
 			if id, turns, depth, omitted, ok := src.continuityTurns(context.RequestTurns, context.RequestDepth); ok {
 				if omitted > 0 {
@@ -141,7 +141,7 @@ func (h *TranscodeHandler) streamResponse(
 						ProvenanceLocalResponseConversionError, omitted,
 					))
 				}
-				storeFalse := false
+				storeFalse := context.NoStore
 				if echo := context.OriginalResponsesRequest; echo != nil && echo.Store != nil {
 					storeFalse = !*echo.Store
 				}
@@ -160,11 +160,49 @@ func (h *TranscodeHandler) newFrameConverter(
 	client := h.cfg.Mapping.ClientProtocol
 	upstream := h.cfg.Mapping.UpstreamProtocol
 
-	responseID := context.IDs.New("resp_")
+	idPrefix := "resp_"
+	if client == ClientInteractions {
+		idPrefix = "interaction_"
+	}
+	responseID := context.IDs.New(idPrefix)
 	createdAt := nowUnix()
 	model := context.RequestedClientModel
 
+	// An Interactions client is a Gemini client that spells its chunks another
+	// way.
+	geminiClient := func() *geminiStreamClientState {
+		state := newGeminiStreamClientState(context, upstream, h.cfg.Mapping.LossPolicy, responseID, model)
+		if client == ClientInteractions {
+			state.interactions = newInteractionsEncoder(responseID, model)
+		}
+		return state
+	}
+	google := client == ClientGemini || client == ClientInteractions
+	geminiItems := func(echo *ResponsesRequestEcho) *geminiResponsesStreamState {
+		return newGeminiResponsesStreamState(
+			context, h.cfg.Mapping.LossPolicy, h.cfg.Mapping.ChatCapabilities, responseID, model, createdAt, echo,
+		)
+	}
+	sink := func() responsesSink {
+		switch {
+		case google:
+			return geminiClientSink{geminiClient()}
+		case client == ClientMessages:
+			return messagesClientSink{newAnthropicResponsesStreamState(
+				context, h.cfg.Mapping.LossPolicy, h.cfg.Mapping.ChatCapabilities, context.IDs.New("msg_"), model, createdAt,
+			)}
+		}
+		return responsesClientSink{}
+	}
+
 	switch {
+	case upstream == UpstreamInteractions:
+		items := geminiItems(context.OriginalResponsesRequest)
+		return &composedConverter{source: interactionsSource{newInteractionsUpstreamState(items)}, sink: sink()}, nil
+
+	case client == ClientInteractions && upstream == UpstreamGemini:
+		return &composedConverter{source: geminiSource{newGeminiToResponsesConverter(geminiItems(nil))}, sink: sink()}, nil
+
 	case client == ClientResponses && upstream == UpstreamChatCompletions:
 		state := newChatResponsesStreamState(
 			context,
@@ -177,7 +215,12 @@ func (h *TranscodeHandler) newFrameConverter(
 		)
 		return newChatToResponsesConverter(state), nil
 
-	case client == ClientGemini && upstream == UpstreamChatCompletions:
+	case client == ClientResponses && upstream == UpstreamMessages:
+		state := newAnthropicUpstreamResponsesStreamState(responseID, model, h.cfg.Mapping.LossPolicy)
+		state.ctx, state.echo = context, context.OriginalResponsesRequest
+		return newMessagesToResponsesConverter(state), nil
+
+	case google && upstream == UpstreamChatCompletions:
 		chat := newChatResponsesStreamState(
 			context,
 			h.cfg.Mapping.LossPolicy,
@@ -187,16 +230,16 @@ func (h *TranscodeHandler) newFrameConverter(
 			createdAt,
 			nil, // Responses envelope is internal to the composition
 		)
-		gemini := newGeminiStreamClientState(context, upstream, h.cfg.Mapping.LossPolicy, responseID, model)
+		gemini := geminiClient()
 		return newChatToGeminiConverter(chat, gemini), nil
 
-	case client == ClientGemini && upstream == UpstreamResponses:
-		state := newGeminiStreamClientState(context, upstream, h.cfg.Mapping.LossPolicy, responseID, model)
-		return newResponsesToGeminiConverter(state), nil
+	case google && upstream == UpstreamResponses:
+		return newResponsesToGeminiConverter(geminiClient()), nil
 
-	case client == ClientGemini && upstream == UpstreamMessages:
+	case google && upstream == UpstreamMessages:
 		upstreamState := newAnthropicUpstreamResponsesStreamState(responseID, model, h.cfg.Mapping.LossPolicy)
-		gemini := newGeminiStreamClientState(context, upstream, h.cfg.Mapping.LossPolicy, responseID, model)
+		upstreamState.ctx = context
+		gemini := geminiClient()
 		return newMessagesToGeminiConverter(upstreamState, gemini), nil
 
 	case client == ClientMessages && upstream == UpstreamResponses:

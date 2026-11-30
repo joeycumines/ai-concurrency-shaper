@@ -278,11 +278,9 @@ const (
 	// permission.
 	FeatureResponsesControls Feature = "responses_controls"
 	// AnthropicControls covers the Anthropic Messages client-side envelope
-	// controls (context_management, output_config): they are client/server
-	// conversation controls with no representation in the target request —
-	// output_config.budget_tokens duplicates the max_tokens output budget
-	// already carried by max_tokens, and context_management edits direct
-	// server-side context trimming. An approved loss drops them observably.
+	// controls: context_management, which directs server-side trimming, and
+	// every member of output_config but its format. An approved loss drops them
+	// observably.
 	FeatureAnthropicControls Feature = "anthropic_controls"
 	// AnthropicToolChanges covers mid-conversation tool changes and replayed
 	// MCP listings. A custom definition is hoisted into the global tool list;
@@ -470,7 +468,7 @@ var lossRegistry = []lossEntry{
 	{FeatureTopK, "the top_k setting cannot be reproduced in the target"},
 	{FeatureLogprobs, "token log-probabilities in an upstream RESPONSE cannot be reproduced in the target response (the response-side key; replayed log-probabilities on a request are relayed provider metadata and are noted under request_logprobs_replay instead)"},
 	{FeatureResponsesControls, "the Responses envelope controls that are tolerated observably: include and client_metadata are noted, prompt_cache_key is dropped, and user and store are dropped on a target that models neither (Chat renders both), all under this permission, and Responses envelope controls echoed on an upstream response are dropped under this permission; the request-side conversation-state controls (background, max_tool_calls, prompt, safety_identifier, status) remain typed unsupported-feature errors under every policy"},
-	{FeatureAnthropicControls, "the Anthropic Messages client-side envelope controls (context_management, output_config) have no representation in the target request; an approved loss drops them observably"},
+	{FeatureAnthropicControls, "the Anthropic Messages client-side envelope controls (context_management, and output_config other than its format) have no representation in the target request; an approved loss drops them observably"},
 	{FeatureRequestCitations, "request citations on text blocks cannot be reproduced in the target request"},
 	{FeatureAnthropicToolChanges, "Anthropic mid-conversation tool changes use a global tool list: new and unchanged definitions are hoisted with a timing Note; changed definitions also require a policy-gated loss and their Note explains supersession; withdrawals, references and replayed MCP listings are policy-gated losses, while upstream response listings produce a Note"},
 	{FeatureBuiltinTools, "Responses built-in tools (web_search, file_search, code_interpreter, computer_use, and other non-function tool types) cannot be reproduced in a chat request; an approved loss drops them, and a tool_choice the drop leaves dangling is reconciled (auto drops with a note, required and named references reject)"},

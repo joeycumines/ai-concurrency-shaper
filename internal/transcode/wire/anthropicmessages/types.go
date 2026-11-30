@@ -40,7 +40,7 @@ const (
 // Source is the source of an image or document block.
 type Source struct {
 	Type      SourceType `json:"type"`
-	MediaType string     `json:"media_type"`
+	MediaType string     `json:"media_type,omitempty"`
 	Data      string     `json:"data,omitempty"`
 	URL       string     `json:"url,omitempty"`
 }
@@ -320,14 +320,20 @@ type Request struct {
 	ToolChoice    *ToolChoice     `json:"tool_choice,omitempty"`
 	Metadata      map[string]any  `json:"metadata,omitempty"`
 
-	// ContextManagement and OutputConfig are the newest Anthropic Messages
-	// request controls (sent by Claude Code 2.1.x: context_management with
-	// clear_thinking_20251015 edits, output_config with the output budget).
-	// They are client-side controls with no target equivalent: accepted on
-	// the wire and gated as an observable loss/reject decision
-	// (anthropic_controls) by the transcode layer — never silently dropped.
+	// ContextManagement directs server-side conversation trimming. No target
+	// has an equivalent.
 	ContextManagement any `json:"context_management,omitempty"`
-	OutputConfig      any `json:"output_config,omitempty"`
+
+	// OutputConfig holds the structured-output format beside controls (effort,
+	// task_budget) no target reproduces, so its members stay apart and each
+	// takes its own decision.
+	OutputConfig map[string]json.RawMessage `json:"output_config,omitempty"`
+}
+
+// OutputFormat is output_config.format.
+type OutputFormat struct {
+	Type   string          `json:"type"`
+	Schema json.RawMessage `json:"schema"`
 }
 
 // ThinkingConfig is the Anthropic Messages thinking request configuration.

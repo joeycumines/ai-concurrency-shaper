@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Added
 
+- Gemini Interactions (`/v1beta/interactions`) as a client over Chat, Responses, Messages and Gemini upstreams, as an upstream for Responses, Messages and Gemini clients, and natively. `POST /interactions` joins the default `-limit` patterns.
+- Responses clients over Messages upstreams (`-transcode-responses-messages`).
+- `-transcode-envelope-key` (off by default) carries an upstream's opaque reasoning through a client of another dialect and back, authenticated and stateless.
+- Structured output crosses Messages in both directions: `output_config.format` was dropped from a Messages client's request and refused toward a Messages upstream.
 - `-transcode-anthropic-ping-interval` (off by default) emits Anthropic `ping` keepalives on converted Messages streams.
 - `system_anywhere` keeps a mid-conversation system or developer turn in place on a Responses upstream. The leading turns stay in `instructions`.
 
@@ -19,6 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Text that arrives during a chat tool call's arguments no longer closes the call; it follows the call. Chat chunks without `object`, tool fragments without `index`, and flat JSON upstream errors are understood.
 - Assistant history reaches Responses upstreams as `output_text` and `refusal`.
 - Gemini tool-result media parts and inline text, Codex tool outputs without a `call_id`, replayed arguments that are not a JSON object, and Messages `tool_reference` blocks and tool `caller`s no longer end a session.
+- Replies keep the order of their reasoning, text and calls in batch and stream alike, on every direction: batch Gemini replies put calls before text, Messages replies put thinking first, and reasoning was shown in streams but lost in batch. A reasoning summary of several parts is accepted.
+- Responses `instructions` are not inherited through `previous_response_id`, as the API documents.
+- Inline PDFs cross between Responses and the other dialects: a Responses upstream was sent bare base64 and other upstreams the whole data URL. Images and documents by URL reach a Messages upstream.
 - Converted streams that end with an open thinking block or output item are refused instead of completing.
 - Thinking the proxy synthesized is removed when a conversation moves to a natively served Messages model.
 - `x-should-retry` is forwarded.

@@ -33,6 +33,9 @@ const (
 	ClientResponses ClientProtocol = "responses"
 	ClientMessages  ClientProtocol = "messages"
 	ClientGemini    ClientProtocol = "gemini"
+
+	// ClientInteractions is the Gemini Interactions API.
+	ClientInteractions ClientProtocol = "interactions"
 )
 
 type UpstreamProtocol string
@@ -42,6 +45,7 @@ const (
 	UpstreamMessages        UpstreamProtocol = "messages"
 	UpstreamChatCompletions UpstreamProtocol = "chat-completions"
 	UpstreamGemini          UpstreamProtocol = "gemini"
+	UpstreamInteractions    UpstreamProtocol = "interactions"
 )
 
 // NativeProtocol names the upstream dialect a model serves without
@@ -56,16 +60,18 @@ const (
 	NativeMessages  NativeProtocol = "messages"
 	NativeChat      NativeProtocol = "chat"
 	NativeGemini    NativeProtocol = "gemini"
+
+	NativeInteractions NativeProtocol = "interactions"
 )
 
 // ParseNativeProtocol resolves the -model-table via fact and -native-route
 // protocol vocabulary to a NativeProtocol.
 func ParseNativeProtocol(value string) (NativeProtocol, error) {
 	switch NativeProtocol(value) {
-	case NativeResponses, NativeMessages, NativeChat, NativeGemini:
+	case NativeResponses, NativeMessages, NativeChat, NativeGemini, NativeInteractions:
 		return NativeProtocol(value), nil
 	default:
-		return "", fmt.Errorf("unknown native protocol %q (want responses, messages, chat, or gemini)", value)
+		return "", fmt.Errorf("unknown native protocol %q (want responses, messages, chat, gemini, or interactions)", value)
 	}
 }
 
@@ -245,6 +251,13 @@ type Mapping struct {
 	// the transcoded route. Unknown client query parameters are rejected.
 	AllowedClientQuery map[string]struct{}
 
+	// ReasoningCodec, when set, carries opaque upstream reasoning through the
+	// client (reasoningenvelope.go). ReasoningProvider and ReasoningAccount
+	// name the upstream and the credential identity, never the credential.
+	ReasoningCodec    *ReasoningCodec
+	ReasoningProvider string
+	ReasoningAccount  string
+
 	// AnthropicPingInterval, when positive on a ClientMessages route, emits
 	// `event: ping` at that interval between message_start and the terminal
 	// event.
@@ -274,31 +287,30 @@ func (m Mapping) Validate() error {
 	case m.ClientProtocol == ClientResponses &&
 		m.UpstreamProtocol == UpstreamChatCompletions:
 
+	case m.ClientProtocol == ClientResponses &&
+		m.UpstreamProtocol == UpstreamMessages:
+
 	case m.ClientProtocol == ClientGemini &&
 		m.UpstreamProtocol == UpstreamChatCompletions:
 
 	case m.ClientProtocol == ClientGemini &&
 		m.UpstreamProtocol == UpstreamMessages:
 
-	case (m.ClientProtocol == ClientMessages || m.ClientProtocol == ClientGemini) &&
+	case (m.ClientProtocol == ClientMessages || m.ClientProtocol == ClientGemini || m.ClientProtocol == ClientInteractions) &&
 		m.UpstreamProtocol == UpstreamResponses:
-		// A Messages-to-Responses mapping cannot preserve tool strictness
+		// These mappings cannot preserve tool strictness
 		// unless the tool_schema_strictness loss is explicitly approved:
-		// Messages tools carry no strictness semantic, the Responses
+		// their tools carry no strictness semantic, the Responses
 		// function-tool contract requires explicit strict, and emitting
 		// strict:false is that loss — rejected on every tool request
 		// otherwise. The configuration cannot possibly
 		// serve tool traffic, so it fails at startup instead. The check is
 		// feature-specific rather than "empty policy" so the CLI's sensible
 		// default loss set cannot accidentally silence it.
-		if !m.LossPolicy.Allows(FeatureToolSchemaStrictness) && m.ClientProtocol == ClientGemini {
-			return fmt.Errorf(
-				"gemini-to-responses tool mapping cannot preserve tool strictness; allow the tool_schema_strictness loss (e.g. -transcode-allow-loss tool_schema_strictness)",
-			)
-		}
 		if !m.LossPolicy.Allows(FeatureToolSchemaStrictness) {
 			return fmt.Errorf(
-				"messages-to-responses tool mapping cannot preserve tool strictness; allow the tool_schema_strictness loss (e.g. -transcode-allow-loss tool_schema_strictness)",
+				"%s-to-responses tool mapping cannot preserve tool strictness; allow the tool_schema_strictness loss (e.g. -transcode-allow-loss tool_schema_strictness)",
+				m.ClientProtocol,
 			)
 		}
 
@@ -310,6 +322,12 @@ func (m Mapping) Validate() error {
 
 	case m.ClientProtocol == ClientMessages &&
 		m.UpstreamProtocol == UpstreamGemini:
+
+	case (m.ClientProtocol == ClientResponses || m.ClientProtocol == ClientMessages || m.ClientProtocol == ClientGemini) &&
+		m.UpstreamProtocol == UpstreamInteractions:
+
+	case m.ClientProtocol == ClientInteractions &&
+		(m.UpstreamProtocol == UpstreamChatCompletions || m.UpstreamProtocol == UpstreamMessages || m.UpstreamProtocol == UpstreamGemini):
 
 	default:
 		return fmt.Errorf(

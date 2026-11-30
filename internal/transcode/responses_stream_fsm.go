@@ -519,7 +519,8 @@ func (f *responsesStreamFSM) reasoningAdded(event ResponseReasoningSummaryPartAd
 	if err != nil {
 		return err
 	}
-	if item.reasoning != reasoningNone {
+	// A reasoning item has any number of summary parts, one after another.
+	if item.reasoning != reasoningNone && item.reasoning != reasoningPartDone {
 		return upstreamWireError(UpstreamResponses, http.StatusOK, fmt.Errorf(
 			"duplicate reasoning summary part for %q",
 			event.ItemID,

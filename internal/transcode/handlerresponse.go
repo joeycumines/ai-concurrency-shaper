@@ -171,182 +171,61 @@ func (h *TranscodeHandler) convertResponse(
 	body []byte,
 	context *ExchangeContext,
 ) ([]byte, ExchangeProvenance, error) {
-	switch h.cfg.Mapping.ClientProtocol {
-	case ClientResponses:
-		switch h.cfg.Mapping.UpstreamProtocol {
-		case UpstreamChatCompletions:
-			response, decodeReport, err := DecodeChatResponseWithPolicy(
-				body,
-				h.cfg.Mapping.ChatCapabilities,
-				h.cfg.Mapping.LossPolicy,
-				context.ToolNames,
-			)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderResponsesResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			// Opt-in continuity: retain the canonical conversation that
-			// produced the emitted id, so a follow-up carrying it as
-			// previous_response_id can be reconstructed. The envelope id
-			// is minted inside the render (context.IDs), so it is read
-			// back from the converted bytes — response.ID is the upstream
-			// chat id, never the client-visible id. Nothing is retained
-			// when the store is nil (default) or the client sent store:false.
-			h.recordContinuityFromEnvelope(r, context, response, converted)
-			// The decode's provider reasoning drop is part of the same
-			// exchange log as the render's losses (request-side merge
-			// precedent).
-			report.Losses = append(report.Losses, decodeReport.Losses...)
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
-		case UpstreamGemini:
-			response, decodeReport, err := DecodeGeminiResponse(
-				body,
-				h.cfg.Mapping.ChatCapabilities,
-				h.cfg.Mapping.LossPolicy,
-				context.IDs,
-				context.ToolNames,
-			)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderResponsesResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			// Retain the thought signatures the upstream attached to its
-			// function calls, keyed by the client-visible call id, so a
-			// later turn replays them (Gemini 3 rejects calls without one).
-			h.storeGeminiCallSignatures(context, response)
-			h.recordContinuityFromEnvelope(r, context, response, converted)
-			report.Losses = append(report.Losses, decodeReport.Losses...)
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
-		default:
-			return nil, ProvenanceLocalResponseConversionError, fmt.Errorf(
-				"unsupported upstream protocol %q for responses client",
-				h.cfg.Mapping.UpstreamProtocol,
-			)
-		}
+	response, decodeReport, err := h.decodeUpstreamResponse(body, context)
+	if err != nil {
+		return nil, conversionProvenance(err), err
+	}
+	converted, report, err := h.renderClientResponse(response, context)
+	if err != nil {
+		return nil, conversionProvenance(err), err
+	}
+	// Retain the thought signatures a Gemini upstream attached to its function
+	// calls, so a later turn replays them.
+	h.storeGeminiCallSignatures(context, response)
+	if h.cfg.Mapping.ClientProtocol == ClientResponses || h.cfg.Mapping.ClientProtocol == ClientInteractions {
+		// Opt-in continuity: retain the conversation that produced the emitted
+		// id, which is minted inside the render and read back from its bytes.
+		h.recordContinuityFromEnvelope(r, context, response, converted)
+	}
+	// What the decode lost is part of the same exchange log as what the render
+	// lost.
+	report.Losses = append(report.Losses, decodeReport.Losses...)
+	h.logConversionReport(report, r, "response")
+	return converted, ProvenanceLocalResponseConversionError, nil
+}
 
-	case ClientMessages:
-		switch h.cfg.Mapping.UpstreamProtocol {
-		case UpstreamChatCompletions:
-			response, decodeReport, err := DecodeChatResponseWithPolicy(
-				body,
-				h.cfg.Mapping.ChatCapabilities,
-				h.cfg.Mapping.LossPolicy,
-				context.ToolNames,
-			)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderMessagesResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			// The decode's provider reasoning drop is part of the same
-			// exchange log as the render's losses (request-side merge
-			// precedent).
-			report.Losses = append(report.Losses, decodeReport.Losses...)
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
-
-		case UpstreamResponses:
-			response, err := DecodeResponsesResponse(body)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderMessagesResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
-
-		case UpstreamGemini:
-			response, decodeReport, err := DecodeGeminiResponse(
-				body,
-				h.cfg.Mapping.ChatCapabilities,
-				h.cfg.Mapping.LossPolicy,
-				context.IDs,
-				context.ToolNames,
-			)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderMessagesResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			h.storeGeminiCallSignatures(context, response)
-			report.Losses = append(report.Losses, decodeReport.Losses...)
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
-
-		default:
-			return nil, ProvenanceLocalResponseConversionError, fmt.Errorf(
-				"unsupported upstream protocol %q for messages client",
-				h.cfg.Mapping.UpstreamProtocol,
-			)
-		}
-
-	case ClientGemini:
-		switch h.cfg.Mapping.UpstreamProtocol {
-		case UpstreamChatCompletions:
-			response, decodeReport, err := DecodeChatResponseWithPolicy(
-				body,
-				h.cfg.Mapping.ChatCapabilities,
-				h.cfg.Mapping.LossPolicy,
-				context.ToolNames,
-			)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderGeminiResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			report.Losses = append(report.Losses, decodeReport.Losses...)
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
-		case UpstreamResponses:
-			response, err := DecodeResponsesResponse(body)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderGeminiResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
-		case UpstreamMessages:
-			response, decodeReport, err := DecodeMessagesResponse(body, h.cfg.Mapping.LossPolicy)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			converted, report, err := RenderGeminiResponse(response, context)
-			if err != nil {
-				return nil, conversionProvenance(err), err
-			}
-			report.Losses = append(report.Losses, decodeReport.Losses...)
-			h.logConversionReport(report, r, "response")
-			return converted, ProvenanceLocalResponseConversionError, nil
-		default:
-			return nil, ProvenanceLocalResponseConversionError, fmt.Errorf(
-				"unsupported upstream protocol %q for gemini client",
-				h.cfg.Mapping.UpstreamProtocol,
-			)
-		}
+// decodeUpstreamResponse decodes a reply of the mapping's upstream dialect.
+func (h *TranscodeHandler) decodeUpstreamResponse(body []byte, context *ExchangeContext) (CanonicalResponse, ConversionReport, error) {
+	switch upstream := h.cfg.Mapping.UpstreamProtocol; upstream {
+	case UpstreamChatCompletions:
+		return DecodeChatResponseWithPolicy(body, context.Capabilities, context.LossPolicy, context.ToolNames)
+	case UpstreamResponses:
+		response, err := DecodeResponsesResponse(body)
+		return response, ConversionReport{}, err
+	case UpstreamMessages:
+		return decodeMessagesResponse(body, context)
+	case UpstreamGemini:
+		return decodeGeminiReply(body, context)
+	case UpstreamInteractions:
+		return decodeInteractionsResponse(body, context)
 	default:
-		return nil, ProvenanceLocalResponseConversionError, fmt.Errorf(
-			"unsupported client protocol %q",
-			h.cfg.Mapping.ClientProtocol,
-		)
+		return CanonicalResponse{}, ConversionReport{}, fmt.Errorf("unsupported upstream protocol %q", upstream)
+	}
+}
+
+// renderClientResponse renders a reply in the mapping's client dialect.
+func (h *TranscodeHandler) renderClientResponse(response CanonicalResponse, context *ExchangeContext) ([]byte, ConversionReport, error) {
+	switch client := h.cfg.Mapping.ClientProtocol; client {
+	case ClientResponses:
+		return RenderResponsesResponse(response, context)
+	case ClientMessages:
+		return RenderMessagesResponse(response, context)
+	case ClientGemini:
+		return RenderGeminiResponse(response, context)
+	case ClientInteractions:
+		return RenderInteractionsResponse(response, context)
+	default:
+		return nil, ConversionReport{}, fmt.Errorf("unsupported client protocol %q", client)
 	}
 }
 

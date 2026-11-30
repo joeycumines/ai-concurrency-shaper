@@ -104,7 +104,7 @@ func (v nativeAuthVariants) forProtocol(protocol transcode.NativeProtocol) *auth
 		if v.openai != nil {
 			return v.openai
 		}
-	case transcode.NativeGemini:
+	case transcode.NativeGemini, transcode.NativeInteractions:
 		if v.gemini != nil {
 			return v.gemini
 		}

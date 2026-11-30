@@ -97,17 +97,20 @@ func RenderMessagesRequest(
 			out.Thinking.Display = &display
 		}
 	}
-	if request.StructuredOutput != nil {
-		// The decision names the canonical feature: the loss is the structured
-		// output, and the field that happens to carry it in one dialect is not
-		// a path a Gemini-sourced schema would ever have.
-		if err := report.Lose(
-			context.lossPolicy(),
-			FeatureStructuredOutput,
-			"structured_output",
-			"structured output cannot be enforced by an Anthropic Messages upstream",
-		); err != nil {
+	if schema := request.StructuredOutput; schema != nil {
+		format, err := json.Marshal(anthropicmessages.OutputFormat{Type: "json_schema", Schema: schema.Schema})
+		if err != nil {
 			return nil, report, err
+		}
+		out.OutputConfig = map[string]json.RawMessage{"format": format}
+		if !schema.Strict && !schema.Enforced {
+			if err := report.Note(
+				FeatureStructuredOutput,
+				"structured_output.strict",
+				"the client asked for best-effort structured output, but this upstream constrains output to the schema in every case",
+			); err != nil {
+				return nil, report, err
+			}
 		}
 	}
 
@@ -145,7 +148,7 @@ func messagesMaxTokens(
 		name = context.RequestedClientModel
 	}
 	return 0, fmt.Errorf(
-		"maxOutputTokens is required for this model: the Anthropic Messages upstream requires max_tokens and the model table declares no max_output for %q",
+		"an output limit is required for this model: the Anthropic Messages upstream requires max_tokens and the model table declares no max_output for %q",
 		name,
 	)
 }
@@ -398,6 +401,14 @@ func messagesTurn(turn CanonicalTurn, path string, replay namespaceReplayResolve
 			// request.Artifacts).
 			continue
 
+		case CanonicalReasoning:
+			var block anthropicmessages.ContentBlock
+			if err := json.Unmarshal(value.Data, &block); err != nil {
+				return anthropicmessages.Message{}, fmt.Errorf("%s: %w", partPath, errInvalidReasoning)
+			}
+			sawOther = true
+			blocks = append(blocks, block)
+
 		case CanonicalImage, CanonicalDocument:
 			sawOther = true
 			block, err := messagesMediaBlock(value, partPath)
@@ -514,19 +525,19 @@ func messagesMediaBlock(part CanonicalPart, path string) (anthropicmessages.Cont
 func messagesSource(mediaType, url, data, path string) (anthropicmessages.Source, error) {
 	switch {
 	case data != "" && url == "":
+		if mediaType == "" {
+			return anthropicmessages.Source{}, &UnrepresentableError{
+				Protocol: "messages",
+				Path:     path,
+				Detail:   "inline data without a media type cannot be rendered",
+			}
+		}
 		return anthropicmessages.Source{
 			Type:      anthropicmessages.SourceTypeBase64,
 			MediaType: mediaType,
 			Data:      data,
 		}, nil
 	case url != "" && data == "":
-		if mediaType == "" {
-			return anthropicmessages.Source{}, &UnrepresentableError{
-				Protocol: "messages",
-				Path:     path,
-				Detail:   "a url source without a media type cannot be rendered",
-			}
-		}
 		return anthropicmessages.Source{
 			Type:      anthropicmessages.SourceTypeURL,
 			MediaType: mediaType,
@@ -666,4 +677,15 @@ func renderMessagesMetadata(
 		}
 	}
 	return nil
+}
+
+// noteUnenforcedSchema records that a client whose dialect always constrains
+// output asked an OpenAI dialect without strict: strict admits only schemas that
+// require every property, which the client's need not.
+func noteUnenforcedSchema(schema *CanonicalStructuredOutput, report *ConversionReport) error {
+	if schema.Strict || !schema.Enforced {
+		return nil
+	}
+	return report.Note(FeatureStructuredOutput, "structured_output.strict",
+		"the schema is sent without strict, so the upstream follows it without a guarantee")
 }

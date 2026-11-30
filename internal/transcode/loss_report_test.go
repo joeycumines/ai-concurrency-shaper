@@ -42,7 +42,7 @@ func TestLossRegistryPolicyReportBehavior(t *testing.T) {
 	if err := report.Lose(permissive, keys[0], "path", "detail"); err != nil {
 		t.Fatalf("Lose: %v", err)
 	}
-	if !reportHasAny(&report, keys[0]) {
+	if !reportHasFeature(report, keys[0]) {
 		t.Fatal("Lose did not record the entry")
 	}
 	mark := report.mark()
@@ -58,7 +58,7 @@ func TestLossRegistryPolicyReportBehavior(t *testing.T) {
 		t.Fatal(err)
 	}
 	report.absorb(other)
-	if !reportHasAny(&report, keys[1]) {
+	if !reportHasFeature(report, keys[1]) {
 		t.Fatal("absorb did not merge entries")
 	}
 	if !strings.Contains(overflowDetail(3), "3") {
