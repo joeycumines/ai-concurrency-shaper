@@ -3,59 +3,155 @@ package transcode
 import (
 	"encoding/json"
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // Official-client wire-shape conformance WITHOUT committed SDK dependencies.
 // This is NOT an "official SDK pass": it checks the byte-level shapes the
-// official accumulators consume and models the two corrected failure
-// mechanisms from scratch/protocol_ground_truth.md Q5 — sparse tool indices
-// silently mis-associate via list.insert clamping, and empty arguments fail
-// json.loads in user code. The SDKs themselves remain temporary/manual only.
+// official accumulators consume and models their two silent failure
+// mechanisms — a positional index that is not the next one lands on the wrong
+// item rather than throwing, and arguments that are not a JSON object fail only
+// in user code. The SDKs themselves remain temporary/manual only.
 
-type localPending struct {
-	index int
-	name  string
-	args  string
+// clientItem is one positional entry a client accumulator holds: a Responses
+// output item, a Messages content block or a Gemini function-call part.
+type clientItem struct {
+	tool   bool
+	name   string
+	args   string
+	closed bool
 }
 
-type localToolAccumulator struct {
-	byIndex map[int]string
-	clamped []string
+// clientAccumulator assembles tool calls the way the official clients do.
+type clientAccumulator struct {
+	items    []clientItem
+	failures []string
 }
 
-func (a *localToolAccumulator) add(index int, name, args string) {
-	// openai-python's list.insert clamps an out-of-range index to the end;
-	// sparse indices therefore silently mis-associate rather than throwing.
-	if index > len(a.byIndex) {
-		a.clamped = append(a.clamped, fmt.Sprintf("index %d clamped to %d", index, len(a.byIndex)))
-		index = len(a.byIndex)
+func (a *clientAccumulator) fail(format string, args ...any) {
+	a.failures = append(a.failures, fmt.Sprintf(format, args...))
+}
+
+// open appends an item. The clients append and later address items by position,
+// so the wire index must be the next position.
+func (a *clientAccumulator) open(index any, item clientItem) {
+	if key := oracleBracketKey(index); key != fmt.Sprint(len(a.items)) {
+		a.fail("index %q opened at position %d", key, len(a.items))
 	}
-	a.byIndex[index] = name + ":" + args
+	a.items = append(a.items, item)
 }
 
-func (a *localToolAccumulator) failures() []string {
-	var out []string
-	for i := 0; i < len(a.byIndex); i++ {
-		value, ok := a.byIndex[i]
-		if !ok {
-			out = append(out, fmt.Sprintf("sparse accumulator slot %d", i))
+// at returns the open item a frame addresses by position.
+func (a *clientAccumulator) at(index any) *clientItem {
+	key := oracleBracketKey(index)
+	for i := range a.items {
+		if fmt.Sprint(i) == key && !a.items[i].closed {
+			return &a.items[i]
+		}
+	}
+	a.fail("index %q addresses no open item", key)
+	return &clientItem{}
+}
+
+func (a *clientAccumulator) addResponses(f emittedFrame) {
+	index := f.Decoded["output_index"]
+	item, _ := f.Decoded["item"].(map[string]any)
+	switch f.Type {
+	case "response.output_item.added":
+		a.open(index, clientItem{tool: item["type"] == "function_call", name: fmt.Sprint(item["name"])})
+	case "response.function_call_arguments.delta":
+		delta, _ := f.Decoded["delta"].(string)
+		a.at(index).args += delta
+	case "response.function_call_arguments.done":
+		// The done frame carries the whole value; a call that streamed no
+		// fragment is materialized from it.
+		whole, _ := f.Decoded["arguments"].(string)
+		if call := a.at(index); call.args == "" {
+			call.args = whole
+		} else if call.args != whole {
+			a.fail("arguments done %q differ from accumulated %q", whole, call.args)
+		}
+	case "response.output_item.done":
+		a.at(index).closed = true
+	}
+}
+
+func (a *clientAccumulator) addMessages(f emittedFrame) {
+	index := f.Decoded["index"]
+	switch f.Type {
+	case "content_block_start":
+		block, _ := f.Decoded["content_block"].(map[string]any)
+		a.open(index, clientItem{tool: block["type"] == "tool_use", name: fmt.Sprint(block["name"])})
+	case "content_block_delta":
+		block := a.at(index)
+		if delta, _ := f.Decoded["delta"].(map[string]any); delta["type"] == "input_json_delta" {
+			fragment, _ := delta["partial_json"].(string)
+			block.args += fragment
+		}
+	case "content_block_stop":
+		a.at(index).closed = true
+	}
+}
+
+func (a *clientAccumulator) addGemini(f emittedFrame) {
+	candidates, _ := f.Decoded["candidates"].([]any)
+	for _, candidate := range candidates {
+		c, _ := candidate.(map[string]any)
+		content, _ := c["content"].(map[string]any)
+		parts, _ := content["parts"].([]any)
+		for _, part := range parts {
+			p, _ := part.(map[string]any)
+			call, ok := p["functionCall"].(map[string]any)
+			if !ok {
+				continue
+			}
+			args, err := json.Marshal(call["args"])
+			if err != nil {
+				a.fail("function call args: %v", err)
+			}
+			a.items = append(a.items, clientItem{tool: true, name: fmt.Sprint(call["name"]), args: string(args), closed: true})
+		}
+	}
+}
+
+// checkClientWireShapes assembles a trace as the client dialect's accumulator
+// would and returns the assembled tool calls and every failure mode hit.
+func checkClientWireShapes(client ClientProtocol, trace emittedTrace) (calls []clientItem, failures []string) {
+	acc := &clientAccumulator{}
+	terminal := false
+	for _, f := range trace.Frames {
+		if terminal {
+			acc.fail("frame %q emitted after terminal", f.Type)
+		}
+		terminal = terminal || emittedTerminalLabel(f) != ""
+		switch client {
+		case ClientResponses:
+			acc.addResponses(f)
+		case ClientMessages:
+			acc.addMessages(f)
+		case ClientGemini:
+			acc.addGemini(f)
+		}
+	}
+	if !terminal {
+		acc.fail("no client-visible terminal")
+	}
+	for _, item := range acc.items {
+		if !item.closed {
+			acc.fail("item %q never closed", item.name)
+		}
+		if !item.tool {
 			continue
 		}
-		parts := strings.SplitN(value, ":", 2)
-		if len(parts) == 2 {
-			if _, err := strconv.Unquote(parts[1]); err != nil {
-				// Raw JSON objects are not quoted strings; validate them directly.
-				var obj map[string]any
-				if json.Unmarshal([]byte(parts[1]), &obj) != nil {
-					out = append(out, fmt.Sprintf("tool %s arguments are not JSON: %q", parts[0], parts[1]))
-				}
-			}
+		var object map[string]any
+		if err := json.Unmarshal([]byte(item.args), &object); err != nil || object == nil {
+			acc.fail("tool %s arguments are not a JSON object: %q", item.name, item.args)
 		}
+		calls = append(calls, item)
 	}
-	return append(out, a.clamped...)
+	return calls, acc.failures
 }
 
 // TestOfficialClientWireShapes drives all 56 production vectors and checks the
@@ -63,106 +159,102 @@ func (a *localToolAccumulator) failures() []string {
 func TestOfficialClientWireShapes(t *testing.T) {
 	for _, v := range oracleVectors() {
 		t.Run(v.direction+"/"+v.feature, func(t *testing.T) {
-			trace := driveConverter(t, oracleConverter(t, oracleDirectionForName(v.direction)), v)
-			acc := &localToolAccumulator{byIndex: map[int]string{}}
-			pending := map[string]localPending{}
-			seenTerminal := false
-			for _, f := range trace.Frames {
-				if seenTerminal {
-					t.Fatalf("frame %q emitted after terminal", f.Type)
-				}
-				if emittedTerminalLabel(f) != "" {
-					seenTerminal = true
-				}
-				if f.Type == "content_block_start" || f.Type == "response.output_item.added" {
-					if oracleBracketKey(f.Decoded["index"]) == "" && oracleItemKey(f) == "" {
-						t.Fatalf("bracket frame %q has no identity", f.Type)
-					}
-				}
-				// Official accumulators assemble a tool call over several
-				// events: item.added carries identity and name, then
-				// function_call_arguments.delta fragments accumulate, and
-				// .done commits the JSON. Validate the ASSEMBLED result.
-				if f.Type == "response.output_item.added" {
-					if item, ok := f.Decoded["item"].(map[string]any); ok {
-						if ft, _ := item["type"].(string); ft == "function_call" {
-							index, _ := f.Decoded["output_index"].(json.Number)
-							n, _ := strconv.Atoi(index.String())
-							id := fmt.Sprint(item["id"])
-							pending[id] = localPending{index: n, name: fmt.Sprint(item["name"])}
-						}
-					}
-				}
-				if f.Type == "response.function_call_arguments.delta" {
-					id, _ := f.Decoded["item_id"].(string)
-					delta, _ := f.Decoded["delta"].(string)
-					if p, ok := pending[id]; ok {
-						p.args += delta
-						pending[id] = p
-					}
-				}
-				if f.Type == "response.function_call_arguments.done" {
-					id, _ := f.Decoded["item_id"].(string)
-					if p, ok := pending[id]; ok {
-						args := p.args
-						if args == "" {
-							// A zero-argument call is materialized as "{}" on the
-							// done frame; accumulators must never see "" at commit.
-							args, _ = f.Decoded["arguments"].(string)
-						}
-						acc.add(p.index, p.name, args)
-						delete(pending, id)
-					}
-				}
+			d := oracleDirectionForName(v.direction)
+			trace := driveConverter(t, oracleConverter(t, d), v)
+			calls, failures := checkClientWireShapes(d.client, trace)
+			if len(failures) != 0 {
+				t.Fatalf("client accumulator failure modes: %v", failures)
 			}
-			if !seenTerminal {
-				t.Fatal("vector emitted no client-visible terminal")
+			if want := len(sourceToolIDs(v)); len(calls) != want {
+				t.Fatalf("client assembled %d tool calls, want %d: %+v", len(calls), want, calls)
 			}
-			if failures := acc.failures(); len(failures) != 0 {
-				t.Fatalf("local accumulator failure modes: %v", failures)
+			if v.feature == "zero_arg_tool" && calls[0].args != "{}" {
+				t.Fatalf("zero-argument call assembled %q", calls[0].args)
 			}
 		})
 	}
 }
 
-// TestOfficialClientWireMutants verifies that corrupting the wire shapes the
-// accumulator depends on is detected: sparse indices, empty arguments and a
-// missing terminal each fail the named check.
+// TestOfficialClientWireMutants corrupts real emitted traces in each client
+// dialect and requires checkClientWireShapes to name the failure.
 func TestOfficialClientWireMutants(t *testing.T) {
-	cases := []struct {
-		name     string
-		mutate   func(*localToolAccumulator)
-		detector string
-		check    func(*localToolAccumulator) []string
-	}{
-		{
-			name: "sparse_tool_index", detector: "clamped",
-			mutate: func(a *localToolAccumulator) { a.add(4, "f", `{}`) },
-			check:  func(a *localToolAccumulator) []string { return a.clamped },
-		},
-		{
-			name: "empty_tool_arguments", detector: "not JSON",
-			mutate: func(a *localToolAccumulator) { a.add(0, "f", "") },
-			check:  func(a *localToolAccumulator) []string { return a.failures() },
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			acc := &localToolAccumulator{byIndex: map[int]string{}}
-			if got := tc.check(acc); len(got) != 0 {
-				t.Fatalf("clean accumulator already fails: %v", got)
-			}
-			tc.mutate(acc)
-			got := tc.check(acc)
-			found := false
-			for _, failure := range got {
-				if strings.Contains(failure, tc.detector) {
-					found = true
+	set := func(typ, key string, value any) func(*emittedTrace) {
+		return func(tr *emittedTrace) {
+			for i := range tr.Frames {
+				if tr.Frames[i].Type == typ {
+					tr.Frames[i].Decoded[key] = value
 				}
 			}
-			if !found {
-				t.Fatalf("mutant not caught by %s: %v", tc.detector, got)
+		}
+	}
+	drop := func(typ string) func(*emittedTrace) {
+		return func(tr *emittedTrace) {
+			tr.Frames = slices.DeleteFunc(tr.Frames, func(f emittedFrame) bool { return f.Type == typ })
+		}
+	}
+	dropTerminal := func(tr *emittedTrace) {
+		tr.Frames = slices.DeleteFunc(tr.Frames, func(f emittedFrame) bool { return emittedTerminalLabel(f) != "" })
+	}
+	geminiArgs := func(value any) func(*emittedTrace) {
+		return func(tr *emittedTrace) {
+			for i := range tr.Frames {
+				replaceGeminiArgs(tr.Frames[i].Decoded, value)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		direction string
+		feature   string
+		mutate    func(*emittedTrace)
+		want      string
+	}{
+		{"responses_sparse_index", "responses_chat", "parallel_tools", set("response.output_item.added", "output_index", json.Number("4")), "opened at position"},
+		{"responses_duplicate_index", "responses_chat", "parallel_tools", set("response.output_item.added", "output_index", json.Number("0")), "opened at position 1"},
+		{"responses_empty_arguments", "responses_chat", "zero_arg_tool", set("response.function_call_arguments.done", "arguments", ""), "not a JSON object"},
+		{"responses_string_arguments", "responses_chat", "zero_arg_tool", set("response.function_call_arguments.done", "arguments", `"hello"`), "not a JSON object"},
+		{"responses_raw_string_arguments", "responses_chat", "zero_arg_tool", set("response.function_call_arguments.done", "arguments", "`not json`"), "not a JSON object"},
+		{"responses_null_arguments", "responses_chat", "zero_arg_tool", set("response.function_call_arguments.done", "arguments", "null"), "not a JSON object"},
+		{"responses_done_mismatch", "responses_chat", "parallel_tools", set("response.function_call_arguments.done", "arguments", "{}"), "differ from accumulated"},
+		{"responses_unclosed_call", "responses_chat", "zero_arg_tool", drop("response.output_item.done"), "never closed"},
+		{"responses_missing_terminal", "responses_chat", "text", dropTerminal, "no client-visible terminal"},
+		{"messages_sparse_index", "messages_chat", "parallel_tools", set("content_block_start", "index", json.Number("4")), "opened at position"},
+		{"messages_lost_arguments", "messages_chat", "parallel_tools", drop("content_block_delta"), "not a JSON object"},
+		{"messages_unclosed_block", "messages_chat", "zero_arg_tool", drop("content_block_stop"), "never closed"},
+		{"messages_missing_terminal", "messages_chat", "text", dropTerminal, "no client-visible terminal"},
+		{"gemini_string_arguments", "gemini_chat", "zero_arg_tool", geminiArgs("hello"), "not a JSON object"},
+		{"gemini_null_arguments", "gemini_chat", "zero_arg_tool", geminiArgs(nil), "not a JSON object"},
+		{"gemini_missing_terminal", "gemini_chat", "text", dropTerminal, "no client-visible terminal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := oracleDirectionForName(tc.direction)
+			v := oracleVector{direction: tc.direction, feature: tc.feature}
+			v.frames, v.sentinel = oracleFrames(tc.direction, tc.feature)
+			trace := cloneEmittedTrace(driveConverter(t, oracleConverter(t, d), v))
+			if _, failures := checkClientWireShapes(d.client, trace); len(failures) != 0 {
+				t.Fatalf("clean trace already fails: %v", failures)
+			}
+			tc.mutate(&trace)
+			_, failures := checkClientWireShapes(d.client, trace)
+			if !slices.ContainsFunc(failures, func(f string) bool { return strings.Contains(f, tc.want) }) {
+				t.Fatalf("mutant not caught by %q: %v", tc.want, failures)
 			}
 		})
+	}
+}
+
+func replaceGeminiArgs(value any, args any) {
+	switch v := value.(type) {
+	case map[string]any:
+		if call, ok := v["functionCall"].(map[string]any); ok {
+			call["args"] = args
+		}
+		for _, nested := range v {
+			replaceGeminiArgs(nested, args)
+		}
+	case []any:
+		for _, nested := range v {
+			replaceGeminiArgs(nested, args)
+		}
 	}
 }

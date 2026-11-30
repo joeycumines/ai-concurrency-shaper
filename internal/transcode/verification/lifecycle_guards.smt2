@@ -9,18 +9,11 @@
 ;; The three-block bound is concrete; budget caps are parametric.
 
 (declare-const started Bool)
-(declare-const open0 Bool) (declare-const open1 Bool) (declare-const open2 Bool)
-(declare-const opened0 Bool) (declare-const opened1 Bool) (declare-const opened2 Bool)
-(declare-const closed0 Bool) (declare-const closed1 Bool) (declare-const closed2 Bool)
-(declare-const tool0 Bool) (declare-const tool1 Bool) (declare-const tool2 Bool)
 (declare-const active Int)          ; -1 = none
 (declare-const kind Int)            ; 0 none, 1 text, 2 reasoning, 3 tool
 (declare-const terminal Int)        ; 0 none, 1 success, 2 error
 (declare-const deferredFinish Bool)
-(declare-const deferredUsage Bool)
-(declare-const ord0 Int) (declare-const ord1 Int) (declare-const ord2 Int)
-(declare-const arg0 Int) (declare-const arg1 Int) (declare-const arg2 Int)
-(declare-const nextBlock Int) (declare-const nextToolOrdinal Int)
+(declare-const nextBlock Int)
 (declare-const events Int) (declare-const parts Int) (declare-const toolCalls Int)
 (declare-const stateEntries Int) (declare-const semantic Int)
 
@@ -31,13 +24,6 @@
 (assert (> CAP_ENTRIES 0)) (assert (> CAP_SEMANTIC 0))
 
 (declare-const in Int) ; input symbol: 0..11
-
-(define-fun openCount () Int (+ (ite open0 1 0) (ite open1 1 0) (ite open2 1 0)))
-(define-fun toolCount () Int (+ (ite tool0 1 0) (ite tool1 1 0) (ite tool2 1 0)))
-(define-fun toolAt ((b Int)) Bool
-  (or (and (= b 0) tool0) (and (= b 1) tool1) (and (= b 2) tool2)))
-(define-fun argAt ((b Int)) Int
-  (ite (= b 0) arg0 (ite (= b 1) arg1 arg2)))
 
 (define-fun canCharge ((e Int) (p Int) (t Int) (se Int) (sm Int)) Bool
   (and (<= (+ events e) CAP_EVENTS)

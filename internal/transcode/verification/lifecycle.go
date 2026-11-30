@@ -12,7 +12,10 @@
 // invariants the production constants bound, not the constants themselves.
 package verification
 
-import "math/bits"
+import (
+	"math/bits"
+	"slices"
+)
 
 // Abstract budget caps. These stand in for maxStreamTotalEvents,
 // maxStreamTotalParts, maxStreamToolCalls, maxStreamStateEntries and
@@ -654,7 +657,7 @@ func atMostOneTerminal(states []ModelState) bool {
 // 0..n-1 with no gaps and no duplicates, where n is the number of tool blocks
 // opened so far. This is the abstract counterpart of the production rule that
 // tool-call indices are re-based to a dense sequence rather than forwarding a
-// sparse upstream index (see stream_converters_test.go and the GEMINI.md
+// sparse upstream index (see stream_converters_test.go and the AGENTS.md
 // "tool-call identity" invariant). The check is a state invariant, so a gap or
 // a collision introduced by any transition is caught on the reachable state.
 func toolOrdinalsDense(states []ModelState) bool {
@@ -721,11 +724,13 @@ func zeroArgToolSynthesis(rel Relation, states []ModelState) bool {
 						continue
 					}
 					// This tool block was open with no argument bytes. If the
-					// transition closes it, the empty object must be emitted.
+					// transition closes it, the empty object must be emitted
+					// before the close.
 					if tr.Next.OpenMask&mask != 0 {
 						continue
 					}
-					if !containsOutput(tr.Outputs, outToolDeltaEmpty) {
+					empty := slices.Index(tr.Outputs, outToolDeltaEmpty)
+					if empty < 0 || empty > slices.Index(tr.Outputs, outBlockEnd) {
 						return false
 					}
 				}
@@ -733,15 +738,6 @@ func zeroArgToolSynthesis(rel Relation, states []ModelState) bool {
 		}
 	}
 	return true
-}
-
-func containsOutput(outputs []outputKind, want outputKind) bool {
-	for _, o := range outputs {
-		if o == want {
-			return true
-		}
-	}
-	return false
 }
 
 func withinBudget(states []ModelState) bool {

@@ -627,8 +627,9 @@ func (f *responsesStreamFSM) terminalEvent(envelope ResponseEnvelope, wantStatus
 	return nil
 }
 
-// firstOpenItem returns the id of an output item that was announced but never
-// closed by output_item.done, or "" when every observed item is closed. It is
+// firstOpenItem returns the id of the output item with the lowest output index
+// that was announced but never closed by output_item.done, or "" when every
+// observed item is closed. It is
 // shared by the FSM's completed-terminal check and by render machines that must
 // enforce the same bracket rule at an incomplete terminal (validation class 14).
 // Reasoning items auto-register as itemPhaseDone at their first summary event:
@@ -636,12 +637,16 @@ func (f *responsesStreamFSM) terminalEvent(envelope ResponseEnvelope, wantStatus
 // render side, not an open-item bracket violation, so it is deliberately not
 // reported here.
 func (f *responsesStreamFSM) firstOpenItem() string {
+	var first string
 	for itemID, item := range f.items {
-		if item.itemPhase != itemPhaseDone {
-			return itemID
+		if item.itemPhase == itemPhaseDone {
+			continue
+		}
+		if first == "" || item.outputIndex < f.items[first].outputIndex {
+			first = itemID
 		}
 	}
-	return ""
+	return first
 }
 
 // messageItem resolves a message item for part events (6/13: unknown,

@@ -94,7 +94,7 @@
 (define-fun gErrorTerminal ((x State)) Bool
   (and (= input 9) (= (s-terminal x) 0)))
 
-;; ---- Invariant with strengthening lemmas S1-S4 ----------------------------
+;; ---- Invariant with strengthening lemmas S1-S5 ----------------------------
 (define-fun S1 ((x State)) Bool
   (and (= (< (s-active x) 0) (= (openCount x) 0))
        (=> (>= (s-active x) 0)
@@ -117,6 +117,8 @@
        (= (s-toolCalls x) (toolCount x))
        (= (s-stateEntries x)
           (+ (ite (s-started x) 1 0) (+ (* 2 (openedCount x)) (toolCount x))))))
+(define-fun S5 ((x State)) Bool
+  (=> (>= (s-active x) 0) (= (= (s-kind x) 3) (toolAt x (s-active x)))))
 (define-fun Budget ((x State)) Bool
   (and (<= (s-events x) CAP_EVENTS) (<= (s-parts x) CAP_PARTS)
        (<= (s-toolCalls x) CAP_TOOLS) (<= (s-stateEntries x) CAP_ENTRIES)
@@ -156,7 +158,7 @@
        (=> (not (s-tool2 x)) (= (s-ord2 x) 0))))
 (define-fun Inv ((x State)) Bool
   (and (Domain x)
-       (S1 x) (S2 x) (S3 x) (S4 x) (Budget x)
+       (S1 x) (S2 x) (S3 x) (S4 x) (S5 x) (Budget x)
        (<= (openCount x) 1)
        (=> (= (s-terminal x) 1) (= (openCount x) 0))
        (>= (s-events x) 0) (>= (s-semantic x) 0)))
@@ -257,9 +259,9 @@
       (s-active x) (s-kind x) (s-terminal x)
       (s-deferredFinish x) (s-deferredUsage x)
       (s-ord0 x) (s-ord1 x) (s-ord2 x)
-      (ite (and (= input 3) (= (s-active x) 0)) (+ (s-arg0 x) 1) (s-arg0 x))
-      (ite (and (= input 3) (= (s-active x) 1)) (+ (s-arg1 x) 1) (s-arg1 x))
-      (ite (and (= input 3) (= (s-active x) 2)) (+ (s-arg2 x) 1) (s-arg2 x))
+      (ite (and (= input 4) (= (s-active x) 0)) (+ (s-arg0 x) 1) (s-arg0 x))
+      (ite (and (= input 4) (= (s-active x) 1)) (+ (s-arg1 x) 1) (s-arg1 x))
+      (ite (and (= input 4) (= (s-active x) 2)) (+ (s-arg2 x) 1) (s-arg2 x))
       (s-nextBlock x) (s-nextToolOrdinal x)
       (+ (s-events x) 1) (s-parts x) (s-toolCalls x) (s-stateEntries x)
       (+ (s-semantic x) 1) (s-terminals x))
@@ -322,25 +324,50 @@
 (check-sat)
 (pop)
 
-;; ---- Q_SYNTHESIS: zero-arg tool closure emits "{}" -----------------------
-;; The label is a transition fact, not a state fact. We prove it per rule by
-;; asserting a closure of a zero-arg tool and asking z3 to exhibit a state
-;; where the rule's emitted set would omit the empty-object synthesis. The
-;; rule definitions always emit it (block_end / switch_block), so the query
-;; is unsat when the guard and closure condition hold.
+;; ---- Q_ARGS: argument registers count tool deltas and nothing else ---------
+(echo "Q_ARGS: expect unsat")
+(push)
+(declare-const b Int)
+(assert (and (>= input 0) (<= input 11)))
+(assert (and (>= b 0) (<= b 2)))
+(assert (Inv s))
+(assert (gDeltaSameBlock s))
+(assert (not (= (argAt (stepUpdate s) b)
+                (+ (argAt s b) (ite (and (= input 4) (= b (s-active s))) 1 0)))))
+(check-sat)
+(pop)
+
+;; ---- First two emitted outputs, in order, for every rule ------------------
+;; Labels: 0 none, 1 start, 2 block_start, 3 tool_start, 4 delta,
+;; 5 tool_delta_empty, 6 block_end, 7 deferred, 8 success, 9 error, 10 reject.
+(define-fun closesEmptyTool ((x State)) Bool
+  (and (= (s-kind x) 3) (= (argAt x (s-active x)) 0)))
+(define-fun openLabel () Int (ite (= input 3) 3 2))
+(define-fun out1 ((x State)) Int
+  (ite (gStart x) 1
+  (ite (gOpenBlock x) openLabel
+  (ite (gSwitchBlock x) (ite (closesEmptyTool x) 5 6)
+  (ite (gDeltaSameBlock x) 4
+  (ite (gBlockEnd x) (ite (closesEmptyTool x) 5 6)
+  (ite (or (gDeferFinish x) (gDeferUsage x)) 7
+  (ite (or (gEofRelease x) (gExplicitSuccess x)) 8
+  (ite (gErrorTerminal x) 9 10)))))))))
+(define-fun out2 ((x State)) Int
+  (ite (gSwitchBlock x) (ite (closesEmptyTool x) 6 openLabel)
+  (ite (and (gBlockEnd x) (closesEmptyTool x)) 6 0)))
+
+;; ---- Q_SYNTHESIS: closing a zero-argument tool emits "{}" first -----------
+;; For any transition after which an open tool block with no argument bytes is
+;; no longer open, the emitted sequence starts tool_delta_empty, block_end.
 (echo "Q_SYNTHESIS: expect unsat")
 (push)
+(declare-const b Int)
 (assert (and (>= input 0) (<= input 11)))
+(assert (and (>= b 0) (<= b 2)))
 (assert (Inv s))
-(assert (or
-  (and (gBlockEnd s) (>= (s-active s) 0)
-       (toolAt s (s-active s)) (= (argAt s (s-active s)) 0))
-  (and (gSwitchBlock s) (>= (s-active s) 0)
-       (toolAt s (s-active s)) (= (argAt s (s-active s)) 0))))
-;; The update closes that block; the emitted label is by definition the pair
-;; (tool_delta_empty, block_end) on both paths. Asserting the contrary is
-;; unsatisfiable, which is exactly the property the Go mutants violate.
-(assert (not (and (toolAt s (s-active s)) (= (argAt s (s-active s)) 0))))
+(assert (and (openAt s b) (toolAt s b) (= (argAt s b) 0)))
+(assert (not (openAt (stepUpdate s) b)))
+(assert (not (and (= (out1 s) 5) (= (out2 s) 6))))
 (check-sat)
 (pop)
 

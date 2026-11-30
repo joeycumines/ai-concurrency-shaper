@@ -641,26 +641,48 @@ $(addprefix $(GO_TARGET_PREFIX)test.,$(GO_MODULE_SLUGS_NO_PACKAGES)): $(GO_TARGE
 
 # proof-integration: run the deterministic transcoding proof simulator and
 # the conditionally-enabled external proofs (Quint/TLC and Z3).
+# PROOF_TEST_ARGS appends test binary flags, e.g. -require-external-tools.
+
+PROOF_TEST_ARGS ?=
 
 .PHONY: $(GO_TARGET_PREFIX)proof-integration
 $(GO_TARGET_PREFIX)proof-integration: $(GO_TARGET_PREFIX)build
-	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) -timeout=90m ./internal/transcode -args --integration
+	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) -timeout=90m ./internal/transcode -args --integration $(PROOF_TEST_ARGS)
 
 # proof-external: run only the external tool proofs (Quint/TLC and Z3).
 # Requires quint, z3 and java on PATH; skips with a visible notice when absent.
 
 .PHONY: $(GO_TARGET_PREFIX)proof-external
 $(GO_TARGET_PREFIX)proof-external: $(GO_TARGET_PREFIX)build
-	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) ./internal/transcode -run 'TestIntegrationExternal' -args --integration
+	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) ./internal/transcode -run 'TestIntegrationExternal' -args --integration $(PROOF_TEST_ARGS)
 
-# proof-coverage: validate the 100% behavior ledger and production mutation harness.
-# Requires the gitignored scratch/coverage-ledger.json generated from the production tree.
+# proof-mutation: run the hand-written production mutants.
+# proof-mutation-generated: run operator-generated mutants of the converters.
+# MUTATE_ARGS appends flags to either, e.g. -changed main or -results <file>.
+
+MUTATE_ARGS ?=
+GO_MUTATE := $(GO) -C . run $(GO_FLAGS) ./internal/transcode/verification/mutate -root .
+GO_MUTATE_TABLE := internal/transcode/verification/mutate/mutations.json
+GO_MUTATE_GENERATE := internal/transcode,internal/transcode/wire,internal/transcode/wire/anthropicmessages,internal/transcode/wire/geminigeneratecontent,internal/transcode/wire/openaichat,internal/transcode/wire/openairesponses
+
+.PHONY: $(GO_TARGET_PREFIX)proof-mutation
+$(GO_TARGET_PREFIX)proof-mutation: $(GO_TARGET_PREFIX)build
+	$(GO_MUTATE) -table $(GO_MUTATE_TABLE) $(MUTATE_ARGS)
+
+.PHONY: $(GO_TARGET_PREFIX)proof-mutation-generated
+$(GO_TARGET_PREFIX)proof-mutation-generated: $(GO_TARGET_PREFIX)build
+	$(GO_MUTATE) -generate $(GO_MUTATE_GENERATE) $(MUTATE_ARGS)
+
+# proof-coverage: validate a behavior ledger, then run the mutants.
+# The ledger is not part of the repository; name it with COVERAGE_LEDGER=<path>.
+
+COVERAGE_LEDGER ?=
 
 .PHONY: $(GO_TARGET_PREFIX)proof-coverage
 $(GO_TARGET_PREFIX)proof-coverage: $(GO_TARGET_PREFIX)build
-	$(GO) -C . build -o /tmp/coveragecheck ./internal/transcode/verification/coveragecheck
-	COVERAGE_REPO_ROOT=. /tmp/coveragecheck scratch/coverage-ledger.json --require-covered
-	$(GO) -C . test $(GO_FLAGS) $(GO_TEST_FLAGS) -timeout=240m ./internal/transcode -run 'TestIntegrationProductionMutationHarness' -args --integration
+	$(if $(COVERAGE_LEDGER),,$(error COVERAGE_LEDGER=<path to the behavior ledger> is required))
+	$(GO) -C . run $(GO_FLAGS) ./internal/transcode/verification/coveragecheck -root . -require-covered $(COVERAGE_LEDGER)
+	$(MAKE) $(GO_TARGET_PREFIX)proof-mutation
 
 # cover, cover.<go module slug>
 

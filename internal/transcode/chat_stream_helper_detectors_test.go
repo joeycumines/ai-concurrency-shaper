@@ -1,15 +1,12 @@
 package transcode
 
-import (
-	"encoding/json"
-	"testing"
-)
+import "testing"
 
-// Narrow behavioral detectors for A1 helper functions. These observe the
+// Narrow behavioral detectors for chat stream helper functions. These observe the
 // helper output directly so a production mutation of that helper cannot hide
 // behind a coarse end-to-end test.
 
-func TestA1StreamItemHelpers(t *testing.T) {
+func TestStreamItemHelpers(t *testing.T) {
 	message := &ResponsesOutputMessage{ID: "msg_1", Type: "message"}
 	call := &ResponsesFunctionCallOutputItem{ID: "fc_1", Type: "function_call", CallID: "call_1"}
 	reasoning := &ResponsesReasoningOutputItem{ID: "rs_1", Type: "reasoning"}
@@ -54,7 +51,7 @@ func TestA1StreamItemHelpers(t *testing.T) {
 	}
 }
 
-func TestA1ChatStateHelpers(t *testing.T) {
+func TestChatStateHelpers(t *testing.T) {
 	policy := permissiveLossPolicy()
 	policy.Allowed[FeatureLogprobs] = struct{}{}
 	policy.Allowed[FeatureUsageCacheReadUnknown] = struct{}{}
@@ -62,12 +59,9 @@ func TestA1ChatStateHelpers(t *testing.T) {
 		testStreamContext(), policy, ChatCapabilities{},
 		"resp_h", "m", 1, nil,
 	)
-	if state == nil || state.ctx == nil || false {
+	if state == nil || state.ctx == nil {
 		t.Fatal("constructor left required state fields nil")
 	}
-	chunk := chatChunk(t, ChatStreamDelta{Content: new("x")}, nil)
-	_ = chunk
-
 	if err := state.chargeIdentity(1); err != nil {
 		t.Fatalf("chargeIdentity: %v", err)
 	}
@@ -101,5 +95,4 @@ func TestA1ChatStateHelpers(t *testing.T) {
 	if !reportHasAny(&state.report, FeatureUsageCacheReadUnknown) {
 		t.Fatal("unknown usage components loss was not recorded")
 	}
-	_ = json.Number("") // keep encoding/json referenced for future wire assertions
 }

@@ -68,10 +68,9 @@ func TestComposedSignatureCaptureThenReplay(t *testing.T) {
 	}
 }
 
-// Multi-turn chain under the signature store's bound: an oversized token is
-// never stored, and a miss surfaces the documented named loss rather than a
-// fabricated signature. The capacity/TTL/depth bounds themselves have
-// dedicated tests in continuity_test.go and geminisignatures_test.go.
+// A signature-store miss surfaces the documented named loss rather than a
+// fabricated signature. The store's size, capacity and TTL bounds have
+// dedicated tests in geminisignatures_test.go.
 func TestComposedSignatureMissSurfacesNamedLoss(t *testing.T) {
 	store := NewGeminiSignatureStore(GeminiSignatureConfig{Capacity: 16, TTL: time.Hour})
 	request := baseUserRequest()

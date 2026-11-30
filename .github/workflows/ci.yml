@@ -34,6 +34,7 @@ jobs:
 
   proof:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
         with:
@@ -58,4 +59,6 @@ jobs:
           test -n "$QUINT_VERSION"
           npm install -g "@informalsystems/quint@$QUINT_VERSION"
 
-      - run: make proof-integration
+      - run: make proof-integration PROOF_TEST_ARGS=-require-external-tools
+
+      - run: make proof-mutation

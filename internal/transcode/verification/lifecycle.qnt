@@ -55,8 +55,6 @@ module lifecycle {
     lastInput: "start", lastOut: Set(), lastClosed: -1
   }
 
-  val rejectTransition = { lastInput: "start", lastOut: Set("reject"), lastClosed: -1 }
-
   def ord(s: State, b: int): int = {
     if (b == 0) s.ord0 else if (b == 1) s.ord1 else s.ord2
   }

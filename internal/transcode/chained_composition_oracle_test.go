@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -11,11 +12,10 @@ import (
 // no caller booleans deciding a preservation gate — facts come from the
 // emitted bytes and the converters' real ConversionReports.
 //
-// This is the repo-side implementation of the applicable chained-transcoding
-// scope from scratch/chained-transcoding-scope.md: isloss's two-hop-only
-// findings and LLM-Rosetta's strip-mode non-identity mean a chain must be
-// scored per hop AND end-to-end rather than assuming composition preserves
-// what each hop preserved.
+// isloss's two-hop-only findings and LLM-Rosetta's strip-mode non-identity mean
+// a chain must be scored per hop AND end-to-end rather than assuming
+// composition preserves what each hop preserved (see "Chained transcoding and
+// official-client scope" in docs/transcoding-contract-matrix.md).
 
 type chainPair struct {
 	first  oracleDirection
@@ -55,25 +55,32 @@ func chainEmittedAsSource(trace emittedTrace) []SSEEvent {
 	return out
 }
 
-// chainFacts records the preservation facts of one hop, derived from emitted
-// bytes only. The four effect classes follow isloss Table 26: Carry (fact
-// present in both input and output), Inject (new fact absent from input),
-// Accumulate (numeric/byte growth), Cancel (fact dropped).
+// chainFacts records the facts a stream carries, derived from wire bytes only.
 type chainFacts struct {
 	textTokens   []string
 	toolIDs      []string
+	usage        emittedUsage
 	terminalHits []string
 	violations   []string
-	report       *ConversionReport
+}
+
+// factsFromSource reads the facts the original upstream stream carried, which
+// is what the far end of the chain must be compared with.
+func factsFromSource(v oracleVector) chainFacts {
+	facts := chainFacts{textTokens: sourceTextTokens(v), toolIDs: sourceToolIDs(v)}
+	if v.feature == "finish_usage" {
+		facts.usage = emittedUsage{input: "5", output: "2", total: "7"}
+	}
+	return facts
 }
 
 func factsFromTrace(trace emittedTrace, client ClientProtocol) chainFacts {
 	return chainFacts{
 		textTokens:   emittedTextTokens(trace, client),
 		toolIDs:      emittedToolIDs(trace),
+		usage:        finalEmittedUsage(trace),
 		terminalHits: append([]string(nil), trace.TerminalHits...),
 		violations:   checkEmittedBrackets(trace),
-		report:       trace.Report,
 	}
 }
 
@@ -114,37 +121,79 @@ func sameFirstOccurrenceOrder(a, b []string) bool {
 	return true
 }
 
-// classifyChainEffects reports which effect classes a chain exhibits. An
-// end-to-end fact absent from both hop outputs is a two-hop-only finding,
-// named as required by isloss Table 26's Carry/Inject/Accumulate/Cancel split.
-func classifyChainEffects(first, second, endToEnd chainFacts) []string {
+// classifyChainEffects compares the original source with the final hop's
+// output and names each fact's effect class, following isloss Table 26: carry
+// (preserved), inject (new), accumulate (grown) or cancel (dropped).
+func classifyChainEffects(source, final chainFacts) []string {
 	var effects []string
-	if len(first.toolIDs) > 0 && len(second.toolIDs) > 0 && len(endToEnd.toolIDs) > 0 {
-		effects = append(effects, "carry:tool_identity")
-	}
-	if len(first.toolIDs) == 0 && len(endToEnd.toolIDs) > 0 {
-		effects = append(effects, "inject:tool_identity")
-	}
-	if len(endToEnd.textTokens) > len(second.textTokens) {
+	srcText, gotText := strings.Join(source.textTokens, ""), strings.Join(final.textTokens, "")
+	switch {
+	case srcText == gotText && srcText != "":
+		effects = append(effects, "carry:text")
+	case srcText == "" && gotText != "":
+		effects = append(effects, "inject:text")
+	case len(gotText) > len(srcText):
 		effects = append(effects, "accumulate:text")
-	}
-	if len(second.textTokens) > 0 && len(endToEnd.textTokens) == 0 {
+	case srcText != gotText:
 		effects = append(effects, "cancel:text")
 	}
-	// A two-hop-only finding: the composed converter (hop 2) records a loss
-	// that hop 1 did not. The chain's source is hop 1's emitted wire, so a
-	// loss appearing only at hop 2 is attributable to the composed path, not
-	// to the original source fixture. This is the repo's analogue of isloss
-	// Table 26's two-hop-only class and is reachable (e.g. a lossy renderer
-	// in the second dialect).
-	if first.report != nil && second.report != nil {
-		for _, feature := range []Feature{FeatureToolResultErrorStatus, FeatureProviderReasoningText, FeatureUsageUnknown} {
-			if !reportHasAny(first.report, feature) && reportHasAny(second.report, feature) {
-				effects = append(effects, "two_hop_only:"+string(feature))
-			}
+
+	for _, id := range final.toolIDs {
+		if !slices.Contains(source.toolIDs, id) {
+			effects = append(effects, "inject:tool_identity")
+			break
+		}
+	}
+	for _, id := range source.toolIDs {
+		if !slices.Contains(final.toolIDs, id) {
+			effects = append(effects, "cancel:tool_identity")
+			break
+		}
+	}
+	if len(source.toolIDs) != 0 && slices.Equal(source.toolIDs, final.toolIDs) {
+		effects = append(effects, "carry:tool_identity")
+	} else if len(source.toolIDs) == len(final.toolIDs) && len(source.toolIDs) != 0 {
+		effects = append(effects, "reorder:tool_identity")
+	}
+
+	if source.usage != (emittedUsage{}) {
+		want, got := source.usage, final.usage
+		if got.total == "" {
+			want.total = "" // the Messages dialect has no total member
+		}
+		if got == want {
+			effects = append(effects, "carry:usage")
+		} else {
+			effects = append(effects, "cancel:usage")
 		}
 	}
 	return effects
+}
+
+// unnamedChainEffects returns the effects that change a fact without any hop's
+// ConversionReport naming the loss. When both hops passed their own checks,
+// such an effect is visible only end-to-end and is a silent two-hop loss. Text
+// and tool identity have no sanctioned loss on these feature families.
+func unnamedChainEffects(effects []string, reports ...*ConversionReport) []string {
+	var out []string
+	for _, effect := range effects {
+		if strings.HasPrefix(effect, "carry:") {
+			continue
+		}
+		if effect == "cancel:usage" && slices.ContainsFunc(reports, func(r *ConversionReport) bool {
+			return reportHasAny(r, FeatureUsageUnknown)
+		}) {
+			continue
+		}
+		out = append(out, "two_hop_only:"+effect)
+	}
+	return out
+}
+
+// chainCarry names the effect each feature family must exhibit end-to-end.
+var chainCarry = map[string]string{
+	"text": "carry:text", "zero_arg_tool": "carry:tool_identity",
+	"parallel_tools": "carry:tool_identity", "finish_usage": "carry:usage",
 }
 
 // TestChainedCompositionOracle drives every legal two-hop pair through two
@@ -173,17 +222,17 @@ func TestChainedCompositionOracle(t *testing.T) {
 					t.Fatalf("hop 2 (%s/%s) violations: %v", pair.second.name, feature, violations)
 				}
 
-				effects := classifyChainEffects(firstFacts, secondFacts, factsFromTrace(second, pair.second.client))
-				for _, effect := range effects {
-					if strings.HasPrefix(effect, "two_hop_only:") {
-						// A two-hop-only effect is legitimate ONLY when the
-						// composed converter names it in its ConversionReport.
-						// An unlabeled effect is a silent loss and fails here.
-						key := strings.TrimPrefix(effect, "two_hop_only:")
-						if !reportHasAny(second.Report, Feature(key)) {
-							t.Fatalf("unnamed two-hop-only loss: %s", effect)
-						}
-					}
+				effects := classifyChainEffects(factsFromSource(v), secondFacts)
+				if unnamed := unnamedChainEffects(effects, first.Report, second.Report); len(unnamed) != 0 {
+					t.Fatalf("end-to-end (%s) changes no report names: %v", feature, unnamed)
+				}
+				// A Messages stream opens with the zero message_start usage that
+				// hop 1 names as usage_unknown; hop 2 reads its input count from
+				// there, so on those chains the named cancellation is expected.
+				named := feature == "finish_usage" && pair.second.upstream == UpstreamMessages &&
+					slices.Contains(effects, "cancel:usage")
+				if !named && !slices.Contains(effects, chainCarry[feature]) {
+					t.Fatalf("end-to-end (%s) effects %v, want %s", feature, effects, chainCarry[feature])
 				}
 			})
 		}
@@ -199,6 +248,9 @@ type chainMutant struct {
 	feature  string
 	mutate   func(*emittedTrace)
 	detector string
+	// endToEnd marks a mutant scored against the original source rather than
+	// against the second hop's own input.
+	endToEnd bool
 }
 
 func chainMutants() []chainMutant {
@@ -232,6 +284,56 @@ func chainMutants() []chainMutant {
 				tr.Frames = append(tr.Frames, f)
 			},
 		},
+		{
+			name: "chain_effect_cancel_text", feature: "text", detector: "two_hop_only:cancel:text", endToEnd: true,
+			mutate: func(tr *emittedTrace) { tr.Frames = nil },
+		},
+		{
+			name: "chain_effect_accumulate_text", feature: "text", detector: "two_hop_only:accumulate:text", endToEnd: true,
+			mutate: func(tr *emittedTrace) {
+				for i, f := range tr.Frames {
+					if f.Type == "content_block_delta" {
+						tr.Frames = slices.Insert(tr.Frames, i, f)
+						return
+					}
+				}
+			},
+		},
+		{
+			name: "chain_effect_inject_text", feature: "zero_arg_tool", detector: "two_hop_only:inject:text", endToEnd: true,
+			mutate: func(tr *emittedTrace) {
+				tr.Frames = append(tr.Frames, emittedFrame{Type: "content_block_delta", Decoded: map[string]any{
+					"delta": map[string]any{"type": "text_delta", "text": "injected"},
+				}})
+			},
+		},
+		{
+			name: "chain_effect_inject_tool", feature: "zero_arg_tool", detector: "two_hop_only:inject:tool_identity", endToEnd: true,
+			mutate: func(tr *emittedTrace) {
+				tr.Frames = append(tr.Frames, emittedFrame{Type: "content_block_start", Decoded: map[string]any{
+					"content_block": map[string]any{"type": "tool_use", "id": "call_injected"},
+				}})
+			},
+		},
+		{
+			name: "chain_effect_cancel_tool", feature: "parallel_tools", detector: "two_hop_only:cancel:tool_identity", endToEnd: true,
+			mutate: func(tr *emittedTrace) {
+				tr.Frames = slices.DeleteFunc(tr.Frames, func(f emittedFrame) bool { return frameToolID(f) == "call_b" })
+			},
+		},
+		{
+			name: "chain_effect_reorder_tool", feature: "parallel_tools", detector: "two_hop_only:reorder:tool_identity", endToEnd: true,
+			mutate: func(tr *emittedTrace) { slices.Reverse(tr.Frames) },
+		},
+		{
+			name: "chain_effect_cancel_usage", feature: "finish_usage", detector: "two_hop_only:cancel:usage", endToEnd: true,
+			mutate: func(tr *emittedTrace) {
+				tr.Report = nil
+				for i := range tr.Frames {
+					deleteKeys(tr.Frames[i].Decoded, "usage")
+				}
+			},
+		},
 	}
 }
 
@@ -260,6 +362,9 @@ func TestIntegrationChainMutants(t *testing.T) {
 			m.mutate(&mutated)
 			mutatedFacts := factsFromTrace(mutated, pair.second.client)
 			got := checkChainPreservation(secondV, mutated, mutatedFacts)
+			if m.endToEnd {
+				got = unnamedChainEffects(classifyChainEffects(factsFromSource(seedVector), mutatedFacts), first.Report, mutated.Report)
+			}
 			found := false
 			for _, violation := range got {
 				if strings.HasPrefix(violation, m.detector) {

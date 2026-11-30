@@ -171,6 +171,19 @@ func mutants() []mutant {
 			detector: "zero_arg_tool_synthesis",
 		},
 		{
+			// The synthesized "{}" arrives after the block it belongs to has
+			// already closed.
+			name: "braces_after_block_end",
+			relation: func(s ModelState, in inputKind) []Transition {
+				tr := CorrectRelation(s, in)[0]
+				if len(tr.Outputs) > 1 && tr.Outputs[0] == outToolDeltaEmpty {
+					tr.Outputs[0], tr.Outputs[1] = tr.Outputs[1], tr.Outputs[0]
+				}
+				return []Transition{tr}
+			},
+			detector: "zero_arg_tool_synthesis",
+		},
+		{
 			name: "exceed_budget",
 			relation: func(s ModelState, in inputKind) []Transition {
 				tr := CorrectRelation(s, in)[0]

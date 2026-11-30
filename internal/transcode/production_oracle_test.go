@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,11 +29,7 @@ var integrationFlag = flag.Bool("integration", false, "run the full transcode st
 
 func TestMain(m *testing.M) {
 	flag.Parse()
-	code := m.Run()
-	if *integrationFlag && code == 0 {
-		fmt.Println("integration: simulator completed")
-	}
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
 // ---------------------------------------------------------------------------
@@ -452,6 +449,12 @@ var terminalEventTypes = map[string]bool{
 	"response.failed": true, "error": true, "message_stop": true,
 }
 
+// isErrorTerminal reports whether a terminal label ends the stream with an
+// error. An error may cut an open block; a success terminal may not.
+func isErrorTerminal(label string) bool {
+	return label == "error" || label == "response.failed" || label == "gemini.error"
+}
+
 func decodeEmittedFrame(t testing.TB, v oracleVector, f frameEvent) emittedFrame {
 	t.Helper()
 	if f.Type == "" && v.direction != "gemini_chat" && v.direction != "gemini_responses" && v.direction != "gemini_messages" {
@@ -518,11 +521,15 @@ func driveConverter(t testing.TB, converter frameConverter, v oracleVector) emit
 
 // emittedTerminalLabel names a terminal frame in every emitted dialect. SSE
 // dialects carry an event name; Gemini chunks are data-only, so their terminal
-// is the candidate that carries a non-empty finishReason. Without this branch
+// is the candidate that carries a non-empty finishReason, or an error frame.
+// Without these branches
 // the single-terminal invariant is vacuous on all 21 Gemini-client vectors.
 func emittedTerminalLabel(f emittedFrame) string {
 	if terminalEventTypes[f.Type] {
 		return f.Type
+	}
+	if _, ok := f.Decoded["error"].(map[string]any); ok && f.Type == "" {
+		return "gemini.error"
 	}
 	candidates, ok := f.Decoded["candidates"].([]any)
 	if !ok {
@@ -620,8 +627,8 @@ func oracleItemKey(f emittedFrame) string {
 // bracket-discipline properties to EMITTED client frames. The two dialects
 // with explicit brackets are covered: Anthropic content_block_start/stop
 // (indexed) and Responses output_item.added/done plus content_part.added/done
-// (keyed by item id and content index). A terminal may not be emitted with an
-// open bracket, a close may not target an unopened bracket, no bracket may
+// (keyed by item id and content index). A non-error terminal may not be emitted
+// with an open bracket, a close may not target an unopened bracket, no bracket may
 // open after a terminal, and a bracket frame with no usable identity is a
 // violation rather than a silent skip. Gemini client chunks carry no bracket
 // lifecycle — the FSM terminal gate guards that direction upstream; the
@@ -701,8 +708,11 @@ func checkEmittedBrackets(trace emittedTrace) []string {
 				delete(parts, key)
 			}
 		}
-		if emittedTerminalLabel(f) != "" {
+		if label := emittedTerminalLabel(f); label != "" {
 			terminal = true
+			if isErrorTerminal(label) {
+				continue
+			}
 			for key := range blocks {
 				out = append(out, "bracket_open_at_terminal:"+key)
 			}
@@ -721,6 +731,7 @@ func checkTraceInvariants(v oracleVector, trace emittedTrace) []string {
 	var out []string
 	out = append(out, checkEmittedBrackets(trace)...)
 	out = append(out, checkEmittedTerminals(trace)...)
+	out = append(out, checkUsageOrder(trace)...)
 	var exact struct {
 		Value int64 `json:"value"`
 	}
@@ -1238,30 +1249,14 @@ func checkProtectedFeatures(v oracleVector, trace emittedTrace) []string {
 		}
 	}
 	if v.feature == "finish_usage" {
-		found := false
-		for _, f := range trace.Frames {
-			if u, ok := f.Decoded["usage"].(map[string]any); ok {
-				for _, key := range []string{"prompt_tokens", "input_tokens"} {
-					if n, ok := u[key].(json.Number); ok && n.String() == "5" {
-						found = true
-					}
-				}
-			}
-			if resp, ok := f.Decoded["response"].(map[string]any); ok {
-				if u, ok := resp["usage"].(map[string]any); ok {
-					if n, ok := u["input_tokens"].(json.Number); ok && n.String() == "5" {
-						found = true
-					}
-				}
-			}
-			if u, ok := f.Decoded["usageMetadata"].(map[string]any); ok {
-				if n, ok := u["promptTokenCount"].(json.Number); ok && n.String() == "5" {
-					found = true
-				}
-			}
+		// Every fixture reports 5 input and 2 output tokens. The Messages
+		// dialect has no total member.
+		want := emittedUsage{input: "5", output: "2", total: "7"}
+		if v.direction != "" && oracleDirectionForName(v.direction).client == ClientMessages {
+			want.total = ""
 		}
-		if !found && !reportHasAny(trace.Report, FeatureUsageUnknown, FeatureGeminiUsageBreakdown, FeatureGeminiCallIDSynthesized) {
-			out = append(out, "usage_arithmetic")
+		if got := finalEmittedUsage(trace); got != want {
+			out = append(out, fmt.Sprintf("usage_arithmetic:%+v", got))
 		}
 	}
 	if v.feature == "signature_reasoning" {
@@ -1305,15 +1300,110 @@ func reportHasAny(report *ConversionReport, features ...Feature) bool {
 	return false
 }
 
+// emittedContainsKey reports whether any frame carries one of the keys, at any
+// depth, with a value other than null, false or the empty string.
 func emittedContainsKey(frames []emittedFrame, keys ...string) bool {
 	for _, f := range frames {
-		for _, k := range keys {
-			if _, ok := f.Decoded[k]; ok {
+		if containsKey(f.Decoded, keys) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsKey(value any, keys []string) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for k, nested := range v {
+			if slices.Contains(keys, k) && nested != nil && nested != false && nested != "" {
+				return true
+			}
+			if containsKey(nested, keys) {
+				return true
+			}
+		}
+	case []any:
+		for _, nested := range v {
+			if containsKey(nested, keys) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func deleteKeys(value any, keys ...string) {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, k := range keys {
+			delete(v, k)
+		}
+		for _, nested := range v {
+			deleteKeys(nested, keys...)
+		}
+	case []any:
+		for _, nested := range v {
+			deleteKeys(nested, keys...)
+		}
+	}
+}
+
+// frameUsage returns the usage object a frame carries, in any client dialect.
+func frameUsage(f emittedFrame) map[string]any {
+	for _, path := range [][]string{{"usage"}, {"response", "usage"}, {"message", "usage"}, {"usageMetadata"}} {
+		value := any(f.Decoded)
+		for _, key := range path {
+			m, _ := value.(map[string]any)
+			value = m[key]
+		}
+		if usage, ok := value.(map[string]any); ok {
+			return usage
+		}
+	}
+	return nil
+}
+
+type emittedUsage struct{ input, output, total string }
+
+// finalEmittedUsage returns the usage a client holds once the stream ends:
+// later members replace earlier ones.
+func finalEmittedUsage(trace emittedTrace) emittedUsage {
+	var out emittedUsage
+	for _, f := range trace.Frames {
+		usage := frameUsage(f)
+		for _, m := range []struct {
+			dst  *string
+			keys []string
+		}{
+			{&out.input, []string{"input_tokens", "prompt_tokens", "promptTokenCount"}},
+			{&out.output, []string{"output_tokens", "completion_tokens", "candidatesTokenCount"}},
+			{&out.total, []string{"total_tokens", "totalTokenCount"}},
+		} {
+			for _, key := range m.keys {
+				if n, ok := usage[key].(json.Number); ok {
+					*m.dst = n.String()
+				}
+			}
+		}
+	}
+	return out
+}
+
+// checkUsageOrder proves no content reaches the client after its final usage.
+func checkUsageOrder(trace emittedTrace) []string {
+	lastUsage, lastContent := -1, -1
+	for i, f := range trace.Frames {
+		if frameUsage(f) != nil {
+			lastUsage = i
+		}
+		if f.Type == "response.output_text.delta" || f.Type == "content_block_delta" || len(geminiTextTokens(f.Decoded)) != 0 {
+			lastContent = i
+		}
+	}
+	if lastUsage >= 0 && lastUsage < lastContent {
+		return []string{"usage_order"}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1446,7 +1536,7 @@ func TestStrictProjectionRejectsCorruptJSON(t *testing.T) {
 func TestLossAndNoteGateComesFromRealReport(t *testing.T) {
 	for _, policy := range []LossPolicy{
 		StrictLossPolicy(),
-		LossPolicy{Allowed: map[Feature]struct{}{FeatureToolResultErrorStatus: {}}},
+		{Allowed: map[Feature]struct{}{FeatureToolResultErrorStatus: {}}},
 	} {
 		rule := assertIsErrorGate(t, policy)
 		if !strings.HasPrefix(rule, "conversion_report:") && !strings.HasPrefix(rule, "policy_refusal:") {
@@ -1465,6 +1555,9 @@ type adversarialCase struct {
 	direction string
 	mutate    func([]SSEEvent) []SSEEvent
 	wantRule  string
+	// normalizes marks a legal but hostile source that production must repair
+	// rather than reject: the emitted trace must satisfy every invariant.
+	normalizes bool
 	// capabilities is the capability profile for the converter driving this
 	// case. The zero value models the strict default; a capability-gated
 	// render path must be enabled explicitly to be exercised.
@@ -1499,16 +1592,19 @@ func adversarialCases() []adversarialCase {
 				out[1] = SSEEvent{Data: chatChunkJSON(`{"tool_calls":[{"index":3,"id":"call_b","type":"function","function":{"name":"g","arguments":"{}"}}]}`, "", "")}
 				return out
 			},
-			wantRule: "sparse_tool_ordinal",
+			normalizes: true,
+			wantRule:   "normalized",
 		},
 		{
-			name: "missing_zero_arg_braces", feature: "zero_arg_tool", direction: "responses_chat",
+			// A source that loses the closing brace leaves arguments no
+			// Gemini functionCall.args object can represent.
+			name: "missing_zero_arg_braces", feature: "zero_arg_tool", direction: "gemini_chat",
 			mutate: func(frames []SSEEvent) []SSEEvent {
 				out := append([]SSEEvent(nil), frames...)
-				out[0] = SSEEvent{Data: chatChunkJSON(`{"role":"assistant","tool_calls":[{"index":0,"id":"call_zero","type":"function","function":{"name":"f","arguments":"{\"x\":1}"}}]}`, "", "")}
+				out[0] = SSEEvent{Data: chatChunkJSON(`{"role":"assistant","tool_calls":[{"index":0,"id":"call_zero","type":"function","function":{"name":"f","arguments":"{"}}]}`, "", "")}
 				return out
 			},
-			wantRule: "arguments_preserved",
+			wantRule: "converter_rejection",
 		},
 		{
 			name: "finish_before_block_close", feature: "text", direction: "messages_responses",
@@ -1589,12 +1685,10 @@ func checkSparseSourceOrdinals(frames []SSEEvent) string {
 func runAdversarialCase(t testing.TB, ac adversarialCase) string {
 	t.Helper()
 	frames, sentinel := oracleFrames(ac.direction, ac.feature)
-	if ac.name == "sparse_tool_ordinal" {
-		if rule := checkSparseSourceOrdinals(ac.mutate(frames)); rule != "accepted" {
-			return rule
-		}
-	}
 	v := oracleVector{ac.direction, ac.feature, ac.mutate(frames), sentinel}
+	if ac.name == "sparse_tool_ordinal" && checkSparseSourceOrdinals(v.frames) == "accepted" {
+		t.Fatalf("adversarial %s source is not sparse", ac.name)
+	}
 	converter := oracleConverterWithCapabilities(t, oracleDirectionForName(ac.direction), ac.capabilities)
 	trace := emittedTrace{}
 	for i, f := range v.frames {
@@ -1621,41 +1715,16 @@ func runAdversarialCase(t testing.TB, ac adversarialCase) string {
 	return finishAdversarial(ac, v, trace)
 }
 
-func checkSparseToolOrdinal(trace emittedTrace) string {
-	ordinals := map[string]bool{}
-	for _, f := range trace.Frames {
-		if n, ok := f.Decoded["output_index"].(json.Number); ok {
-			ordinals[n.String()] = true
-		}
-	}
-	for i := 0; i < 2; i++ {
-		if !ordinals[strconv.Itoa(i)] {
-			return "sparse_tool_ordinal:" + strconv.Itoa(i)
-		}
-	}
-	return "accepted"
-}
-
 // finishAdversarial receives the exact (possibly mutated) source vector that
 // was fed to the converter. Source-derived checks such as tool-identity must
 // compare against those frames, not an empty fixture: a future parallel-tools
 // adversarial case would otherwise be rejected by a phantom identity loss.
 func finishAdversarial(ac adversarialCase, v oracleVector, trace emittedTrace) string {
-	if ac.name == "sparse_tool_ordinal" {
-		return checkSparseToolOrdinal(trace)
-	}
-	if v.feature == "parallel_tools" {
+	if ac.normalizes {
 		if violations := checkTraceInvariants(v, trace); len(violations) != 0 {
 			return strings.Join(violations, ",")
 		}
-		return "accepted"
-	}
-	if v.feature == "zero_arg_tool" {
-		for _, f := range trace.Frames {
-			if args, ok := f.Decoded["arguments"].(string); ok && args != "" && args != "{}" {
-				return "arguments_preserved:" + args
-			}
-		}
+		return "normalized"
 	}
 	if trace.Terminals > 1 || len(trace.TerminalHits) > 1 {
 		return "duplicate_terminal"
@@ -1711,12 +1780,33 @@ func replaceOracleString(value any, from, to string) {
 	}
 }
 
+// moveTerminalBefore moves the trace's terminal frame in front of the last
+// frame of the given type.
+func moveTerminalBefore(tr *emittedTrace, typ string) {
+	at := -1
+	for i, f := range tr.Frames {
+		if f.Type == typ {
+			at = i
+		}
+	}
+	last := len(tr.Frames) - 1
+	if at < 0 || emittedTerminalLabel(tr.Frames[last]) == "" {
+		panic("seed has no " + typ + " frame before its terminal")
+	}
+	terminal := tr.Frames[last]
+	tr.Frames = slices.Insert(tr.Frames[:last:last], at, terminal)
+}
+
 func oracleMutants() []oracleMutant {
 	return []oracleMutant{
-		{name: "drop_close_block", detector: "missing_terminal", mutate: func(tr *emittedTrace) { tr.Terminals = 0 }, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
-		{name: "emit_success_before_close", detector: "duplicate_terminal", mutate: func(tr *emittedTrace) {
-			tr.TerminalHits = append(tr.TerminalHits, "response.completed")
-		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
+		{name: "drop_close_block", detector: "missing_terminal", mutate: func(tr *emittedTrace) { tr.Terminals = 0 }, check: func(_ testing.TB, tr emittedTrace) []string { return checkEmittedTerminals(tr) }},
+		{
+			// The success terminal overtakes the last close.
+			name: "emit_success_before_close", detector: "bracket_open_at_terminal",
+			direction: "responses_chat", feature: "text",
+			mutate: func(tr *emittedTrace) { moveTerminalBefore(tr, "response.output_item.done") },
+			check:  func(_ testing.TB, tr emittedTrace) []string { return checkEmittedBrackets(tr) },
+		},
 		{name: "shift_tool_ordinal", detector: "sparse_tool_ordinal", direction: "responses_chat", feature: "parallel_tools", mutate: func(tr *emittedTrace) {
 			for i := range tr.Frames {
 				if _, ok := tr.Frames[i].Decoded["output_index"].(json.Number); ok {
@@ -1738,21 +1828,31 @@ func oracleMutants() []oracleMutant {
 			}
 			return nil
 		}},
-		{name: "reorder_usage_before_final_delta", detector: "usage_order", direction: "responses_chat", feature: "finish_usage", mutate: func(tr *emittedTrace) {
-			for i := range tr.Frames {
-				if tr.Frames[i].Type == "response.completed" {
-					if response, ok := tr.Frames[i].Decoded["response"].(map[string]any); ok {
-						response["usage"] = response["incomplete_details"]
+		{
+			// The usage-bearing terminal overtakes the last content delta.
+			name: "reorder_usage_before_final_delta", detector: "usage_order",
+			direction: "responses_chat", feature: "finish_usage",
+			mutate: func(tr *emittedTrace) { moveTerminalBefore(tr, "response.output_text.delta") },
+			check:  func(_ testing.TB, tr emittedTrace) []string { return checkUsageOrder(tr) },
+		},
+		{
+			name: "corrupt_output_usage", detector: "usage_arithmetic",
+			direction: "responses_chat", feature: "finish_usage",
+			mutate: func(tr *emittedTrace) {
+				for _, f := range tr.Frames {
+					if usage := frameUsage(f); usage != nil {
+						usage["output_tokens"] = json.Number("3")
 					}
 				}
-			}
-		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkUsageOrder(tr) }},
+			},
+			check: func(_ testing.TB, tr emittedTrace) []string {
+				v := oracleVector{direction: "responses_chat", feature: "finish_usage"}
+				return checkProtectedFeatures(v, tr)
+			},
+		},
 		{name: "lose_signature", detector: "signature_lost", direction: "gemini_messages", feature: "signature_reasoning", mutate: func(tr *emittedTrace) {
 			for i := range tr.Frames {
-				if d, ok := tr.Frames[i].Decoded["delta"].(map[string]any); ok {
-					delete(d, "signature")
-				}
-				delete(tr.Frames[i].Decoded, "signature")
+				deleteKeys(tr.Frames[i].Decoded, "signature", "thoughtSignature", "thought")
 			}
 			if tr.Report != nil {
 				kept := tr.Report.Losses[:0]
@@ -1778,8 +1878,8 @@ func oracleMutants() []oracleMutant {
 		}},
 		{name: "duplicate_terminal", detector: "duplicate_terminal", mutate: func(tr *emittedTrace) {
 			tr.TerminalHits = append(tr.TerminalHits, "response.completed")
-		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
-		{name: "bypass_budget", detector: "eof_truncation", mutate: func(tr *emittedTrace) { tr.EOFError = errors.New("budget") }, check: func(_ testing.TB, tr emittedTrace) []string { return checkLifecycleOnly(tr) }},
+		}, check: func(_ testing.TB, tr emittedTrace) []string { return checkEmittedTerminals(tr) }},
+		{name: "bypass_budget", detector: "eof_truncation", mutate: func(tr *emittedTrace) { tr.EOFError = errors.New("budget") }, check: func(_ testing.TB, tr emittedTrace) []string { return checkEmittedTerminals(tr) }},
 		{
 			// Drop a content_block_stop from an emitted Anthropic trace. Every
 			// remaining frame is individually valid and a terminal is present,
@@ -1970,34 +2070,6 @@ func checkTraceInvariantsForTesting(tr emittedTrace) []string {
 	return checkTraceInvariants(oracleTestVector, tr)
 }
 
-func checkLifecycleOnly(tr emittedTrace) []string {
-	var out []string
-	if tr.EOFError != nil {
-		out = append(out, "eof_truncation")
-	}
-	if tr.Terminals == 0 {
-		out = append(out, "missing_terminal")
-	}
-	if len(tr.TerminalHits) > 1 {
-		out = append(out, "duplicate_terminal")
-	}
-	return out
-}
-
-func checkUsageOrder(tr emittedTrace) []string {
-	var out []string
-	for _, f := range tr.Frames {
-		if response, ok := f.Decoded["response"].(map[string]any); ok {
-			if u, ok := response["usage"].(map[string]any); ok {
-				if n, ok := u["total_tokens"].(json.Number); ok && n.String() == "7" {
-					return out
-				}
-			}
-		}
-	}
-	return append(out, "usage_order")
-}
-
 func emittedHasValue(value any, want string) bool {
 	switch v := value.(type) {
 	case string:
@@ -2030,6 +2102,7 @@ func cloneEmittedTrace(in emittedTrace) emittedTrace {
 		}
 	}
 	out.TerminalHits = append([]string(nil), in.TerminalHits...)
+	out.Report = cloneConversionReport(in.Report)
 	return out
 }
 
@@ -2061,7 +2134,7 @@ func TestIntegrationSimulator(t *testing.T) {
 	vectors := oracleVectors()
 	adversarial := adversarialCases()
 	mutants := oracleMutants()
-	var clean, rejected, caught int
+	var clean, rejected, normalized, caught int
 	for _, v := range vectors {
 		trace := driveConverter(t, oracleConverter(t, oracleDirectionForName(v.direction)), v)
 		if violations := checkTraceInvariants(v, trace); len(violations) != 0 {
@@ -2085,14 +2158,18 @@ func TestIntegrationSimulator(t *testing.T) {
 	}
 	for _, ac := range adversarial {
 		rule := runAdversarialCase(t, ac)
-		t.Logf("adversarial %s rejected by %s", ac.name, rule)
+		t.Logf("adversarial %s outcome %s", ac.name, rule)
 		if rule == "accepted" {
 			t.Fatalf("adversarial %s was not rejected", ac.name)
 		}
 		if !strings.HasPrefix(rule, ac.wantRule) {
 			t.Fatalf("adversarial %s: rule %q, want prefix %q", ac.name, rule, ac.wantRule)
 		}
-		rejected++
+		if ac.normalizes {
+			normalized++
+		} else {
+			rejected++
+		}
 	}
 	for _, m := range mutants {
 		seedDirection := m.direction
@@ -2135,13 +2212,81 @@ func TestIntegrationSimulator(t *testing.T) {
 		"terminal_lifecycle", "tool_identity", "dense_tool_ordinals", "zero_arg_braces",
 		"strict_canonical_json", "real_report_gate", "policy_refusal_gate",
 		"content_order", "source_text_order", "source_tool_identity",
-		"emitted_bracket_balance", "gemini_terminal_visibility", "adversarial_corpus", "mutation_detection",
+		"emitted_bracket_balance", "gemini_terminal_visibility", "usage_order", "usage_arithmetic", "adversarial_corpus", "mutation_detection",
 	}
 	directions := make([]string, 0, len(oracleDirections()))
 	for _, d := range oracleDirections() {
 		directions = append(directions, d.name)
 	}
-	fmt.Printf("integration: directions=%d [%s] vectors=%d invariants=%d [%s] adversarial=%d mutants=%d clean=%d rejected=%d caught=%d\n",
+	fmt.Printf("integration: directions=%d [%s] vectors=%d invariants=%d [%s] adversarial=%d mutants=%d clean=%d rejected=%d normalized=%d caught=%d\n",
 		len(directions), strings.Join(directions, ","), len(vectors), len(invariants), strings.Join(invariants, ","),
-		len(adversarial), len(mutants), clean, rejected, caught)
+		len(adversarial), len(mutants), clean, rejected, normalized, caught)
+}
+
+// An upstream failure may cut an open block: the error terminal is legal, a
+// success terminal over the same open block is not.
+func TestEmittedBracketsAtErrorTerminal(t *testing.T) {
+	v := oracleVector{direction: "messages_responses", feature: "text"}
+	v.frames = append(oracleResponsesFrames("text")[:5:5], SSEEvent{
+		Event: "response.failed",
+		Data:  []byte(`{"type":"response.failed","sequence_number":9,"response":{"id":"resp_o","object":"response","created_at":1710000000,"status":"failed","incomplete_details":null,"error":{"code":"server_error","message":"x"},"model":"m","output":[],"usage":null}}`),
+	})
+	converter := oracleConverter(t, oracleDirectionForName(v.direction))
+	trace := emittedTrace{}
+	for _, f := range v.frames {
+		batch, err := converter.Convert(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		appendBatch(t, v, &trace, batch)
+	}
+	if n := len(trace.Frames); n == 0 || trace.Frames[n-1].Type != "error" {
+		t.Fatalf("seed did not end in an error event: %d frames", n)
+	}
+	if got := checkEmittedBrackets(trace); len(got) != 0 {
+		t.Fatalf("error terminal over an open block was rejected: %v", got)
+	}
+	trace.Frames[len(trace.Frames)-1].Type = "message_stop"
+	if got := checkEmittedBrackets(trace); len(got) == 0 || !strings.HasPrefix(got[0], "bracket_open_at_terminal") {
+		t.Fatalf("success terminal over an open block was accepted: %v", got)
+	}
+	trace.Frames[len(trace.Frames)-1].Type = "error"
+	trace.Frames = append(trace.Frames, emittedFrame{Type: "content_block_start", Decoded: map[string]any{"index": json.Number("1")}})
+	if got := checkEmittedBrackets(trace); len(got) == 0 || got[0] != "bracket_after_terminal" {
+		t.Fatalf("block opened after an error terminal was accepted: %v", got)
+	}
+}
+
+func TestEmittedTerminalLabelRecognizesGeminiError(t *testing.T) {
+	v := oracleVector{direction: "gemini_responses", feature: "text"}
+	frame, ok := oracleConverter(t, oracleDirectionForName(v.direction)).(interface {
+		ErrorEvent(error) (frameEvent, bool)
+	}).ErrorEvent(errors.New("boom"))
+	if !ok {
+		t.Fatal("converter rendered no error frame")
+	}
+	if label := emittedTerminalLabel(decodeEmittedFrame(t, v, frame)); label == "" {
+		t.Fatalf("Gemini error frame is not a terminal: %s", frame.Data)
+	}
+}
+
+func TestEmittedContainsKeyIsRecursive(t *testing.T) {
+	frames := []emittedFrame{{Decoded: decodeOracleJSON([]byte(`{"candidates":[{"content":{"parts":[{"thoughtSignature":"sig","text":""}]}}]}`))}}
+	if !emittedContainsKey(frames, "thoughtSignature") {
+		t.Fatal("nested key not found")
+	}
+	if emittedContainsKey(frames, "text") || emittedContainsKey(frames, "signature") {
+		t.Fatal("empty or absent key reported present")
+	}
+}
+
+func TestCloneEmittedTraceIsolatesReport(t *testing.T) {
+	seed := emittedTrace{Report: &ConversionReport{Losses: []ConversionLoss{
+		{Feature: FeatureToolResultErrorStatus, Kind: LossRecord}, {Feature: FeatureUsageUnknown, Kind: LossRecord},
+	}}}
+	clone := cloneEmittedTrace(seed)
+	stripIsErrorFromReport(clone.Report)
+	if !hasIsErrorReportEntry(seed.Report) || len(seed.Report.Losses) != 2 {
+		t.Fatalf("mutating a clone changed its seed: %+v", seed.Report.Losses)
+	}
 }

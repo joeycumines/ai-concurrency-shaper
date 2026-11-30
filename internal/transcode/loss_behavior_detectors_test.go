@@ -8,17 +8,21 @@ import (
 // Narrow behavioral detector for loss registry, policy and report behavior.
 func TestLossRegistryPolicyReportBehavior(t *testing.T) {
 	keys := RegisteredLossKeys()
-	if len(keys) != 67 {
-		t.Fatalf("registered keys = %d, want 67", len(keys))
+	if len(keys) == 0 {
+		t.Fatal("no registered loss keys")
 	}
+	seen := map[Feature]bool{}
 	for _, key := range keys {
+		if seen[key] {
+			t.Fatalf("key %s is registered twice", key)
+		}
+		seen[key] = true
 		if LossKeyDescription(key) == "" {
 			t.Fatalf("key %s has no description", key)
 		}
-	}
-	parsed, err := ParseLossFeatures(string(keys[0]))
-	if err != nil || len(parsed) != 1 {
-		t.Fatalf("ParseLossFeatures: %v %v", parsed, err)
+		if parsed, err := ParseLossFeatures(string(key)); err != nil || len(parsed) != 1 {
+			t.Fatalf("ParseLossFeatures(%s): %v %v", key, parsed, err)
+		}
 	}
 	if _, err := ParseLossFeatures("not_a_real_key"); err == nil {
 		t.Fatal("unknown loss key accepted")

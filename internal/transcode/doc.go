@@ -20,8 +20,11 @@
 //     that caused live field regressions, replayed by the field-capture
 //     corpus (testcorpus/testdata/field/).
 //   - Anthropic thinking blocks are preserved byte-for-byte only for the same
-//     protocol; they are never synthesized, and OpenAI reasoning is never
-//     relabeled as authenticated thinking.
+//     protocol. They are synthesized only under the provider_reasoning_thinking
+//     capability, only with the marker signature (SyntheticThinkingSignature),
+//     and marker-signature blocks are scrubbed from replayed history before any
+//     upstream rendering; OpenAI reasoning is never relabeled as authenticated
+//     thinking.
 //   - The Responses stream uses event-specific SSE types that emit every
 //     required field with the SSE event name equal to the JSON type.
 //   - Cross-provider credentials are stripped before the target

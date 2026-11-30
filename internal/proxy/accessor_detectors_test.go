@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/journal"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
@@ -70,13 +71,6 @@ func TestProxyContextDetectors(t *testing.T) {
 	if got, ok := nativeMissFromContext(ctx); !ok || got.clientModel != "test-model" {
 		t.Fatalf("withNativeMiss lost the miss: %+v %v", got, ok)
 	}
-	if got := withSwitchingProtocolsResponseBodyState(ctx); got == nil {
-		t.Fatal("withSwitchingProtocolsResponseBodyState returned nil")
-	}
-	up := withDownstreamUpgradeSupport(ctx, true)
-	if up == nil {
-		t.Fatal("withDownstreamUpgradeSupport returned nil")
-	}
 }
 
 func TestProxyRetryDetector(t *testing.T) {
@@ -90,5 +84,29 @@ func TestProxyRetryDetector(t *testing.T) {
 	rec.SuppressFailedCloseComment()
 	if !rec.dialectErrorFramed {
 		t.Fatal("SuppressFailedCloseComment did not set the flag")
+	}
+}
+
+func TestProxyNilReceiverDetectors(t *testing.T) {
+	var transport *attemptMarkingTransport
+	if got := transport.Unwrap(); got != nil {
+		t.Fatalf("nil transport Unwrap = %v", got)
+	}
+	if got := (&attemptMarkingTransport{inner: http.DefaultTransport}).Unwrap(); got != http.DefaultTransport {
+		t.Fatalf("Unwrap = %v, want the inner transport", got)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	result := classifyNativeExchange(nil, r, nil, true, false, 0, time.Now())
+	if !result.upstreamAttempted || result.upstreamSuccess || result.upstreamFailure {
+		t.Fatalf("unrecorded exchange = %+v", result)
+	}
+}
+
+func TestCloneProfileMapDetector(t *testing.T) {
+	original := transcode.ProfileMap{Profiles: map[string]transcode.ProfileMapping{"p": {}}}
+	clone := cloneProfileMap(original)
+	clear(original.Profiles)
+	if len(clone.Profiles) != 1 {
+		t.Fatal("cloneProfileMap aliases the profile map")
 	}
 }

@@ -13,10 +13,10 @@ Status values: `covered` means a named test checks the behavior; `partial` means
 | Responses client → Messages upstream | No direct stream case in `internal/transcode/handlerstream.go`; Anthropic upstream state exercised by Gemini-client composition tests in `messagesstreamupstream_test.go` | uncovered | Do not invent a converter. The contract matrix records that `newFrameConverter` rejects this direction; the integration simulator bounds itself to the eight implemented directions, while the implemented Anthropic-upstream state is simulated through its Gemini-client composition. |
 | Messages client → Responses upstream | `anthropic_lifecycle_test.go`, `anthropic_stream_test.go`, `stream_converters_test.go`, `stream_fsm_test.go` | covered | Add generated vectors for interleaved item/part/call phases and all terminal statuses. |
 | Messages client → Chat upstream | `chat_stream_lifecycle_test.go`, `chat_stream_repeated_terminal_test.go`, `stream_converters_test.go`, `stream_call_rollback_test.go` | covered | Add generated traces that switch between text, tool, and refusal blocks, including zero-argument calls. |
-| Messages client → Gemini upstream | `messagesstreamupstream_test.go`, `geministreamclient_test.go`, `stream_adapter_latch_test.go`, `stream_call_rollback_test.go` | covered | Add generated vectors for thinking signatures and max-token terminal mapping. |
+| Messages client → Gemini upstream | `geministreamupstream_test.go` (`TestGeminiUpstreamStreamAnthropicComposition*`), `stream_adapter_latch_test.go`, `stream_call_rollback_test.go`, `stream_eof_errors_test.go` | covered | Add generated vectors for thinking signatures and max-token terminal mapping. |
 | Gemini client → Chat upstream | `geministreamclient_test.go`, `gemini_stream_commit_test.go`, `stream_bounds_test.go` | covered | Add generated vectors for tool ordinal compaction and final usage. |
 | Gemini client → Responses upstream | `geministreamclient_test.go`, `gemini_stream_commit_test.go` | covered | Add generated vectors with multiple output items and optional `[DONE]`. |
-| Gemini client → Messages upstream | `geministreamupstream_test.go`, `messagesstreamupstream_test.go`, `stream_adapter_latch_test.go` | covered | Add generated vectors for thought-signature reuse and refusal/status fidelity. |
+| Gemini client → Messages upstream | `messagesstreamupstream_test.go`, `geministreamclient_test.go`, `stream_adapter_latch_test.go` | covered | Add generated vectors for thought-signature reuse and refusal/status fidelity. |
 
 ## Shared boundary coverage
 
@@ -39,19 +39,23 @@ Status values: `covered` means a named test checks the behavior; `partial` means
 ## Priority order for formalization
 
 1. Shared bracket/lifecycle model: the only place where a single bad transition can produce a success terminal while a block is open.
-2. Preservation oracle: is_error, tool identity, signatures, and terminal reason are the highest-risk silent losses named by the research packet and GEMINI.md.
+2. Preservation oracle: is_error, tool identity, signatures, and terminal reason are the highest-risk silent losses named by the research literature and AGENTS.md.
 3. Integration simulator: generated traces through production converters, with `--integration` gating in `TestMain`.
 4. Mutation checks: a proof tool that cannot fail on corruption is not a proof tool.
 
 ## Current proof status
 
 Both layers are implemented and enforced. The abstract lifecycle model proves
-ten invariants over 15,623 reachable states x 12 inputs, with eleven mutants and
+ten invariants over 15,623 reachable states x 12 inputs, with twelve mutants and
 a coverage check that fails if any property loses its mutant. The production
-oracle proves fourteen invariants over 56 vectors, eight adversarial cases, and
-sixteen mutants. A chained composition oracle adds 13 legal two-hop pairs x 4
-feature families (52 subtests) with per-hop and end-to-end preservation checks,
-plus four effect-class mutants under --integration. Exact rejection reasons and mutant/detector pairs are recorded in
+oracle proves sixteen invariants over 56 vectors, eight adversarial cases (seven
+rejected, one normalized), and seventeen mutants. A chained composition oracle
+adds 13 legal two-hop pairs x 4 feature families (52 subtests) with per-hop
+checks and a comparison of the original source with the final hop, plus four
+per-hop and seven effect-class mutants under --integration. One end-to-end loss
+is known and named: a Messages hop opens with a zero `message_start` usage
+(recorded as `usage_unknown`), and the following Messages-upstream hop takes its
+input count from that frame, so the chain reports zero input tokens. Exact rejection reasons and mutant/detector pairs are recorded in
 `docs/transcoding-proof-mutations.md`.
 
 ### Three-encoding soundness argument
@@ -60,27 +64,30 @@ The lifecycle abstraction is now checked by three independent encodings:
 
 1. **Z3, symbolic and unbounded.** `lifecycle_guards.smt2` proves the 12-guard
    disjunction is total over every symbolic state and input, and that all 66
-   guard pairs are disjoint. `lifecycle_invariants.smt2` proves the ten concrete
-   properties (with strengthening lemmas S1-S4) inductive from the initial
+   guard pairs are disjoint. `lifecycle_invariants.smt2` proves the concrete
+   state invariant (with strengthening lemmas S1-S5) inductive from the initial
    state in one step, with budget caps left as arbitrary positive parameters —
    so `within_budget` holds for the production constants as well as the small
-   abstract ones. Zero-argument tool synthesis is proved per closing rule.
-   All queries return `unsat`.
+   abstract ones. Two transition queries prove that argument registers count
+   tool deltas and nothing else, and that any transition closing a zero-argument
+   tool block emits the synthesized `{}` before its block end. All six queries
+   return `unsat`, and the harness requires exactly those six.
 2. **Quint/TLC, independently encoded exhaustive model checking.**
    `lifecycle.qnt` encodes the same machine with set-valued block registers and
    ghost output fields; TLC verifies 12 named invariants over 180,844 distinct
    reachable states. Runtime mutants of the spec must fail with their named
    invariant, so a broken detector cannot pass silently.
 3. **Go, original encoding.** Exhaustive BFS over the same 10 invariants with
-   11 mutants, plus the production oracle over real converters.
+   12 mutants, plus the production oracle over real converters.
 
 The encodings are *bound*, not merely run side by side: Quint model-based
-testing emits ITF traces whose every transition is replayed against Go's
-`CorrectRelation` with exact successor-state equality (60 transitions in the
-verified run), and corrupted variants of both external artifacts must fail
+testing emits ITF traces, from a pinned seed, whose initial state and every
+transition are replayed against Go's `CorrectRelation` with exact successor
+state, emitted-label set and closed-block equality (1,200 transitions, covering
+every label), and corrupted variants of both external artifacts must fail
 their named detectors. The external tools are auto-detected and skipped
 visibly when absent, documented in the README, and installed in a separate CI
-proof job; they never become Go dependencies.
+proof job that fails when one is missing; they never become Go dependencies.
 
 A canonical IR round-trip analogue (`roundtrip_contract_test.go`) decodes a
 Messages request, renders it to Messages/Responses/Gemini request dialects and
@@ -92,22 +99,23 @@ This mirrors LLM-Rosetta's scoped `≡_s` rather than claiming general wire iden
 Official-client conformance is checked as **wire-shape conformance against
 documented client consumption rules**, not as an SDK pass:
 `official_client_wire_test.go` drives all 56 vectors through a local accumulator
-model that implements openai-python's list.insert clamping and the `json.loads`
-failure on empty arguments, and two mutants verify those detectors. No official
+model of the Responses, Messages and Gemini clients, which address items by
+position and require tool arguments to be a JSON object, and sixteen mutants of
+real traces verify those detectors in every dialect. No official
 SDK is imported (`go.mod` is unchanged); manual SDK replay remains optional,
 untracked scratch evidence only.
 
 A local active-learning-style equivalence probe (`local_equivalence_probe_test.go`,
 under --integration only) treats the repo's own Chat→Responses converter as a
-System Under Learning, enumerates 216 generated three-operation sequences and
-checks each trace against the model's emitted bracket and terminal properties.
+System Under Learning, enumerates 1,296 generated four-operation sequences and
+checks each trace that reaches a terminal against the model's emitted bracket and terminal properties.
 It is explicitly local SUL probing, not vendor learning, and uses no AALpy or
 other dependency.
 
 **Honest obligations.** All three encodings are hand-written and cross-checked
 by trace replay, sampling and mutation — none is extracted from another. The
 abstraction-to-production binding remains empirical: the oracle's 56 vectors,
-16 mutants and 8 adversarial cases exercise real converters but do not cover a
+17 mutants and 8 adversarial cases exercise real converters but do not cover a
 converter's full input space. Gemini-client vectors carry no emitted bracket
 lifecycle and stay guarded by the FSM terminal gate plus an adversarial case;
 request-side loss coverage is limited to the `is_error` gate mutant. The

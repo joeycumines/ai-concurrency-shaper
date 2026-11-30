@@ -8,8 +8,8 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/verification"
 )
 
-// Local active-learning-style equivalence probe (packet Layer 4 intent,
-// without AALpy or any live vendor). The System Under Learning is THIS repo's
+// Local active-learning-style equivalence probe, without AALpy or any live
+// vendor. The System Under Learning is THIS repo's
 // frameConverter; the oracle is the abstract lifecycle model. Generated input
 // sequences are queried against the converter and their observable bracket /
 // terminal traces are checked against the same properties the model proves.
@@ -43,15 +43,17 @@ func probeChatOperation(operation int, step int) ChatStreamResponse {
 	return chunk
 }
 
-// probeSequence deterministically enumerates operation triples (216 queries,
-// plus prefixes) rather than learning adaptively: the abstract alphabet is
+// probeSequences deterministically enumerates every four-operation sequence
+// (1296 queries) rather than learning adaptively: the abstract alphabet is
 // small enough that exhaustive local probing is stronger than L* sampling.
 func probeSequences() [][]int {
 	var out [][]int
 	for a := 0; a < 6; a++ {
 		for b := 0; b < 6; b++ {
 			for c := 0; c < 6; c++ {
-				out = append(out, []int{a, b, c})
+				for d := 0; d < 6; d++ {
+					out = append(out, []int{a, b, c, d})
+				}
 			}
 		}
 	}
@@ -117,17 +119,18 @@ func TestIntegrationLocalEquivalenceProbe(t *testing.T) {
 		if violations := checkEmittedBrackets(trace); len(violations) != 0 {
 			t.Fatalf("probe sequence %v violated the model's bracket property: %v", ops, violations)
 		}
-		if len(trace.TerminalHits) != 0 {
-			if violations := checkEmittedTerminals(trace); len(violations) != 0 {
-				t.Fatalf("probe sequence %v violated the model's terminal property: %v", ops, violations)
-			}
+		if len(trace.TerminalHits) == 0 {
+			continue // aborted or truncated: the terminal property is not exercised
+		}
+		if violations := checkEmittedTerminals(trace); len(violations) != 0 {
+			t.Fatalf("probe sequence %v violated the model's terminal property: %v", ops, violations)
 		}
 		queries++
 	}
-	// Anti-vacuity: most generated sequences include a stop/tool_calls finish,
-	// so a materially large number of traces must actually reach the checks.
+	// Anti-vacuity: a materially large number of traces must reach a terminal
+	// and therefore both checks.
 	if queries < 100 {
-		t.Fatalf("local SUL probe checked only %d traces, want at least 100 of 216", queries)
+		t.Fatalf("local SUL probe checked only %d terminal traces, want at least 100", queries)
 	}
 	t.Logf("local SUL probe: %d converter traces satisfied the lifecycle invariants", queries)
 }

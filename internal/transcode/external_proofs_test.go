@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,18 +21,67 @@ import (
 
 // The external proof layer is enabled only by the --integration flag owned by
 // TestMain. It detects system tools on PATH and skips visibly when they are
-// absent; it never changes production behavior and adds no Go dependency.
+// absent, unless -require-external-tools makes their absence a failure; it
+// never changes production behavior and adds no Go dependency.
+var requireExternalTools = flag.Bool("require-external-tools", false, "fail instead of skipping when an external proof tool is missing")
+
 const (
 	externalProofTimeout = 120 * time.Second
 	quintSpecName        = "lifecycle.qnt"
 	guardsSMTName        = "lifecycle_guards.smt2"
 	invariantsSMTName    = "lifecycle_invariants.smt2"
 	quintVerificationDir = "verification"
+
+	// A pinned seed makes the replayed traces identical on every run. Quint
+	// reduces the sample count to one when a seed is given, so the sample
+	// count is always passed explicitly.
+	quintTraceSeed  = "0x1"
+	quintTraceCount = "100"
 )
+
+// smtQueries names every query each SMT artifact must answer, in order. A
+// query that is dropped or renamed fails the proof instead of passing silently.
+var smtQueries = map[string][]string{
+	guardsSMTName:     {"Q1 totality: expect unsat", "Q2 pairwise determinism: expect unsat"},
+	invariantsSMTName: {"Q_INIT: expect unsat", "Q_STEP: expect unsat", "Q_ARGS: expect unsat", "Q_SYNTHESIS: expect unsat"},
+}
 
 var quintInvariants = strings.Split("InvGuardTotality,InvGuardDeterminism,InvClosedOpened,InvOneOpen,InvNoSuccessOpen,InvOneTerminal,InvOrdinalsDense,InvOrdinalsCanonical,InvZeroArgSynthesis,InvWithinBudget,InvActiveOpenAgree,InvTerminalCount", ",")
 
 func externalProofsEnabled() bool { return *integrationFlag }
+
+// skipMissingTool skips the calling test, or fails it under
+// -require-external-tools.
+func skipMissingTool(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if *requireExternalTools {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
+type smtVerdict struct {
+	query   string
+	verdict string
+}
+
+// parseSMTVerdicts pairs each echoed query label with the solver answer on the
+// line that follows it.
+func parseSMTVerdicts(stdout string) []smtVerdict {
+	var out []smtVerdict
+	query := ""
+	for line := range strings.SplitSeq(stdout, "\n") {
+		switch line = strings.TrimSpace(line); line {
+		case "":
+		case "sat", "unsat", "unknown":
+			out = append(out, smtVerdict{query: query, verdict: line})
+			query = ""
+		default:
+			query = line
+		}
+	}
+	return out
+}
 
 func copyExternalProofFiles(t *testing.T, dir string) {
 	t.Helper()
@@ -107,6 +159,39 @@ func externalMutants() []externalMutant {
 			to:       "(define-fun Inv ((x State)) Bool\n  (and true",
 			detector: "Q_STEP: expect unsat",
 		},
+		{
+			// An error before the start frame enables two rules at once.
+			name: "z3_guard_overlap", artifact: guardsSMTName,
+			from:     "(and (not started) (not (= in 0)) (not (= in 9)) (= terminal 0))",
+			to:       "(and (not started) (not (= in 0)) (= terminal 0))",
+			detector: "Q2 pairwise determinism: expect unsat",
+		},
+		{
+			// An initial state that claims block 0 is active violates S1.
+			name: "z3_bad_initial_state", artifact: invariantsSMTName,
+			from:     "false false false -1 0 0 false false 0 0 0 0 0 0 0 0 0 0 0 0 0 0))",
+			to:       "false false false 0 0 0 false false 0 0 0 0 0 0 0 0 0 0 0 0 0 0))",
+			detector: "Q_INIT: expect unsat",
+		},
+		{
+			// Tool deltas are no longer counted.
+			name: "z3_tool_delta_uncounted", artifact: invariantsSMTName,
+			from:     "(ite (and (= input 4) (= (s-active x) 1)) (+ (s-arg1 x) 1) (s-arg1 x))",
+			to:       "(s-arg1 x)",
+			detector: "Q_ARGS: expect unsat",
+		},
+		{
+			name: "z3_switch_synthesis_dropped", artifact: invariantsSMTName,
+			from:     "(ite (gSwitchBlock x) (ite (closesEmptyTool x) 5 6)",
+			to:       "(ite (gSwitchBlock x) 6",
+			detector: "Q_SYNTHESIS: expect unsat",
+		},
+		{
+			name: "z3_block_end_synthesis_dropped", artifact: invariantsSMTName,
+			from:     "(ite (gBlockEnd x) (ite (closesEmptyTool x) 5 6)",
+			to:       "(ite (gBlockEnd x) 6",
+			detector: "Q_SYNTHESIS: expect unsat",
+		},
 	}
 }
 
@@ -121,15 +206,15 @@ func TestIntegrationExternalMutants(t *testing.T) {
 	quintPath, quintErr := exec.LookPath("quint")
 	_, javaErr := exec.LookPath("java")
 	if z3Err != nil && quintErr != nil {
-		t.Skip("neither z3 nor quint installed; skipping external proof mutation checks")
+		skipMissingTool(t, "neither z3 nor quint installed; skipping external proof mutation checks")
 	}
 	for _, m := range externalMutants() {
 		if strings.HasPrefix(m.artifact, "lifecycle.qnt") && (quintErr != nil || javaErr != nil) {
-			t.Logf("SKIP %s: quint or java unavailable", m.name)
+			t.Run(m.name, func(t *testing.T) { skipMissingTool(t, "quint or java unavailable") })
 			continue
 		}
 		if strings.HasPrefix(m.artifact, "lifecycle_") && z3Err != nil {
-			t.Logf("SKIP %s: z3 unavailable", m.name)
+			t.Run(m.name, func(t *testing.T) { skipMissingTool(t, "z3 unavailable") })
 			continue
 		}
 		t.Run(m.name, func(t *testing.T) {
@@ -155,7 +240,9 @@ func TestIntegrationExternalMutants(t *testing.T) {
 					t.Fatalf("mutant %s did not fail TLC", m.name)
 				}
 				combined := stdout + stderr
-				if !strings.Contains(combined, "violat") {
+				// Only m.detector is checked, and quint's TLC backend reports
+				// it as q_inv; any other failure is not a detection.
+				if !strings.Contains(combined, "Invariant q_inv is violated") {
 					t.Fatalf("mutant %s failed but not with a violation: %s", m.name, combined)
 				}
 				t.Logf("mutant %s caught by %s", m.name, m.detector)
@@ -166,23 +253,7 @@ func TestIntegrationExternalMutants(t *testing.T) {
 			if err != nil {
 				t.Fatalf("z3 mutant failed to run: %v\n%s", err, stderr)
 			}
-			// Match the named query's labeled echo to its EXACT solver verdict.
-			// substring matching on "sat" would also match "unsat" and be vacuous.
-			lines := strings.Split(stdout, "\n")
-			found := false
-			for i, line := range lines {
-				if strings.TrimSpace(line) != m.detector {
-					continue
-				}
-				for _, following := range lines[i+1:] {
-					verdict := strings.TrimSpace(following)
-					if verdict == "sat" {
-						found = true
-					}
-					break // the verdict immediately follows the echo line
-				}
-			}
-			if !found {
+			if !slices.Contains(parseSMTVerdicts(stdout), smtVerdict{m.detector, "sat"}) {
 				t.Fatalf("mutant %s did not turn its named query %q sat: %s", m.name, m.detector, stdout)
 			}
 			t.Logf("mutant %s caught by %s", m.name, m.detector)
@@ -199,7 +270,7 @@ func TestIntegrationExternalProofs(t *testing.T) {
 	t.Run("z3", func(t *testing.T) {
 		z3Path, err := exec.LookPath("z3")
 		if err != nil {
-			t.Skip("z3 not installed; skipping symbolic lifecycle proofs (see README, External proof tools)")
+			skipMissingTool(t, "z3 not installed; skipping symbolic lifecycle proofs (see README, External proof tools)")
 		}
 		t.Logf("using z3 at %s", z3Path)
 		dir := t.TempDir()
@@ -210,32 +281,24 @@ func TestIntegrationExternalProofs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("z3 %s failed: %v\nstdout:\n%s\nstderr:\n%s", name, err, stdout, stderr)
 			}
-			var answers []string
-			for _, line := range strings.Split(stdout, "\n") {
-				line = strings.TrimSpace(line)
-				if line == "sat" || line == "unsat" || line == "unknown" {
-					answers = append(answers, line)
-				}
+			var want []smtVerdict
+			for _, query := range smtQueries[name] {
+				want = append(want, smtVerdict{query, "unsat"})
 			}
-			if len(answers) == 0 {
-				t.Fatalf("z3 %s produced no answers", name)
+			if got := parseSMTVerdicts(stdout); !slices.Equal(got, want) {
+				t.Fatalf("z3 %s verdicts = %v, want %v; stdout:\n%s", name, got, want, stdout)
 			}
-			for _, answer := range answers {
-				if answer != "unsat" {
-					t.Fatalf("z3 %s produced %q, want unsat for every query; stdout:\n%s", name, answer, stdout)
-				}
-			}
-			t.Logf("z3 %s: %d queries, all unsat", name, len(answers))
+			t.Logf("z3 %s: %d queries, all unsat", name, len(want))
 		}
 	})
 
 	t.Run("quint", func(t *testing.T) {
 		quintPath, err := exec.LookPath("quint")
 		if err != nil {
-			t.Skip("quint not installed; skipping exhaustive TLC lifecycle proof (see README, External proof tools)")
+			skipMissingTool(t, "quint not installed; skipping exhaustive TLC lifecycle proof (see README, External proof tools)")
 		}
 		if _, err := exec.LookPath("java"); err != nil {
-			t.Skip("java not installed; Quint's TLC backend requires a JVM")
+			skipMissingTool(t, "java not installed; Quint's TLC backend requires a JVM")
 		}
 		t.Logf("using quint at %s", quintPath)
 		dir := t.TempDir()
@@ -255,8 +318,9 @@ func TestIntegrationExternalProofs(t *testing.T) {
 		// Model-based testing: generate ITF traces and replay every transition
 		// against the Go model. This binds the independent encoding to the
 		// original abstraction rather than trusting both separately.
-		itfArgs := []string{"run", "--mbt", "--n-traces", "5", "--max-steps", "12",
-			"--step", "stepAction", "--out-itf", "trace.itf.json", quintSpecName}
+		itfArgs := []string{"run", "--mbt", "--seed", quintTraceSeed,
+			"--n-traces", quintTraceCount, "--max-samples", quintTraceCount,
+			"--max-steps", "12", "--step", "stepAction", "--out-itf", "trace.itf.json", quintSpecName}
 		stdout, stderr, err = runExternalTool(t, dir, quintPath, itfArgs...)
 		if err != nil {
 			t.Fatalf("quint MBT trace generation failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
@@ -266,11 +330,19 @@ func TestIntegrationExternalProofs(t *testing.T) {
 			t.Fatalf("quint MBT produced no ITF traces: files=%v err=%v stdout=%s stderr=%s", traceFiles, err, stdout, stderr)
 		}
 		replayed := 0
+		outputs := map[string]bool{}
 		for _, traceFile := range traceFiles {
-			replayed += replayITFTrace(t, traceFile)
+			replayed += replayITFTrace(t, traceFile, outputs)
 		}
 		if replayed == 0 {
 			t.Fatal("no ITF transitions were replayed against the Go model")
+		}
+		// Comparing outputs proves nothing about a label no trace emits.
+		for _, label := range []string{"start", "block_start", "tool_start", "delta", "tool_delta_empty",
+			"block_end", "deferred", "success", "error", "reject"} {
+			if !outputs[label] {
+				t.Errorf("no replayed ITF transition emitted %q", label)
+			}
 		}
 		t.Logf("replayed %d ITF transitions against the Go lifecycle model", replayed)
 	})
@@ -294,31 +366,40 @@ func itfBigInt(t *testing.T, value any) int64 {
 	return n
 }
 
-func itfSet(value any) map[string]bool {
-	out := map[string]bool{}
+func itfSet(t *testing.T, value any) []any {
+	t.Helper()
 	obj, ok := value.(map[string]any)
 	if !ok {
-		return out
+		t.Fatalf("ITF set is %T, want object", value)
 	}
-	items, _ := obj["#set"].([]any)
-	for _, item := range items {
-		if str, ok := item.(string); ok {
-			out[str] = true
-		} else if n, ok := item.(map[string]any); ok {
-			if v, ok := n["#bigint"].(string); ok {
-				out[v] = true
-			}
+	items, ok := obj["#set"].([]any)
+	if !ok {
+		t.Fatalf("ITF set missing #set: %v", value)
+	}
+	return items
+}
+
+func itfLabels(t *testing.T, value any) []string {
+	t.Helper()
+	var out []string
+	for _, item := range itfSet(t, value) {
+		label, ok := item.(string)
+		if !ok {
+			t.Fatalf("ITF label is %T, want string", item)
 		}
+		out = append(out, label)
 	}
+	slices.Sort(out)
 	return out
 }
 
-func itfMask(bits map[string]bool) uint16 {
+func itfMask(t *testing.T, value any) uint16 {
+	t.Helper()
 	var out uint16
-	for key := range bits {
-		n, err := strconv.Atoi(key)
-		if err != nil || n < 0 || n > 15 {
-			continue
+	for _, item := range itfSet(t, value) {
+		n := itfBigInt(t, item)
+		if n < 0 || n > 15 {
+			t.Fatalf("ITF block index %d out of range", n)
 		}
 		out |= uint16(1) << uint(n)
 	}
@@ -334,10 +415,10 @@ func itfState(t *testing.T, value any) verification.ModelState {
 	get := func(name string) any { return fields[name] }
 	s := verification.ModelState{
 		Started:         get("started").(bool),
-		OpenMask:        itfMask(itfSet(get("open"))),
-		OpenedMask:      itfMask(itfSet(get("opened"))),
-		ClosedMask:      itfMask(itfSet(get("closed"))),
-		ToolMask:        itfMask(itfSet(get("toolblks"))),
+		OpenMask:        itfMask(t, get("open")),
+		OpenedMask:      itfMask(t, get("opened")),
+		ClosedMask:      itfMask(t, get("closed")),
+		ToolMask:        itfMask(t, get("toolblks")),
 		Active:          int8(itfBigInt(t, get("active"))),
 		NextBlock:       int8(itfBigInt(t, get("nextBlock"))),
 		DeferredFinish:  get("deferredFinish").(bool),
@@ -350,19 +431,25 @@ func itfState(t *testing.T, value any) verification.ModelState {
 		Semantic:        int8(itfBigInt(t, get("semantic"))),
 	}
 	// ActiveKind and Terminal are strings in the Quint encoding.
-	switch get("activeKind").(string) {
+	switch kind := get("activeKind"); kind {
+	case "none":
 	case "text":
 		s.ActiveKind = 1
 	case "reasoning":
 		s.ActiveKind = 2
 	case "tool":
 		s.ActiveKind = 3
+	default:
+		t.Fatalf("ITF activeKind %v is not part of the model", kind)
 	}
-	switch get("terminal").(string) {
+	switch terminal := get("terminal"); terminal {
+	case "none":
 	case "success":
 		s.Terminal = 1
 	case "error":
 		s.Terminal = 2
+	default:
+		t.Fatalf("ITF terminal %v is not part of the model", terminal)
 	}
 	s.TerminalsEmitted = uint8(itfBigInt(t, get("terminalsEmitted")))
 	ordinals := []any{get("ord0"), get("ord1"), get("ord2")}
@@ -376,7 +463,10 @@ func itfState(t *testing.T, value any) verification.ModelState {
 	return s
 }
 
-func replayITFTrace(t *testing.T, path string) int {
+// replayITFTrace replays one trace, comparing the initial state and every
+// transition's successor, emitted labels and closed block. Labels seen are
+// added to outputs.
+func replayITFTrace(t *testing.T, path string, outputs map[string]bool) int {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -392,15 +482,17 @@ func replayITFTrace(t *testing.T, path string) int {
 	if err := json.Unmarshal(data, &trace); err != nil {
 		t.Fatalf("decode ITF trace %s: %v", path, err)
 	}
-	replayed := 0
-	for i, step := range trace.States {
+	if len(trace.States) == 0 {
+		t.Fatalf("ITF trace %s has no states", path)
+	}
+	if got := itfState(t, trace.States[0].State); got != verification.NewInitialState() {
+		t.Fatalf("ITF initial state differs from the Go model: %+v", got)
+	}
+	for i, step := range trace.States[1:] {
 		if step.ActionTaken != "stepAction" {
-			continue
+			t.Fatalf("ITF step %d took unknown action %q", i, step.ActionTaken)
 		}
-		if i == 0 || i-1 >= len(trace.States) {
-			continue
-		}
-		before := itfState(t, trace.States[i-1].State)
+		before := itfState(t, trace.States[i].State)
 		want := itfState(t, step.State)
 		pick, ok := step.NondetPicks["input"].(map[string]any)
 		if !ok {
@@ -408,20 +500,34 @@ func replayITFTrace(t *testing.T, path string) int {
 		}
 		inputName, ok := pick["value"].(string)
 		if !ok {
-			continue // None means no input was picked for this step.
+			t.Fatalf("ITF step %d picked no input: %v", i, pick)
 		}
 		inputIndex, ok := verification.InputIndex(inputName)
 		if !ok {
 			t.Fatalf("ITF step %d unknown input %q", i, inputName)
 		}
-		got, outputs := verification.FireNamed(before, inputIndex)
-		if len(outputs) == 0 {
+		got, emitted := verification.FireNamed(before, inputIndex)
+		if len(emitted) == 0 {
 			t.Fatalf("ITF step %d input %q produced no Go transition", i, inputName)
 		}
 		if got != want {
 			t.Fatalf("ITF step %d input %q: Go successor differs from Quint spec state\ngot:  %+v\nwant: %+v", i, inputName, got, want)
 		}
-		replayed++
+		// Quint records the labels as a set, so order is not compared here.
+		labels := slices.Sorted(slices.Values(emitted))
+		if wantLabels := itfLabels(t, step.State["lastOut"]); !slices.Equal(labels, wantLabels) {
+			t.Fatalf("ITF step %d input %q: Go emits %v, Quint emits %v", i, inputName, labels, wantLabels)
+		}
+		closed := int64(-1)
+		if mask := got.ClosedMask &^ before.ClosedMask; mask != 0 {
+			closed = int64(bits.TrailingZeros16(mask))
+		}
+		if wantClosed := itfBigInt(t, step.State["lastClosed"]); closed != wantClosed {
+			t.Fatalf("ITF step %d input %q: Go closes block %d, Quint closes %d", i, inputName, closed, wantClosed)
+		}
+		for _, label := range emitted {
+			outputs[label] = true
+		}
 	}
-	return replayed
+	return len(trace.States) - 1
 }

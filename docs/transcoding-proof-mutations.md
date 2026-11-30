@@ -47,6 +47,7 @@ Mutants (each must be rejected by its named property):
 | `shift_tool_ordinal` | `tool_ordinals_stable` | increments a live tool ordinal on a later delta |
 | `drop_braces_block_end` | `zero_arg_tool_synthesis` | drops the synthesized `{}` when `block_end` closes a zero-argument tool |
 | `drop_braces_switch_block` | `zero_arg_tool_synthesis` | drops the synthesized `{}` when `switch_block` closes a zero-argument tool |
+| `braces_after_block_end` | `zero_arg_tool_synthesis` | emits the synthesized `{}` after the block end |
 | `exceed_budget` | `within_budget` | double-charges the event counter |
 
 `TestMutantReportCoversProperties` fails if any property has no mutant, so the
@@ -56,7 +57,7 @@ proof cannot silently lose an invariant.
 
 `production_oracle_test.go` constructs converters through `NewTranscodeHandler`
 and `newFrameConverter`, drives 8 directions x 7 feature families (56 vectors),
-and adds 8 adversarial cases and 16 non-vacuous mutants. `--integration` is
+and adds 8 adversarial cases and 17 non-vacuous mutants. `--integration` is
 registered in `TestMain`, default false, and has no effect on production code.
 Each mutant deep-clones a trace whose unmutated check first passes; the mutated
 trace must then emit the named detector. The mutant's `check` function *is* the
@@ -66,12 +67,13 @@ test — the checks are non-vacuous by construction.
 Mutation checks and rejection reasons:
 
 - `drop_close_block` -> `missing_terminal`: clears the terminal count.
-- `emit_success_before_close` -> `duplicate_terminal`: appends a second success terminal hit.
+- `emit_success_before_close` -> `bracket_open_at_terminal`: moves the success terminal in front of the last `output_item.done`.
 - `shift_tool_ordinal` -> `sparse_tool_ordinal`: rewrites the emitted tool ordinal to a sparse value.
 - `strip_is_error` -> `policy_refusal`: seeds a real permissive `ConversionReport` from `DecodeMessagesRequest` + `RenderChatRequest`, proves the clean report passes, deletes the `tool_result_error_status` entry, and requires the strict-policy refusal detector.
-- `reorder_usage_before_final_delta` -> `usage_order`: corrupts the terminal usage object so the required total is absent.
-- `lose_signature` -> `signature_lost`: removes emitted signature facts and the corresponding report entry from a real Gemini signature trace.
-- `duplicate_terminal` -> `duplicate_terminal`: appends a second terminal event.
+- `reorder_usage_before_final_delta` -> `usage_order`: moves the usage-bearing terminal in front of the last content delta.
+- `corrupt_output_usage` -> `usage_arithmetic`: changes the emitted output token count.
+- `lose_signature` -> `signature_lost`: removes emitted signature facts and the corresponding report entry from a real Anthropic-upstream, Gemini-client (`gemini_messages`) signature trace.
+- `duplicate_terminal` -> `duplicate_terminal`: appends a second terminal hit.
 - `bypass_budget` -> `eof_truncation`: injects an EOF/budget error into the trace.
 - `reorder_text_delta` -> `content_order`: swaps the first and last emitted
   `response.output_text.delta` payloads. Every frame stays individually valid
@@ -102,6 +104,11 @@ Mutation checks and rejection reasons:
 - `gemini_terminal_unobserved` -> `terminal_unobserved`: removes the emitted
   `finishReason` marker while the terminal batch remains.
 
+`sparse_tool_ordinal` is legal but hostile source: production must renumber the
+gapped tool index, so the case is counted as normalized and its emitted trace
+must satisfy every invariant. `missing_zero_arg_braces` drops the closing brace
+of a call's arguments, which the Gemini render must reject.
+
 The adversarial corpus also includes `incomplete_with_open_item`: a
 Responses-to-Gemini `response.incomplete` whose output item was never closed by
 `output_item.done`. The FSM deliberately tolerates open items at an incomplete
@@ -120,12 +127,12 @@ invariant applied to a real production defect (see the contract matrix and
 The emitted bracket-balance invariant binds the abstract
 `no_success_while_block_open` property to production *output* on every bracket-bearing vector (33 of 56):
 an emitted `content_block_start` must be paired by `content_block_stop` before
-any terminal, a stop may not close an unopened block, and no block may open
+any non-error terminal (an upstream failure may cut an open block), a stop may not close an unopened block, and no block may open
 after a terminal; the Responses dialect is checked the same way over
 `output_item.added/done` and `content_part.added/done`. Gemini client chunks
 carry no emitted bracket lifecycle, so that direction stays guarded by the FSM
 terminal gate and its adversarial case. Terminal detection is dialect-aware:
-`emittedTerminalLabel` also recognizes a non-empty `candidates[].finishReason`,
+`emittedTerminalLabel` also recognizes a non-empty `candidates[].finishReason` and a Gemini error frame,
 so the single-terminal invariant is no longer vacuous on the 21 Gemini-client
 vectors; `gemini_duplicate_terminal` and `gemini_terminal_unobserved` prove the
 detector is exercised there. This closes the abstraction-to-production
@@ -140,7 +147,27 @@ feature families, which have no sanctioned loss on those paths.
 
 Verified summary from `go test ./internal/transcode -v -args --integration`:
 
-`integration: directions=8 [responses_chat,gemini_chat,gemini_responses,gemini_messages,messages_responses,responses_gemini,messages_gemini,messages_chat] vectors=56 invariants=14 [terminal_lifecycle,tool_identity,dense_tool_ordinals,zero_arg_braces,strict_canonical_json,real_report_gate,policy_refusal_gate,content_order,source_text_order,source_tool_identity,emitted_bracket_balance,gemini_terminal_visibility,adversarial_corpus,mutation_detection] adversarial=8 mutants=16 clean=56 rejected=8 caught=16`
+`integration: directions=8 [responses_chat,gemini_chat,gemini_responses,gemini_messages,messages_responses,responses_gemini,messages_gemini,messages_chat] vectors=56 invariants=16 [terminal_lifecycle,tool_identity,dense_tool_ordinals,zero_arg_braces,strict_canonical_json,real_report_gate,policy_refusal_gate,content_order,source_text_order,source_tool_identity,emitted_bracket_balance,gemini_terminal_visibility,usage_order,usage_arithmetic,adversarial_corpus,mutation_detection] adversarial=8 mutants=17 clean=56 rejected=7 normalized=1 caught=17`
 
-All sixteen unmutated seeds pass their checks and all sixteen mutants are detected
+All seventeen unmutated seeds pass their checks and all seventeen mutants are detected
 by their named rules.
+
+## Production mutants
+
+`internal/transcode/verification/mutate` mutates the production converters.
+`mutations.json` is the hand-written table (`gmake proof-mutation`); operators
+generate further mutants of the same packages (`gmake
+proof-mutation-generated`).
+
+- Every mutant is a whole copy of the function (or composite-literal variable)
+  it changes, reached through a dispatcher in the original, so one test binary
+  per package holds them all. A change that cannot be dispatched — a constant,
+  or a function that recovers — is compiled on its own.
+- The unmutated tests run first, one by one. A test that fails there fails the
+  analysis. The same run records which mutated functions each test calls.
+- A mutant runs only against the tests that call it, cheapest first. It is
+  caught when one of them reports a failure or panics, the same tests in the
+  same process then pass on the unmutated code, and the failure repeats. A row
+  that names a detector is caught by that test only. A timeout, a build
+  failure, an unreached function or a survivor fails the run; a survivor can be
+  accepted only by a written argument bound to the digest of its exact body.

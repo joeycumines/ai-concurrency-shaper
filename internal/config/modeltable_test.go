@@ -209,6 +209,9 @@ func TestParseModelTableEntry_RichFacts(t *testing.T) {
 	if _, err := parseModelTableEntry("s@p=w;description=" + strings.Repeat("x", modelTableMaxDescriptionLen+1)); err == nil {
 		t.Fatal("oversized description was accepted")
 	}
+	if _, err := parseModelTableEntry("s@p=w;tags=" + strings.Repeat("x", 65)); err == nil {
+		t.Fatal("oversized tag was accepted")
+	}
 	if _, err := parseModelTableEntry("s@p=w;created=" + strconv.FormatInt(transcode.MaxModelCreatedUnix+1, 10)); err == nil {
 		t.Fatal("created timestamp beyond the RFC3339 four-digit year range was accepted")
 	}

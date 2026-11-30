@@ -9,7 +9,7 @@ import (
 // lifecycle tests do not isolate: class 6 (non-message item), class 8
 // (delta/part kind mismatch) and class 13 (arguments after item done).
 
-func TestA2FSMHelperClasses(t *testing.T) {
+func TestResponsesFSMHelperClasses(t *testing.T) {
 	fsm := newResponsesStreamFSM()
 	mustValidateFSM(t, fsm, fsmCreated(0), fsmCallAdded(1, 0, "fc_1", "call_1"))
 
@@ -50,5 +50,19 @@ func TestA2FSMHelperClasses(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("class 13: arguments delta after item done was accepted")
+	}
+}
+
+// With several items open, the reported item is the lowest output index on
+// every call, not whichever one map iteration yields.
+func TestResponsesFSMFirstOpenItemIsDeterministic(t *testing.T) {
+	fsm := newResponsesStreamFSM()
+	mustValidateFSM(t, fsm, fsmCreated(0),
+		fsmCallAdded(1, 3, "fc_d", "call_d"), fsmCallAdded(2, 1, "fc_b", "call_b"),
+		fsmCallAdded(3, 0, "fc_z", "call_z"), fsmCallAdded(4, 2, "fc_a", "call_a"))
+	for range 64 {
+		if got := fsm.firstOpenItem(); got != "fc_z" {
+			t.Fatalf("firstOpenItem = %q, want the lowest output index fc_z", got)
+		}
 	}
 }
