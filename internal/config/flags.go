@@ -253,6 +253,8 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.stringVar(&p.TranscodeAuthSource, "transcode-auth-source", "", "upstream auth secret source for transcode: inbound | env:VAR | file:PATH | provider")
 	r.stringVar(&p.TranscodeAuthHeader, "transcode-auth-header", "", "custom upstream auth header name for transcode")
 	r.stringVar(&p.TranscodeAnthropicVersion, "transcode-anthropic-version", defaultAnthropicVersionValue, "anthropic-version header value for transcode x-api-key")
+	r.stringListVar(&p.TranscodeEnvelopeKeys, "transcode-envelope-key", "repeatable HMAC key secret source (env:VAR or file:PATH) for stateless reasoning envelopes; first signs, all verify; empty disables")
+	r.stringVar(&p.TranscodeVerify, "transcode-verify", "off", "runtime translation validation mode: off | observe (observe logs deduplicated privacy-safe fingerprints only)")
 
 	// Upstream transport and Sesame endpoint options.
 	r.stringVar(&p.Transport, "transport", "", "upstream transport mode: direct | sesame (default: direct unless an RC dial target, -rc-server or -sesame-endpoint, is configured)")

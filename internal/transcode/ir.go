@@ -333,6 +333,10 @@ type ExchangeContext struct {
 	// parts in the response (generationConfig.thinkingConfig.includeThoughts).
 	GeminiIncludeThoughts bool
 
+	// RequestReport retains the request-side conversion report so observe-mode
+	// runtime validation can join preserve findings against real losses/notes.
+	RequestReport ConversionReport
+
 	// GeminiSignatures, when non-nil, is the per-provider thought-signature
 	// store a Gemini upstream's function-call signatures are retained in and
 	// restored from (multi-turn tool use on Gemini 3). GeminiSignatureScope

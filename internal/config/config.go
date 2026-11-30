@@ -238,6 +238,8 @@ type Provider struct {
 	TranscodeAuthSource       string
 	TranscodeAuthHeader       string
 	TranscodeAnthropicVersion string
+	TranscodeEnvelopeKeys     []string
+	TranscodeVerify           string
 
 	// ---- Circuit breaker (provider scope) ----
 

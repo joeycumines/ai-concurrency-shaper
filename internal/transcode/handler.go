@@ -139,10 +139,20 @@ func NewTranscodeHandler(
 			cfg.FlowLogDir,
 		)
 	}
+	var observer *observeValidator
+	if cfg.Mapping.VerifyMode == "observe" {
+		observer = newObserveValidator(log.Printf)
+		log.Printf(
+			"transcode: %s %s: runtime translation validation enabled (mode=observe, fingerprints only)",
+			cfg.Mapping.ClientRoute.Method,
+			cfg.Mapping.ClientRoute.Path,
+		)
+	}
 	return &TranscodeHandler{
 		cfg:       cfg,
 		roundTrip: roundTrip,
 		outcomeFn: outcomeFn,
+		observer:  observer,
 	}
 }
 
@@ -315,6 +325,7 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fl.setUpstreamRequest(upstreamBody, context.StreamIntent)
+	h.observer.observeRequest(h.cfg.Mapping.ClientProtocol, h.cfg.Mapping.UpstreamProtocol, body, upstreamBody, context.RequestReport)
 
 	if CommittedStreamFromContext(r.Context()) && !context.StreamIntent {
 		h.logRequestError(r, fmt.Errorf("[%s] stream:false is incompatible with committed event-stream representation", ProvenanceLocalRequestConversionError))
@@ -606,6 +617,7 @@ type TranscodeHandler struct {
 	cfg       HandlerConfig
 	roundTrip RoundTrip
 	outcomeFn OutcomeFunc
+	observer  *observeValidator
 }
 
 // NewTranscodeHandler returns a handler for the given configuration. The

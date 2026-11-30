@@ -242,6 +242,14 @@ type Mapping struct {
 	// AllowedClientQuery is the set of client query parameters permitted on
 	// the transcoded route. Unknown client query parameters are rejected.
 	AllowedClientQuery map[string]struct{}
+
+	// EnvelopeCodec, when configured via -transcode-envelope-key, seals and
+	// verifies stateless HMAC-SHA256 opaque reasoning envelopes.
+	EnvelopeCodec      *EnvelopeCodec
+	AccountScopeDigest string
+
+	// VerifyMode controls runtime translation validation ("", "off", or "observe").
+	VerifyMode string
 }
 
 // Validate checks the whole immutable route configuration so a misconfigured
@@ -258,6 +266,11 @@ func (m Mapping) Validate() error {
 	}
 	if !strings.HasPrefix(m.UpstreamPath, "/") {
 		return fmt.Errorf("upstream path %q must be absolute", m.UpstreamPath)
+	}
+	switch m.VerifyMode {
+	case "", "off", "observe":
+	default:
+		return fmt.Errorf("unknown transcode verify mode %q (want off or observe)", m.VerifyMode)
 	}
 	if err := m.validateGeminiShape(); err != nil {
 		return err

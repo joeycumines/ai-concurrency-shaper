@@ -442,6 +442,24 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 			mappings[i].BodyLimits.SuccessfulResponseBytes = p.TranscodeMaxResponseMB << 20
 		}
 		mappings[i].FlowLogDir = p.TranscodeFlowLogDir
+		switch p.TranscodeVerify {
+		case "", "off", "observe":
+			mappings[i].Mapping.VerifyMode = p.TranscodeVerify
+		default:
+			return fmt.Errorf("-transcode-verify %q must be off or observe", p.TranscodeVerify)
+		}
+		if len(p.TranscodeEnvelopeKeys) > 0 {
+			codec, err := loadEnvelopeCodec(p.TranscodeEnvelopeKeys)
+			if err != nil {
+				return err
+			}
+			authIdentity := p.TranscodeAuthSource
+			if authIdentity == "" {
+				authIdentity = p.AuthSource
+			}
+			mappings[i].Mapping.EnvelopeCodec = codec
+			mappings[i].Mapping.AccountScopeDigest = transcode.AccountScopeDigest(effectiveName(p) + "|" + authIdentity)
+		}
 
 		if p.TranscodeContinuity {
 			if p.continuityStore == nil {
@@ -621,4 +639,33 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		p.nativeRoutes[i].Provider = effectiveName(p)
 	}
 	return nil
+}
+
+func loadEnvelopeCodec(specs []string) (*transcode.EnvelopeCodec, error) {
+	keys := make([][]byte, 0, len(specs))
+	for _, raw := range specs {
+		kind, arg, err := parseAuthSource(raw)
+		if err != nil {
+			return nil, fmt.Errorf("-transcode-envelope-key %q: %w", raw, err)
+		}
+		var src auth.SecretSource
+		switch kind {
+		case "env":
+			src = auth.NewEnvSecretSource(arg)
+		case "file":
+			src = auth.NewFileSecretSource(arg)
+		default:
+			return nil, fmt.Errorf("-transcode-envelope-key %q: must be env:VAR or file:PATH", raw)
+		}
+		secret, err := src.Secret(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("-transcode-envelope-key %s: %w", raw, err)
+		}
+		trimmed := strings.TrimSpace(secret)
+		if trimmed == "" {
+			return nil, fmt.Errorf("-transcode-envelope-key %s: secret is empty", raw)
+		}
+		keys = append(keys, []byte(trimmed))
+	}
+	return transcode.NewEnvelopeCodec(keys...)
 }

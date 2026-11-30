@@ -66,10 +66,23 @@ func RenderResponsesRequest(
 	// precedes it.
 	sawClientDialog := false
 	sawRetainedDialog := false
+	positionalSystem := context != nil && context.Capabilities.SystemAnywhere
 	for i, turn := range request.Turns {
 		retained := i < request.RetainedTurns
 		switch turn.Role {
 		case CanonicalSystem, CanonicalDeveloper:
+			if positionalSystem {
+				if retained {
+					sawRetainedDialog = true
+				} else {
+					sawClientDialog = true
+				}
+				conversationTurns = append(conversationTurns, struct {
+					turn  CanonicalTurn
+					index int
+				}{turn: turn, index: i})
+				continue
+			}
 			midDialog := sawClientDialog
 			if retained {
 				midDialog = sawRetainedDialog || sawClientDialog
@@ -230,6 +243,37 @@ func RenderResponsesRequest(
 		// turnPath names the canonical turn the operator sent, matching the
 		// path convention of every other render-side entry.
 		turnPath := fmt.Sprintf("turns[%d]", entry.index)
+		if turn.Role == CanonicalSystem || turn.Role == CanonicalDeveloper {
+			var parts []CanonicalPart
+			for partIndex, part := range turn.Parts {
+				switch value := part.(type) {
+				case CanonicalText:
+					if value.Text != "" {
+						parts = append(parts, value)
+					}
+				case CanonicalThinkingPart:
+					continue
+				default:
+					if err := loseSystemPart(
+						context.lossPolicy(),
+						&report,
+						part,
+						fmt.Sprintf("%s.parts[%d]", turnPath, partIndex),
+					); err != nil {
+						return nil, report, err
+					}
+				}
+			}
+			if len(parts) == 0 {
+				continue
+			}
+			item, err := canonicalTurnPartsToEasyMessage(CanonicalDeveloper, parts)
+			if err != nil {
+				return nil, report, err
+			}
+			input = append(input, item)
+			continue
+		}
 		var contentParts []CanonicalPart
 		// produced counts the input items this turn contributed, so a turn that
 		// rendered nothing at all is refused honestly at its canonical path
