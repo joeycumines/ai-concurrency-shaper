@@ -670,49 +670,6 @@ and deleting an interaction pass through.
   reasoning envelope key; without one they are the
   `gemini_response_thought_signature` loss.
 
-#### agy conformance
-
-Measured with `agy` 1.4.12 (2026-11-01, branch `gemini-support`) against a
-local fake Gemini upstream and a fake Chat Completions upstream, gateway
-configured with a `-catalog-suite /suite=fake-gemini+fake-chat` mount plus
-per-provider mounts `/gemini` (native route, `via=gemini`) and `/chat`
-(`-transcode-gemini-chat`). agy was configured in a throwaway home at
-`~/.gemini/antigravity-cli/settings.json` with `"modelProvider": "gemini"`,
-a dummy `GEMINI_API_KEY` in the agy process environment only, and
-`customModelsConfig.customModels` entries whose `modelName` is
-`gemini-api://<gateway-origin>/models/<alias>`; `GOOGLE_GEMINI_BASE_URL`
-pointed at the mount prefix (`http://127.0.0.1:18099/gemini`) or the suite
-prefix (`http://127.0.0.1:18099/suite`).
-
-Observed wire behavior: agy sends
-`POST /v1beta/models/{model}:streamGenerateContent?alt=sse` with header
-`x-goog-api-key` and a camelCase body carrying
-`generationConfig: {maxOutputTokens: 65536, thinkingConfig: {includeThoughts: true, thinkingBudget: -1}}`,
-`systemInstruction`, and `tools[].functionDeclarations`. One 1.4.12 quirk to
-know before publishing an alias: the whole remainder of the `gemini-api://`
-URI lands in the path model, so with base
-`http://127.0.0.1:18099/gemini` and alias `fake-gemini` the fake upstream
-received
-`POST /v1beta/models/http:/127.0.0.1:18099/gemini/models/fake-gemini:streamGenerateContent?alt=sse`.
-Register the surrogate under exactly that string (the model-table wire
-charset allows `/` and `:`), or accept the passthrough fallthrough.
-
-Through the native `/gemini` mount the gateway forwarded the request with
-the provider's `x-goog-api-key` (the client's dummy key was stripped), no
-`Authorization` header, `alt=sse` preserved, and the body byte-identical;
-agy printed the streamed reply. Through the `/chat` mount with
-`-transcode-gemini-chat`, the fake chat upstream received
-`POST /v1/chat/completions` with `Authorization: Bearer <provider secret>`,
-**no** `x-goog-api-key`, and body
-`{"model":"some-chat-model","stream":true,"n":1,"stream_options":...,"messages":[{"role":"user",...}]}`;
-the response came back to agy as Gemini SSE (`data: {"candidates":...}`)
-with the shaper log recording `usage_cache_read_unknown` /
-`usage_reasoning_unknown` losses and the `missing_stream_sentinel` note (a
-property of the fake, not the gateway). The suite mount answered
-`GET /suite/v1/models` with both surrogates; a suite request whose path model
-was not in the catalog got the dialect-shaped 404, which agy surfaces as
-`model "..." is not available for ...`.
-
 ### Model identities and the global model table
 
 `-model-table` (server scope, repeatable) declares the gateway's client-visible
@@ -1475,20 +1432,10 @@ ai-concurrency-shaper -bind=127.0.0.1:11239 \
     -transcode-messages-chat -transcode-responses-chat
 ```
 
-A mount whose upstream host is not `opencode.ai` logs a startup note when the
-preset is enabled, so the impersonation never happens silently. The pinned
-`User-Agent` follows the released-stable client shape and is overridable with
-`-opencode-user-agent`; re-pin it by reading the installed client's own
-`User-Agent`. Model access on the Zen surfaces is heterogeneous.
-`space-bunny-free` on `opencode.ai/zen` is ungated: it serves inference with
-zero credentials and zero custom headers (observed 2026-10-10), on both
-`/v1/chat/completions` and `/v1/messages`, streaming and non-streaming. Most
-other `*-free` models on the same surface are gated (`403 FreeTierError` even
-with the full first-party header set from Bun's own runtime — the gate
-mechanism is unknown). `opencode.ai/zen/go` requires a valid API key for all
-models (`401 AuthError`). The `-opencode` preset remains useful for session
-pinning and first-party client-shape fidelity on authenticated mounts; it is
-neither necessary nor sufficient for the gated free models.
+The startup log names the upstream host the preset sends its headers to. The
+pinned `User-Agent` follows the released-stable client shape and is overridable
+with `-opencode-user-agent`; re-pin it by reading the installed client's own
+`User-Agent`.
 
 ### Failure taxonomy
 

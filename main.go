@@ -298,12 +298,7 @@ func logProviderConfig(pr *config.Provider) {
 		if u := pr.UpstreamURL(); u != nil {
 			host = u.Hostname()
 		}
-		if host != "opencode.ai" && !strings.HasSuffix(host, ".opencode.ai") {
-			log.Printf("note: -opencode preset enabled for provider %q whose upstream host %q is not opencode.ai (first-party headers go wherever the mount points)",
-				pr.EffectiveName(), host)
-		} else {
-			log.Printf("opencode preset: provider %q emits the first-party request shape", pr.EffectiveName())
-		}
+		log.Printf("opencode preset: provider %q emits the first-party request shape to upstream host %q", pr.EffectiveName(), host)
 		// When the same mount also terminates upstream TLS at the RC server,
 		// the first-party shape spans the handshake too — or it stays the
 		// engine default, stated honestly when no client-hello spec is set.

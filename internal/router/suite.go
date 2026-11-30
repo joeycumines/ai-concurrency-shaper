@@ -69,6 +69,7 @@ type CatalogSuiteHandler struct {
 	catalogHandler    *transcode.CatalogHandler
 	defaultShape      transcode.CatalogShape
 	modelMap          map[string]suiteModelTarget
+	completionRoutes  map[string]struct{}
 	fallback          http.Handler
 	fallbackRoutes    map[transcode.RouteKey]struct{}
 	limits            transcode.BodyLimits
@@ -92,6 +93,15 @@ func NewCatalogSuiteHandler(cfg SuiteConfig) *CatalogSuiteHandler {
 			}
 		}
 	}
+	// A Gemini route carries its model in the path and is matched on its own.
+	completionRoutes := make(map[string]struct{})
+	for _, target := range models {
+		for route := range target.supportedRoutes {
+			if !strings.ContainsAny(route.Path, "{}") {
+				completionRoutes[route.Path] = struct{}{}
+			}
+		}
+	}
 	admission := cfg.Admission
 	if admission == nil {
 		admission = NewCatalogSuiteAdmission(limits)
@@ -106,6 +116,7 @@ func NewCatalogSuiteHandler(cfg SuiteConfig) *CatalogSuiteHandler {
 		catalogHandler:    cfg.CatalogHandler,
 		defaultShape:      cfg.DefaultShape,
 		modelMap:          models,
+		completionRoutes:  completionRoutes,
 		fallback:          cfg.Fallback,
 		fallbackRoutes:    cloneRouteSet(cfg.FallbackRoutes),
 		limits:            limits,
@@ -143,7 +154,7 @@ func (h *CatalogSuiteHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Completion routes: inspect "model" in POST body
-	if r.Method == http.MethodPost && isCompletionRoute(reqPath) {
+	if r.Method == http.MethodPost && h.isCompletionRoute(reqPath) {
 		h.serveCompletion(w, r)
 		return
 	}
@@ -217,9 +228,14 @@ func isCatalogRoute(path string) bool {
 	return false
 }
 
-func isCompletionRoute(path string) bool {
+// isCompletionRoute reports a path whose model is in the body: one that a
+// target serves, or one whose absence a client must be told in its own dialect.
+func (h *CatalogSuiteHandler) isCompletionRoute(path string) bool {
+	if _, ok := h.completionRoutes[path]; ok {
+		return true
+	}
 	switch path {
-	case "/v1/responses", "/v1/messages", "/v1/chat/completions", "/v1beta/interactions",
+	case "/v1/responses", "/v1/messages", "/v1/chat/completions",
 		// Claude Code probes token counting when a gateway advertises the
 		// Anthropic Messages format. It is optional (the client falls back
 		// to local estimation), but the answer must still be a
@@ -358,10 +374,9 @@ func (h *CatalogSuiteHandler) shapeForCompletion(r *http.Request) transcode.Cata
 		return transcode.CatalogShapeCodex
 	case "/v1/messages", "/v1/messages/count_tokens":
 		return transcode.CatalogShapeAnthropic
-	case "/v1/chat/completions", "/v1beta/interactions":
-		// Their errors must not be rendered in whatever shape the suite's
-		// catalog defaults to. The OpenAI error object has the members of the
-		// Interactions one.
+	case "/v1/chat/completions":
+		// Chat completions is an OpenAI-shaped API; its errors must not
+		// be rendered in whatever shape the suite's catalog defaults to.
 		return transcode.CatalogShapeOpenAI
 	default:
 		if h.defaultShape != "" {
