@@ -206,7 +206,7 @@ func modelReplies(length int) (out []modelReply) {
 		if len(sequences[at]) == length {
 			continue
 		}
-		for k := modelKind(0); k < modelKinds; k++ {
+		for k := range modelKinds {
 			sequences = append(sequences, append(sequences[at][:len(sequences[at]):len(sequences[at])], k))
 		}
 	}

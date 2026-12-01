@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -604,9 +605,7 @@ func TestUncarriedInteractionsMembersAreNamed(t *testing.T) {
 	}
 	serve := func(extra obj, policy LossPolicy) int {
 		request := obj{"model": "m", "input": "hi"}
-		for k, v := range extra {
-			request[k] = v
-		}
+		maps.Copy(request, extra)
 		rec, _ := direction.envelopeExchange(t, nil, false, "/v1beta/interactions", modelJSON(request),
 			direction.upstream.batch(modelReply{Blocks: modelBlocksOf(modelText), Stop: "end"}),
 			func(m *Mapping) { m.LossPolicy = policy })

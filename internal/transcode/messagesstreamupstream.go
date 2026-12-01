@@ -229,8 +229,8 @@ func (s *anthropicUpstreamResponsesStreamState) messageStart(
 	}}
 	if s.echo != nil {
 		events = append(events, openairesponses.InProgressEvent{
-			EventBase: openairesponses.EventBase{Type: "response.in_progress", SequenceNumber: s.nextSequence()},
-			Response:  s.envelope("in_progress", nil, nil),
+			Type: "response.in_progress", SequenceNumber: s.nextSequence(),
+			Response: s.envelope("in_progress", nil, nil),
 		})
 	}
 	return events, nil

@@ -771,7 +771,7 @@ rather than failing the listing. A mount with no entries keeps
   - `provider=name`: filter suite models to a single named provider.
   - `strict=true|false`: when `false` and only one provider is configured, requests for unmapped models fall back to that provider; when `true` (or multiple providers exist), unmapped models return a client-dialect 404/400 error.
 
-Discovery (`GET <prefix>/v1/models`) is answered locally from the catalog, without upstream calls or queueing. The completion routes `POST <prefix>/v1/messages`, `/v1/responses`, and `/v1/chat/completions` read the request's `model` and dispatch only to a provider that serves that model on that route. `POST <prefix>/v1/messages/count_tokens` is routed the same way, so a token-count probe gets an Anthropic-dialect answer rather than a bare 404 page. Any other path answers a dialect-shaped 404 unless a non-strict suite forwards it to its single provider.
+Discovery (`GET <prefix>/v1/models`) is answered locally from the catalog, without upstream calls or queueing. A POST to any path the suite's providers serve reads the request's `model` and dispatches only to a provider that serves that model on that route. The standard completion paths and `/v1/messages/count_tokens` are read the same way when no provider serves them, so the refusal is in the client's dialect. A non-strict suite's fallback receives a model it does not know on every path. Any other path answers a dialect-shaped 404 unless a non-strict suite forwards it to its single provider.
 
 Example:
 ```sh

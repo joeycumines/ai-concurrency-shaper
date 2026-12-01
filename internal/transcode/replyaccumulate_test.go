@@ -59,12 +59,12 @@ func parseClientSSE(body string) (events []sseEvent, problems []string) {
 	if body != "" && !strings.HasSuffix(body, "\n\n") {
 		problems = append(problems, "stream ends inside an event")
 	}
-	for _, block := range strings.Split(strings.TrimSuffix(body, "\n\n"), "\n\n") {
+	for block := range strings.SplitSeq(strings.TrimSuffix(body, "\n\n"), "\n\n") {
 		if block == "" {
 			continue
 		}
 		var e sseEvent
-		for _, line := range strings.Split(block, "\n") {
+		for line := range strings.SplitSeq(block, "\n") {
 			switch {
 			case strings.HasPrefix(line, "event: "):
 				e.name = line[len("event: "):]

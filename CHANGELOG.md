@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Assistant history reaches Responses upstreams as `output_text` and `refusal`.
 - Gemini tool-result media parts and inline text, Codex tool outputs without a `call_id`, replayed arguments that are not a JSON object, and Messages `tool_reference` blocks and tool `caller`s no longer end a session.
 - Replies keep the order of their reasoning, text and calls in batch and stream alike, on every direction: batch Gemini replies put calls before text, Messages replies put thinking first, and reasoning was shown in streams but lost in batch. A reasoning summary of several parts is accepted.
+- A catalog suite routes by model on every path its providers serve, and a non-strict suite forwards unknown models to its provider on every path; both were limited to a fixed list.
 - Responses `instructions` are not inherited through `previous_response_id`, as the API documents.
 - Inline PDFs cross between Responses and the other dialects: a Responses upstream was sent bare base64 and other upstreams the whole data URL. Images and documents by URL reach a Messages upstream.
 - Converted streams that end with an open thinking block or output item are refused instead of completing.

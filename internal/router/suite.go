@@ -49,7 +49,6 @@ type SuiteConfig struct {
 	DefaultShape      transcode.CatalogShape
 	ModelRoutes       []ModelRoute
 	Fallback          http.Handler // optional fallback handler when 1 provider is available
-	FallbackRoutes    map[transcode.RouteKey]struct{}
 	Limits            transcode.BodyLimits
 	InspectionTimeout time.Duration
 	Admission         *CatalogSuiteAdmission
@@ -71,7 +70,6 @@ type CatalogSuiteHandler struct {
 	modelMap          map[string]suiteModelTarget
 	completionRoutes  map[string]struct{}
 	fallback          http.Handler
-	fallbackRoutes    map[transcode.RouteKey]struct{}
 	limits            transcode.BodyLimits
 	inspectionTimeout time.Duration
 	strict            bool
@@ -118,7 +116,6 @@ func NewCatalogSuiteHandler(cfg SuiteConfig) *CatalogSuiteHandler {
 		modelMap:          models,
 		completionRoutes:  completionRoutes,
 		fallback:          cfg.Fallback,
-		fallbackRoutes:    cloneRouteSet(cfg.FallbackRoutes),
 		limits:            limits,
 		inspectionTimeout: inspectionTimeout,
 		strict:            cfg.Strict,
@@ -335,10 +332,11 @@ func (h *CatalogSuiteHandler) serveCompletion(w http.ResponseWriter, r *http.Req
 				}
 				return
 			}
-			target = suiteModelTarget{handler: h.fallback, supportedRoutes: h.fallbackRoutes}
+			target.handler = h.fallback
 		}
+		// A known model is served only where its provider maps its name.
 		routeKey := transcode.RouteKey{Method: http.MethodPost, Path: path.Clean(r.URL.Path)}
-		if _, ok := target.supportedRoutes[routeKey]; !ok {
+		if _, ok := target.supportedRoutes[routeKey]; found && !ok {
 			h.writeDialectError(w, shape, http.StatusNotFound, fmt.Sprintf("model %q is not available for %s", modelID, routeKey.Path))
 			return
 		}

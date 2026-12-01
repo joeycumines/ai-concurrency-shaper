@@ -443,7 +443,6 @@ func run() error {
 		proxiesByName    = make(map[string]*proxy.Proxy)
 		routesByProvider = make(map[string]map[transcode.RouteKey]struct{})
 		singleProxy      *proxy.Proxy
-		singleRoutes     map[transcode.RouteKey]struct{}
 	)
 	for _, pr := range cfg.Providers {
 		p, met, j, err := buildProvider(pr)
@@ -464,7 +463,6 @@ func run() error {
 		proxiesByName[providerName] = p
 		routesByProvider[providerName] = providerRoutes
 		singleProxy = p
-		singleRoutes = providerRoutes
 		logProviderConfig(pr)
 	}
 	warnNoUpstreamAuth(cfg)
@@ -526,7 +524,6 @@ func run() error {
 			DefaultShape:   suite.Format,
 			ModelRoutes:    modelRoutes,
 			Fallback:       fallbackHandler,
-			FallbackRoutes: singleRoutes,
 			Limits:         suiteLimits,
 			Admission:      suiteAdmission,
 			Strict:         suite.Strict,

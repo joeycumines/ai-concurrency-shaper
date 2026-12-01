@@ -87,7 +87,7 @@ func TestNativeInteractions(t *testing.T) {
 }
 
 func interactionsMapping(client transcode.ClientProtocol, path string, upstream transcode.UpstreamProtocol, upstreamPath string) Option {
-	return WithTranscodeMapping(TranscodeMapping{Mapping: transcode.Mapping{
+	return WithTranscodeMapping(TranscodeMapping{
 		ClientRoute:      transcode.RouteKey{Method: http.MethodPost, Path: path},
 		ClientProtocol:   client,
 		UpstreamProtocol: upstream,
@@ -96,8 +96,7 @@ func interactionsMapping(client transcode.ClientProtocol, path string, upstream 
 		Auth:             transcode.AuthPolicy{Mode: transcode.AuthGoogAPIKey, Secret: auth.NewStaticSecretSource("target")},
 		LossPolicy: transcode.LossPolicy{Allowed: map[transcode.Feature]struct{}{
 			transcode.FeatureUsageCacheReadUnknown: {}, transcode.FeatureUsageCacheWriteUnknown: {}, transcode.FeatureUsageReasoningUnknown: {},
-		}},
-	}})
+		}}})
 }
 
 func TestInteractionsUpstreamReceivesTargetAuth(t *testing.T) {
@@ -140,10 +139,9 @@ func TestInteractionsDispatchFollowsTheModel(t *testing.T) {
 		"chat": {UpstreamModel: "chat-wire", ClientResponseModel: "chat", Via: transcode.NativeChat},
 	}}
 	mapping := func(client transcode.ClientProtocol, path string, upstream transcode.UpstreamProtocol, upstreamPath string) Option {
-		return WithTranscodeMapping(TranscodeMapping{Mapping: transcode.Mapping{
+		return WithTranscodeMapping(TranscodeMapping{
 			ClientRoute: transcode.RouteKey{Method: http.MethodPost, Path: path}, ClientProtocol: client,
-			UpstreamProtocol: upstream, UpstreamPath: upstreamPath, ModelMap: models, Auth: transcode.AuthPolicy{Mode: transcode.AuthNone},
-		}})
+			UpstreamProtocol: upstream, UpstreamPath: upstreamPath, ModelMap: models, Auth: transcode.AuthPolicy{Mode: transcode.AuthNone}})
 	}
 	check := func(t *testing.T, path string, opts ...Option) {
 		t.Helper()
