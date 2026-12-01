@@ -607,20 +607,20 @@ func chatMessageToCanonicalParts(
 		}
 
 		// Provider plaintext reasoning arrives in two provider spellings:
-		// `reasoning` (OpenRouter style) and `reasoning_content` (the
-		// DeepSeek/Qwen convention real open-weights gateways emit). They
-		// are one logical field; a body carrying two non-empty spellings at
+		// `reasoning` (OpenRouter / newer vLLM style) and `reasoning_content`
+		// (the DeepSeek/Qwen convention real open-weights gateways emit). They
+		// are one logical field; identical mirrored values are deduplicated as
+		// aliases, while a body carrying two conflicting non-empty spellings at
 		// once is contradictory upstream wire, never an ordered merge. The
-		// resolved text follows Reasoning's semantics exactly: capability on
-		// maps to ordinary text, capability off is a typed rejection naming
-		// the actual field.
-		reasoningText, reasoningPath, both := resolveChatReasoningSpelling(
+		// resolved text runs the capability ladder below, reported under the
+		// resolved field path.
+		reasoningText, reasoningPath, conflict := resolveChatReasoningSpelling(
 			message.Reasoning,
 			message.ReasoningContent,
 			"choices[].message.reasoning",
 			"choices[].message.reasoning_content",
 		)
-		if both {
+		if conflict {
 			return nil, nil, upstreamWireError(
 				UpstreamChatCompletions,
 				0,

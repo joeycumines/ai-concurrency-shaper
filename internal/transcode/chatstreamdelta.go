@@ -197,19 +197,20 @@ func (s *chatResponsesStreamState) convertContent(
 	var events []ResponsesSSEEvent
 
 	// Provider plaintext reasoning arrives in two provider spellings:
-	// `reasoning` (OpenRouter style) and `reasoning_content` (the
+	// `reasoning` (OpenRouter / newer vLLM style) and `reasoning_content` (the
 	// DeepSeek/Qwen convention real open-weights gateways stream). They are
-	// one logical field; a delta carrying two non-empty spellings at once is
+	// one logical field; identical mirrored values are deduplicated as aliases,
+	// while a delta carrying two conflicting non-empty spellings at once is
 	// contradictory upstream wire, never an ordered merge. The resolved text
 	// runs the identical capability-gated block below, reported under the
 	// actual field path.
-	reasoningText, reasoningPath, both := resolveChatReasoningSpelling(
+	reasoningText, reasoningPath, conflict := resolveChatReasoningSpelling(
 		delta.Reasoning,
 		delta.ReasoningContent,
 		"choices[].delta.reasoning",
 		"choices[].delta.reasoning_content",
 	)
-	if both {
+	if conflict {
 		return nil, s.wireError(errors.New(chatProviderReasoningBothDetail))
 	}
 
