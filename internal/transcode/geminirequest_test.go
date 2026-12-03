@@ -589,7 +589,7 @@ func TestDecodeGeminiRequestGenerationAndControls(t *testing.T) {
 		body := `{"generationConfig":{"responseMimeType":"application/json","responseSchema":{"type":"OBJECT","properties":{"a":{"type":"STRING"}}}},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
 		result, _ := geminiDecodeOK(t, body, StrictLossPolicy(), UpstreamChatCompletions)
 		out := result.Request.StructuredOutput
-		if out == nil || out.Name != "response" || out.Strict {
+		if out == nil || out.Name != "response" || !out.Strict {
 			t.Fatalf("structured output = %+v", out)
 		}
 		var schema map[string]any

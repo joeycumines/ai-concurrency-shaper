@@ -202,7 +202,18 @@ func RenderGeminiRequest(
 				if err := json.Unmarshal(p.Data, &signed); err != nil {
 					return nil, report, fmt.Errorf("%s: %w", path, errInvalidReasoning)
 				}
-				rendered := geminiRenderPart{Text: &signed.Text, ThoughtSignature: &signed.Signature}
+				if signed.TextInContent {
+					parts, matched := consumeGeminiTextSuffix(content.Parts, derefString(signed.Text))
+					if !matched {
+						if err := report.Lose(policy, FeatureAuthenticatedThinking, path,
+							"the signed part's text no longer matches the replayed content"); err != nil {
+							return nil, report, err
+						}
+						continue
+					}
+					content.Parts = parts
+				}
+				rendered := geminiRenderPart{Text: signed.Text, ThoughtSignature: &signed.Signature}
 				if signed.Thought {
 					rendered.Thought = new(true)
 				}
@@ -440,7 +451,7 @@ func RenderGeminiRequest(
 		gen.ResponseMimeType = &mime
 		gen.ResponseJSONSchema = request.StructuredOutput.Schema
 		anyGen = true
-		if !request.StructuredOutput.Strict && !request.StructuredOutput.Enforced {
+		if !request.StructuredOutput.Strict {
 			if err := report.Note(
 				FeatureGeminiStructuredOutputEnforced,
 				"structured_output.strict",
@@ -628,4 +639,36 @@ func geminiControlLosses(request CanonicalRequest, policy LossPolicy, report *Co
 		}
 	}
 	return nil
+}
+
+// consumeGeminiTextSuffix removes the visible copy of a signed part's text.
+// Clients may concatenate adjacent text parts or split a text into fragments;
+// match the exact suffix across either shape, without crossing a signed part,
+// a thought, or another content kind. A mismatch leaves the content untouched.
+func consumeGeminiTextSuffix(parts []geminiRenderPart, text string) ([]geminiRenderPart, bool) {
+	end := len(parts)
+	for text != "" && end > 0 {
+		part := parts[end-1]
+		if part.Text == nil || part.ThoughtSignature != nil || part.Thought != nil {
+			return parts, false
+		}
+		visible := *part.Text
+		if len(visible) > len(text) {
+			if !strings.HasSuffix(visible, text) {
+				return parts, false
+			}
+			part.Text = new(visible[:len(visible)-len(text)])
+			parts[end-1] = part
+			return parts[:end], true
+		}
+		if !strings.HasSuffix(text, visible) {
+			return parts, false
+		}
+		text = text[:len(text)-len(visible)]
+		end--
+	}
+	if text != "" {
+		return parts, false
+	}
+	return parts[:end], true
 }

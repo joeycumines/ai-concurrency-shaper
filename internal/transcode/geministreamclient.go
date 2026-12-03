@@ -86,7 +86,7 @@ func (s *geminiStreamClientState) continuityTurns(
 	if s.streamError != nil || !s.sawTerminal {
 		return "", nil, 0, 0, false
 	}
-	turns, omitted := continueWithOutput(requestTurns, s.output)
+	turns, omitted := continueWithOutput(s.ctx, requestTurns, s.output)
 	return s.responseID, turns, depth, omitted, len(turns) > 0
 }
 
@@ -419,35 +419,14 @@ func (s *geminiStreamClientState) functionCallChunk(item *ResponsesFunctionCallO
 	if err := s.budget.addToolCall(); err != nil {
 		return nil, s.wireError(err)
 	}
-	args := ParseToolArguments(item.Arguments)
-	if !args.IsObject {
-		return nil, &UnrepresentableError{
-			Protocol: "gemini",
-			Path:     "candidates[0].content.parts[].functionCall.args",
-			Detail:   "the model-generated tool arguments are not a JSON object and cannot be represented as functionCall.args",
-		}
-	}
-	// The canonical item carries the BARE name + namespace; the Gemini wire
-	// carries only the flat name, re-derived from both exactly like the
-	// non-streaming render (geminiResponseParts).
-	name := item.Name
-	if item.Namespace != "" {
-		flat, ok := s.ctx.ToolNames.flatName(ToolNameRef{Namespace: item.Namespace, Name: item.Name})
-		if !ok {
-			return nil, fmt.Errorf(
-				"output_item.done function call %q references namespace %q, which this request does not declare",
-				item.Name, item.Namespace,
-			)
-		}
-		name = flat
-	}
-	call := &geminiFunctionCall{
-		ID:   item.CallID,
-		Name: name,
-		Args: json.RawMessage(args.Raw),
+	part, err := geminiOutputCall(&CanonicalFunctionCallItem{
+		CallID: item.CallID, Name: item.Name, Namespace: item.Namespace, Arguments: ParseToolArguments(item.Arguments),
+	}, s.ctx)
+	if err != nil {
+		return nil, err
 	}
 	s.sentPart = true
-	return []geminiResponse{s.chunk([]geminiPart{{FunctionCall: call}}, "", nil)}, nil
+	return []geminiResponse{s.chunk([]geminiPart{part}, "", nil)}, nil
 }
 
 // terminalChunk renders the final chunk: the finish reason and usage, plus the

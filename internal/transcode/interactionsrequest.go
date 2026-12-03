@@ -467,6 +467,6 @@ func (d *interactionsDecoder) responseFormat(req geminiinteractions.Request, out
 	if _, err := wire.JSONObject(string(schema)); err != nil {
 		return errors.New("response_format schema must be an object")
 	}
-	out.StructuredOutput = &CanonicalStructuredOutput{Name: "response", Schema: schema, Enforced: true}
+	out.StructuredOutput = &CanonicalStructuredOutput{Name: "response", Schema: schema, Strict: true}
 	return nil
 }

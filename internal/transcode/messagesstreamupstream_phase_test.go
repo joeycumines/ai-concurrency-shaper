@@ -249,7 +249,7 @@ func TestAnthropicUpstreamContentPhaseBoundaryDirect(t *testing.T) {
 	usageOnlyDelta := func() anthropicmessages.StreamEvent {
 		return anthropicmessages.StreamEvent{
 			Type:  anthropicmessages.StreamEventTypeMessageDelta,
-			Usage: &anthropicmessages.Usage{OutputTokens: 2},
+			Usage: &anthropicmessages.MessageDeltaUsage{OutputTokens: 2},
 		}
 	}
 	deltaWithReason := func(reason anthropicmessages.StopReason) anthropicmessages.StreamEvent {
@@ -367,7 +367,7 @@ func TestAnthropicUpstreamStartStopReasonContradictionDirect(t *testing.T) {
 	if _, err := s2.Convert(anthropicmessages.StreamEvent{
 		Type:  anthropicmessages.StreamEventTypeMessageDelta,
 		Delta: &anthropicmessages.StreamDelta{StopReason: &refusal},
-		Usage: &anthropicmessages.Usage{OutputTokens: 2},
+		Usage: &anthropicmessages.MessageDeltaUsage{OutputTokens: 2},
 	}); err != nil {
 		t.Fatalf("matching refusal delta: %v", err)
 	}

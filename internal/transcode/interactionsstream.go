@@ -20,10 +20,10 @@ type interactionsUpstreamState struct {
 	// items emits the output items, as it does for a Gemini upstream.
 	items *geminiResponsesStreamState
 
-	created bool
-	ended   bool
-	open    *interactionsOpenStep
-	next    int // index of the next step
+	id    string // pinned by interaction.created
+	ended bool
+	open  *interactionsOpenStep
+	next  int // index of the next step
 }
 
 type interactionsOpenStep struct {
@@ -49,18 +49,18 @@ func (s *interactionsUpstreamState) convert(e geminiinteractions.Event) ([]Respo
 		}
 		return nil, upstreamStreamFailure(message)
 	}
-	if !s.created && e.EventType != "interaction.created" {
+	if s.id == "" && e.EventType != "interaction.created" {
 		return nil, interactionsWireError(fmt.Errorf("a %s event before interaction.created", e.EventType))
 	}
 	switch e.EventType {
 	case "interaction.created":
-		if s.created {
+		if s.id != "" {
 			return nil, interactionsWireError(errors.New("interaction.created repeated"))
 		}
-		s.created = true
+		s.id = e.Interaction.ID
 		return s.items.startEvents(), nil
 	case "interaction.status_update":
-		return nil, nil // the terminal's status is authoritative
+		return nil, s.checkIdentity(e.InteractionID) // the terminal's status is authoritative
 	case "step.start":
 		if s.open != nil || *e.Index != s.next {
 			return nil, interactionsWireError(fmt.Errorf("step %d started out of order", *e.Index))
@@ -74,9 +74,9 @@ func (s *interactionsUpstreamState) convert(e geminiinteractions.Event) ([]Respo
 		if e.EventType == "step.delta" {
 			return s.delta(*e.Delta)
 		}
-		s.next++
 		events, err := s.stop()
 		s.open = nil
+		s.next++
 		return events, err
 	}
 	return s.complete(*e.Interaction)
@@ -92,6 +92,9 @@ func (s *interactionsUpstreamState) start() ([]ResponsesSSEEvent, error) {
 		}
 		return s.contents(step.Content)
 	case "thought":
+		if err := s.items.chargeTotal(len(step.Signature), "thought signature"); err != nil {
+			return nil, err
+		}
 		s.open.signature = step.Signature
 		var events []ResponsesSSEEvent
 		for _, content := range step.Summary {
@@ -138,11 +141,6 @@ func (s *interactionsUpstreamState) thought(content geminiinteractions.Content) 
 		return nil, err
 	}
 	if content.Type != "text" {
-		if !s.items.ctx.sealsReasoning() {
-			if err := s.items.report.Lose(s.items.policy, FeatureProviderReasoningText, path+".summary", thoughtMediaLostDetail); err != nil {
-				return nil, err
-			}
-		}
 		s.open.summary = append(s.open.summary, content)
 		return nil, nil
 	}
@@ -230,10 +228,11 @@ func (s *interactionsUpstreamState) stop() ([]ResponsesSSEEvent, error) {
 
 func (s *interactionsUpstreamState) stopThought() ([]ResponsesSSEEvent, error) {
 	events := s.items.closeOpenReasoning()
-	if s.open.signature == "" {
-		return events, nil
-	}
 	step := geminiinteractions.Step{Type: "thought", Signature: s.open.signature, Summary: s.open.summary}
+	path := fmt.Sprintf("steps[%d]", s.next)
+	if s.open.signature == "" {
+		return events, loseInteractionsThought(step, path, s.items.ctx, &s.items.report)
+	}
 	raw, err := json.Marshal(step)
 	if err != nil {
 		return nil, err
@@ -242,8 +241,7 @@ func (s *interactionsUpstreamState) stopThought() ([]ResponsesSSEEvent, error) {
 	if err != nil || ok {
 		return append(events, sealed...), err
 	}
-	return events, s.items.report.Lose(s.items.policy, FeatureGeminiResponseThoughtSignature, fmt.Sprintf("steps[%d].signature", s.next),
-		"a thought signature cannot be reproduced for this client")
+	return events, loseInteractionsThought(step, path, s.items.ctx, &s.items.report)
 }
 
 // call emits a complete call. A step's own arguments are its whole value when
@@ -264,6 +262,9 @@ func (s *interactionsUpstreamState) call() ([]ResponsesSSEEvent, error) {
 }
 
 func (s *interactionsUpstreamState) complete(v geminiinteractions.Interaction) ([]ResponsesSSEEvent, error) {
+	if err := s.checkIdentity(v.ID); err != nil {
+		return nil, err
+	}
 	if s.open != nil {
 		return nil, interactionsWireError(fmt.Errorf("the interaction ended with step %d open", s.next))
 	}
@@ -288,6 +289,13 @@ func (s *interactionsUpstreamState) complete(v geminiinteractions.Interaction) (
 	s.items.heldTerminal = s.items.closeAllAndHold()
 	events, _ := s.items.releaseTerminal()
 	return events, nil
+}
+
+func (s *interactionsUpstreamState) checkIdentity(id string) error {
+	if id != s.id {
+		return interactionsWireError(fmt.Errorf("interaction id changed from %q to %q", s.id, id))
+	}
+	return nil
 }
 
 // responsesUsage renders a terminal usage with the breakdowns a Responses

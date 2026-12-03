@@ -98,7 +98,7 @@ func RenderInteractionsRequest(request CanonicalRequest, context *ExchangeContex
 		if out.ResponseFormat, err = json.Marshal(format); err != nil {
 			return nil, report, err
 		}
-		if !schema.Strict && !schema.Enforced {
+		if !schema.Strict {
 			if err := report.Note(FeatureStructuredOutput, "structured_output.strict",
 				"the client asked for best-effort structured output, but this upstream constrains output to the schema in every case"); err != nil {
 				return nil, report, err

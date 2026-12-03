@@ -320,3 +320,134 @@ func TestChatIndexlessEmptyTrailingContinuationIsIgnored(t *testing.T) {
 		t.Fatalf("unexpected result: %+v\n%s", got, rec.Body.String())
 	}
 }
+
+func TestChatToolCallLearnsItsIndexFromAnIDFragment(t *testing.T) {
+	stream := sseChatChunk(`{"tool_calls":[{"id":"a","type":"function","function":{"name":"f","arguments":"{\"x\":"}}]}`, "") +
+		sseChatChunk(`{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"1"}}]}`, "") +
+		sseChatToolArgs(0, `}`) + sseChatContent("after") + sseChatToolArgs(0, "") +
+		sseChatChunk(`{}`, "tool_calls") + sseChatDone
+	rec := streamChatUpstream(t, ChatCapabilities{}, stream)
+	got := accumulateMessages(t, rec.Body.String())
+	if !got.finished || got.failed != "" || len(got.tools) != 1 || got.tools["f"] != `{"x":1}` || got.text != "after" {
+		t.Fatalf("late-index call did not complete exactly once: %+v\n%s", got, rec.Body.String())
+	}
+}
+
+func TestChatIndexlessContinuationUsesTheOpenCall(t *testing.T) {
+	for _, id := range []string{"", `"id":"",`} {
+		t.Run(id, func(t *testing.T) {
+			stream := sseChatChunk(`{"tool_calls":[{"id":"a","type":"function","function":{"name":"f","arguments":"{}"}}]}`, "") +
+				sseChatContent("between") + sseChatToolStart(0, "b", "g") + sseChatToolArgs(0, `{"x":`) +
+				sseChatChunk(`{"tool_calls":[{`+id+`"function":{"arguments":"1}"}}]}`, "") +
+				sseChatChunk(`{}`, "tool_calls") + sseChatDone
+			rec := streamChatUpstream(t, ChatCapabilities{}, stream)
+			got := accumulateMessages(t, rec.Body.String())
+			if !got.finished || got.failed != "" || len(got.tools) != 2 || got.tools["f"] != `{}` || got.tools["g"] != `{"x":1}` {
+				t.Fatalf("indexless continuation did not reach the only open call: %+v\n%s", got, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestChatToolCallCannotAdoptAnotherCallsIndex(t *testing.T) {
+	stream := sseChatToolStart(0, "a", "f") +
+		sseChatChunk(`{"tool_calls":[{"id":"b","function":{"name":"g","arguments":"{"}}]}`, "") +
+		sseChatChunk(`{"tool_calls":[{"index":0,"id":"b","function":{"arguments":"}"}}]}`, "") +
+		sseChatChunk(`{}`, "tool_calls") + sseChatDone
+	rec := streamChatUpstream(t, ChatCapabilities{}, stream)
+	got := accumulateMessages(t, rec.Body.String())
+	if got.finished || !strings.Contains(got.failed, "resolves to call") {
+		t.Fatalf("colliding index was accepted: %+v\n%s", got, rec.Body.String())
+	}
+}
+
+func TestChatToolCallIndexDoesNotChangeAfterItIsKnown(t *testing.T) {
+	stream := sseChatToolStart(0, "a", "f") +
+		sseChatChunk(`{"tool_calls":[{"index":1,"id":"a","function":{"arguments":"{}"}}]}`, "") +
+		sseChatChunk(`{}`, "tool_calls") + sseChatDone
+	rec := streamChatUpstream(t, ChatCapabilities{}, stream)
+	got := accumulateMessages(t, rec.Body.String())
+	if got.finished || !strings.Contains(got.failed, "changed index") {
+		t.Fatalf("changing index was accepted: %+v\n%s", got, rec.Body.String())
+	}
+}
+
+func TestChatToolArgumentsCompleteOnlyAtAValidObject(t *testing.T) {
+	for _, arguments := range []string{
+		`{}`, " \n\t {\"a\":[1,{\"b\":true}]} \r\n",
+		`{"text":"quote: \" slash: \\ braces: {}[]","nested":{"n":null}}`,
+		`{"unicode":"\u005c\u0022","n":-12.3e+4}`, `{"utf8":"日本語"}`,
+		`{"unfinished":"text`, `{"bad":]}`, `{"a"}`, `{"x":1,}`, `{} trailing`,
+		`[{}]`, `"{}"`, `null`, `{} {}`, "\v{}", "{\"x\":\"\xff\"}",
+	} {
+		t.Run(arguments, func(t *testing.T) {
+			var scan toolArgumentScan
+			for end := 0; end <= len(arguments); end++ {
+				prefix := arguments[:end]
+				want := strings.HasPrefix(strings.TrimSpace(prefix), "{") && json.Valid([]byte(prefix))
+				if got := scan.complete(prefix); got != want {
+					t.Fatalf("prefix %q complete = %t, want %t", prefix, got, want)
+				}
+				if got := scan.complete(prefix); got != want {
+					t.Fatalf("unchanged prefix %q complete = %t, want %t", prefix, got, want)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkChatHeldToolArguments(b *testing.B) {
+	for _, n := range []int{500, 1000, 2000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			fragment := strings.Repeat("x", 16)
+			b.ReportAllocs()
+			for range b.N {
+				s := newChatResponsesStreamState(testStreamContext(), StrictLossPolicy(), ChatCapabilities{}, "resp_1", "m", 1, nil)
+				if _, err := s.convertDelta(&ChatStreamDelta{ToolCalls: []ChatToolCallDelta{{Index: new(0), ID: new("a"), Function: ChatToolCallFunction{Name: new("f"), Arguments: `{"payload":"`}}}}); err != nil {
+					b.Fatal(err)
+				}
+				if _, err := s.convertDelta(&ChatStreamDelta{Content: new("held")}); err != nil {
+					b.Fatal(err)
+				}
+				for range n {
+					if _, err := s.convertDelta(&ChatStreamDelta{ToolCalls: []ChatToolCallDelta{{Index: new(0), Function: ChatToolCallFunction{Arguments: fragment}}}}); err != nil {
+						b.Fatal(err)
+					}
+				}
+				if _, err := s.convertDelta(&ChatStreamDelta{ToolCalls: []ChatToolCallDelta{{Index: new(0), Function: ChatToolCallFunction{Arguments: `"}`}}}}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestChatEmptySealedCallContinuationResolvesByID(t *testing.T) {
+	for _, index := range []string{"", `"index":0,`} {
+		t.Run(index, func(t *testing.T) {
+			stream := sseChatToolStart(0, "a", "f") + sseChatToolArgs(0, `{}`) + sseChatContent("after") +
+				sseChatChunk(`{"tool_calls":[{`+index+`"id":"a","function":{"arguments":" "}}]}`, "") +
+				sseChatChunk(`{}`, "tool_calls") + sseChatDone
+			rec := streamChatUpstream(t, ChatCapabilities{}, stream)
+			got := accumulateMessages(t, rec.Body.String())
+			if !got.finished || got.failed != "" || len(got.tools) != 1 || got.tools["f"] != `{}` {
+				t.Fatalf("inert ID-addressed continuation changed the call: %+v\n%s", got, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestChatRekeyedCallDoesNotAliasLaterIndexlessCalls(t *testing.T) {
+	stream := sseChatChunk(`{"tool_calls":[{"id":"a","function":{"name":"f","arguments":"{\"x\":"}}]}`, "") +
+		sseChatChunk(`{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"1"}}]}`, "") +
+		sseChatChunk(`{"tool_calls":[{"id":"b","function":{"name":"g","arguments":"{\"y\":"}}]}`, "") +
+		sseChatChunk(`{"tool_calls":[{"id":"b","function":{"arguments":"2}"}}]}`, "") +
+		sseChatToolArgs(0, `}`) + sseChatContent("between") +
+		sseChatChunk(`{"tool_calls":[{"id":"c","function":{"name":"h","arguments":"{}"}}]}`, "") +
+		sseChatContent("after") + sseChatChunk(`{}`, "tool_calls") + sseChatDone
+	rec := streamChatUpstream(t, ChatCapabilities{}, stream)
+	got := accumulateMessages(t, rec.Body.String())
+	if !got.finished || got.failed != "" || len(got.tools) != 3 || got.tools["f"] != `{"x":1}` || got.tools["g"] != `{"y":2}` || got.tools["h"] != `{}` {
+		t.Fatalf("an old index alias selected a later call: %+v\n%s", got, rec.Body.String())
+	}
+}

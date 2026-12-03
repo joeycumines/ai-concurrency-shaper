@@ -35,6 +35,7 @@ func RenderChatRequest(
 		MaxCompletionTokens: request.MaxOutputTokens,
 		Stream:              new(request.Stream),
 		N:                   new(1),
+		Store:               context.storagePreference(),
 	}
 	if len(request.Metadata) > 0 {
 		if !capabilities.Metadata {
@@ -69,7 +70,6 @@ func RenderChatRequest(
 	}
 	if echo != nil {
 		out.User = echo.User
-		out.Store = echo.Store
 	}
 	// Every non-portable envelope field takes the shared decision, so Chat,
 	// Gemini and Messages cannot disagree about the key or the path. The
@@ -519,9 +519,6 @@ func RenderChatRequest(
 		} else {
 			// The canonical schema is passed through byte-exact (validated
 			// as exactly one JSON object at decode).
-			if err := noteUnenforcedSchema(request.StructuredOutput, &report); err != nil {
-				return nil, report, err
-			}
 			out.ResponseFormat = &ChatResponseFormat{
 				Type: ChatResponseFormatJSONSchema,
 				JSONSchema: &ChatJSONSchemaFormat{

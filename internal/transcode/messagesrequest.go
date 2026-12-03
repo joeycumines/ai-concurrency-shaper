@@ -103,7 +103,7 @@ func RenderMessagesRequest(
 			return nil, report, err
 		}
 		out.OutputConfig = map[string]json.RawMessage{"format": format}
-		if !schema.Strict && !schema.Enforced {
+		if !schema.Strict {
 			if err := report.Note(
 				FeatureStructuredOutput,
 				"structured_output.strict",
@@ -677,15 +677,4 @@ func renderMessagesMetadata(
 		}
 	}
 	return nil
-}
-
-// noteUnenforcedSchema records that a client whose dialect always constrains
-// output asked an OpenAI dialect without strict: strict admits only schemas that
-// require every property, which the client's need not.
-func noteUnenforcedSchema(schema *CanonicalStructuredOutput, report *ConversionReport) error {
-	if schema.Strict || !schema.Enforced {
-		return nil
-	}
-	return report.Note(FeatureStructuredOutput, "structured_output.strict",
-		"the schema is sent without strict, so the upstream follows it without a guarantee")
 }

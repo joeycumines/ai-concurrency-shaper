@@ -284,6 +284,18 @@ type Usage struct {
 	OutputTokensDetails      *OutputTokensDetails `json:"output_tokens_details,omitempty"`
 }
 
+// MessageDeltaUsage carries cumulative updates: absent optional fields leave
+// the preceding usage unchanged. The output count is required on every update.
+//
+// https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/types/message_delta_usage.py
+type MessageDeltaUsage struct {
+	InputTokens              *int                 `json:"input_tokens,omitempty"`
+	CacheCreationInputTokens *int                 `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     *int                 `json:"cache_read_input_tokens,omitempty"`
+	OutputTokens             int                  `json:"output_tokens"`
+	OutputTokensDetails      *OutputTokensDetails `json:"output_tokens_details,omitempty"`
+}
+
 // Response is an Anthropic messages API response.
 //
 // StopReason and StopSequence are nullable fields that are ALWAYS present on
@@ -499,11 +511,11 @@ type StreamError struct {
 // event shapes share one struct because every field is optional on the wire;
 // per-event requiredness is enforced by the consuming stream state machine.
 type StreamEvent struct {
-	Type         StreamEventType `json:"type"`
-	Message      *Response       `json:"message,omitempty"`
-	Index        *int            `json:"index,omitempty"`
-	ContentBlock *ContentBlock   `json:"content_block,omitempty"`
-	Delta        *StreamDelta    `json:"delta,omitempty"`
-	Usage        *Usage          `json:"usage,omitempty"`
-	Error        *StreamError    `json:"error,omitempty"`
+	Type         StreamEventType    `json:"type"`
+	Message      *Response          `json:"message,omitempty"`
+	Index        *int               `json:"index,omitempty"`
+	ContentBlock *ContentBlock      `json:"content_block,omitempty"`
+	Delta        *StreamDelta       `json:"delta,omitempty"`
+	Usage        *MessageDeltaUsage `json:"usage,omitempty"`
+	Error        *StreamError       `json:"error,omitempty"`
 }

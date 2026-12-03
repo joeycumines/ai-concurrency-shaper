@@ -105,7 +105,7 @@ func (s *geminiResponsesStreamState) continuityTurns(
 	if s.streamError != nil || !s.terminalDone {
 		return "", nil, 0, 0, false
 	}
-	turns, omitted := continueWithOutput(requestTurns, s.finalOutputItems())
+	turns, omitted := continueWithOutput(s.ctx, requestTurns, s.finalOutputItems())
 	if len(turns) == 0 {
 		return "", nil, 0, 0, false
 	}

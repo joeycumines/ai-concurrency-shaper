@@ -21,9 +21,9 @@ import (
 // state also validates the emitted sequence with the Responses lifecycle
 // machine, so an ordering defect fails the stream instead of reaching the client.
 //
-// Usage is reported only when both the message_start and the final
-// message_delta carried a usage object. Otherwise the terminal envelope has no
-// usage, and the Gemini renderer records every count as unknown.
+// Usage is reported only after message_start and a message_delta carried
+// accounting. Optional cumulative fields retain their latest reported values;
+// without either object, the final renderer receives unknown usage.
 type anthropicUpstreamResponsesStreamState struct {
 	responseID string
 	model      string
@@ -37,16 +37,16 @@ type anthropicUpstreamResponsesStreamState struct {
 	ctx  *ExchangeContext
 	echo *ResponsesRequestEcho
 
-	started      bool
-	stopped      bool
-	sequence     int64
-	nextOutput   int64
-	output       []ResponsesOutputItem // closed items, in output order
-	blocks       map[int64]*anthropicStreamBlock
-	startUsage   *anthropicmessages.Usage
-	finalUsage   *anthropicmessages.Usage
-	stopReason   anthropicmessages.StopReason
-	sawStopValue bool
+	started       bool
+	stopped       bool
+	sequence      int64
+	nextOutput    int64
+	output        []ResponsesOutputItem // closed items, in output order
+	blocks        map[int64]*anthropicStreamBlock
+	usage         *anthropicmessages.Usage
+	sawUsageDelta bool
+	stopReason    anthropicmessages.StopReason
+	sawStopValue  bool
 	// The content phase ends at the first message_delta, including one that
 	// carries only usage metadata. Later metadata cannot reopen content.
 	contentPhaseEnded bool
@@ -216,7 +216,10 @@ func (s *anthropicUpstreamResponsesStreamState) messageStart(
 		return nil, s.wireError(errors.New("anthropic message_start carries content; content must arrive through content_block events"))
 	}
 	s.started = true
-	s.startUsage = event.Message.Usage
+	if event.Message.Usage != nil {
+		usage := *event.Message.Usage
+		s.usage = &usage
+	}
 	if event.Message.StopReason != nil {
 		reason := *event.Message.StopReason
 		s.startStopReason = &reason
@@ -361,7 +364,9 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 		if err := s.budget.addSemanticBytes(int64(len(tracked.redacted))); err != nil {
 			return nil, s.wireError(err)
 		}
-		tracked.signature.WriteString(derefString(block.Signature))
+		if err := s.signatureDelta(tracked, derefString(block.Signature)); err != nil {
+			return nil, err
+		}
 		return s.thinkingDelta(tracked, derefString(block.Thinking))
 
 	case anthropicmessages.ContentBlockTypeMCPToolListing:
@@ -501,12 +506,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockDelta(
 		return s.thinkingDelta(tracked, derefString(delta.Thinking))
 
 	case anthropicmessages.StreamDeltaTypeSignatureDelta:
-		signature := derefString(delta.Signature)
-		if err := s.budget.addSemanticBytes(int64(len(signature))); err != nil {
-			return nil, s.wireError(err)
-		}
-		tracked.signature.WriteString(signature)
-		return nil, nil
+		return nil, s.signatureDelta(tracked, derefString(delta.Signature))
 
 	case anthropicmessages.StreamDeltaTypeCitationsDelta:
 		return nil, &UnrepresentableError{
@@ -634,6 +634,16 @@ func (s *anthropicUpstreamResponsesStreamState) blockStop(
 		}, nil
 	}
 	return nil, nil
+}
+
+// signatureDelta retains signature bytes from either a block start or a
+// signature delta under the same aggregate stream budget.
+func (s *anthropicUpstreamResponsesStreamState) signatureDelta(tracked *anthropicStreamBlock, signature string) error {
+	if err := s.budget.addSemanticBytes(int64(len(signature))); err != nil {
+		return s.wireError(err)
+	}
+	tracked.signature.WriteString(signature)
+	return nil
 }
 
 // thinkingDelta keeps a thinking fragment for the envelope and streams it as a

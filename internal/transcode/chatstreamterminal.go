@@ -222,10 +222,9 @@ func (s *chatResponsesStreamState) terminalEnvelope() ResponsesSSEEvent {
 // continuityTurns rebuilds the canonical request turns the completed stream
 // continues: the request turns the exchange decoded (already
 // continuity-resolved, so the chain includes reconstructed history) followed
-// by the assistant turns the terminal envelope rendered. It mirrors
-// responseItemsToTurns over the terminal output items (message items become
-// assistant turns with call folding; result/reasoning items skipped), using
-// the state's own text/refusal accumulators would double-count: the terminal
+// by the assistant turns the terminal envelope rendered. The shared
+// responseItemsToTurns rules retain portable content and sealed reasoning.
+// Using the state's own text/refusal accumulators would double-count: the terminal
 // items already carry the materialized content at release. Call with the
 // exchange's request turns; nil when the terminal never released.
 // It also returns how many tool calls were omitted because their arguments did not
@@ -235,7 +234,7 @@ func (s *chatResponsesStreamState) continuityTurns(requestTurns []CanonicalTurn,
 	if s.streamError != nil || !s.terminalReleased {
 		return "", nil, 0, 0, false
 	}
-	turns, omitted := continueWithOutput(requestTurns, s.finalOutputItems())
+	turns, omitted := continueWithOutput(s.ctx, requestTurns, s.finalOutputItems())
 	if len(turns) == 0 {
 		return "", nil, 0, 0, false
 	}

@@ -47,7 +47,10 @@ func (s *anthropicUpstreamResponsesStreamState) messageDelta(
 		s.sawStopValue = true
 	}
 	if event.Usage != nil {
-		s.finalUsage = event.Usage
+		s.sawUsageDelta = true
+		if s.usage != nil {
+			mergeMessagesUsage(s.usage, event.Usage)
+		}
 	}
 	return nil, nil
 }
@@ -127,7 +130,7 @@ func (s *anthropicUpstreamResponsesStreamState) messageStop() ([]ResponsesSSEEve
 		if err := s.report.Note(
 			FeatureUsageTotalDerived,
 			"usage.total_tokens",
-			"the Anthropic stream reports no total; the total is the input plus the output",
+			"the Anthropic stream reports no total; the total is derived from the input and output counts",
 		); err != nil {
 			return nil, err
 		}
@@ -146,34 +149,6 @@ func (s *anthropicUpstreamResponsesStreamState) messageStop() ([]ResponsesSSEEve
 			Reason: incompleteReason,
 		}),
 	}}, nil
-}
-
-// responsesUsage builds the terminal envelope usage. It is present only when
-// both usage objects arrived, because a Responses usage object has no unknown
-// count. The output count is the final cumulative value.
-func (s *anthropicUpstreamResponsesStreamState) responsesUsage() *ResponsesUsage {
-	if s.startUsage == nil || s.finalUsage == nil {
-		return nil
-	}
-	// message_delta counts are cumulative and optional: an upstream that does
-	// not know its input size at message_start reports it there.
-	latest := func(start, final int) int64 { return int64(max(start, final)) }
-	cacheRead := latest(s.startUsage.CacheReadInputTokens, s.finalUsage.CacheReadInputTokens)
-	cacheWrite := latest(s.startUsage.CacheCreationInputTokens, s.finalUsage.CacheCreationInputTokens)
-	input := latest(s.startUsage.InputTokens, s.finalUsage.InputTokens) + cacheRead + cacheWrite
-	output := int64(s.finalUsage.OutputTokens)
-	usage := &ResponsesUsage{
-		InputTokens:        input,
-		InputTokensDetails: &UsageInputTokensDetails{CachedTokens: cacheRead},
-		OutputTokens:       output,
-		TotalTokens:        input + output,
-	}
-	if s.finalUsage.OutputTokensDetails != nil {
-		usage.OutputTokensDetails = &UsageOutputTokensDetails{
-			ReasoningTokens: int64(s.finalUsage.OutputTokensDetails.ThinkingTokens),
-		}
-	}
-	return usage
 }
 
 func (s *anthropicUpstreamResponsesStreamState) envelope(
@@ -201,22 +176,17 @@ func (s *anthropicUpstreamResponsesStreamState) envelope(
 // terminalUsage is the usage of the terminal envelope. A Responses client is
 // owed the breakdowns its contract requires, or a named loss for each.
 func (s *anthropicUpstreamResponsesStreamState) terminalUsage() (*ResponsesUsage, error) {
-	usage := s.responsesUsage()
-	if s.echo == nil {
-		return usage, nil
+	// Initial output is provisional; without a cumulative update the stream
+	// has no final usage. Without the start object its input remains unknown.
+	var source *anthropicmessages.Usage
+	if s.sawUsageDelta {
+		source = s.usage
 	}
-	if usage == nil {
-		return nil, s.report.Note(FeatureUsageUnknown, "usage", "the upstream reported no token usage, so none is returned")
+	usage, err := messagesUsage(source, &s.report)
+	if err != nil {
+		return nil, err
 	}
-	if usage.OutputTokensDetails == nil {
-		if err := s.report.Lose(s.policy, FeatureUsageReasoningUnknown, "usage",
-			"the upstream response did not provide output_tokens_details.reasoning_tokens; the required Responses usage cannot be reproduced",
-		); err != nil {
-			return nil, err
-		}
-		usage.OutputTokensDetails = &UsageOutputTokensDetails{}
-	}
-	return usage, nil
+	return renderResponsesUsage(usage, s.policy, &s.report, s.echo != nil)
 }
 
 // continuityTurns returns the conversation a completed stream continues.
@@ -226,7 +196,7 @@ func (s *anthropicUpstreamResponsesStreamState) continuityTurns(
 	if s.streamError != nil || !s.stopped {
 		return "", nil, 0, 0, false
 	}
-	turns, omitted := continueWithOutput(requestTurns, s.output)
+	turns, omitted := continueWithOutput(s.ctx, requestTurns, s.output)
 	if len(turns) == 0 {
 		return "", nil, 0, 0, false
 	}

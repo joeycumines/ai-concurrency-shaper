@@ -495,9 +495,9 @@ func DecodeEvent(data []byte) (Event, error) {
 	var ok bool
 	switch e.EventType {
 	case "interaction.created", "interaction.completed":
-		ok = e.Interaction != nil && e.Interaction.Status != ""
+		ok = e.Interaction != nil && e.Interaction.ID != "" && e.Interaction.Status != ""
 	case "interaction.status_update":
-		ok = e.Status != ""
+		ok = e.InteractionID != "" && e.Status != ""
 	case "step.start":
 		ok = e.Index != nil && e.Step != nil
 	case "step.delta":

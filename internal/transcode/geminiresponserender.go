@@ -138,31 +138,11 @@ func geminiResponseParts(
 				parts = append(parts, rendered...)
 			}
 		case *CanonicalFunctionCallItem:
-			if !value.Arguments.IsObject {
-				return nil, "", &UnrepresentableError{
-					Protocol: "gemini",
-					Path:     "candidates[0].content.parts[].functionCall.args",
-					Detail:   "the model-generated tool arguments are not a JSON object and cannot be represented as functionCall.args",
-				}
+			part, err := geminiOutputCall(value, context)
+			if err != nil {
+				return nil, "", err
 			}
-			// The canonical item carries the BARE name + namespace; the
-			// Gemini wire carries only the flat name, re-derived from both.
-			name := value.Name
-			if value.Namespace != "" {
-				flat, ok := context.ToolNames.flatName(ToolNameRef{Namespace: value.Namespace, Name: value.Name})
-				if !ok {
-					return nil, "", fmt.Errorf(
-						"output[].function_call: call %q references namespace %q, which this request does not declare",
-						value.Name, value.Namespace,
-					)
-				}
-				name = flat
-			}
-			parts = append(parts, geminiPart{FunctionCall: &geminiFunctionCall{
-				ID:   value.CallID,
-				Name: name,
-				Args: json.RawMessage(value.Arguments.Raw),
-			}})
+			parts = append(parts, part)
 		case *CanonicalFunctionResultItem:
 			if err := report.Lose(
 				context.lossPolicy(), FeatureOutputItemBoundaries, "output[].function_call_output",
@@ -207,6 +187,34 @@ func geminiResponseParts(
 		return nil, "", err
 	}
 	return parts, finish, nil
+}
+
+// geminiOutputCall is shared by complete replies and streamed call completion.
+// Google clients carry arguments as an object, including an empty object for
+// an upstream's empty argument string. The original string is for targets
+// whose wire can represent it as a string.
+func geminiOutputCall(call *CanonicalFunctionCallItem, context *ExchangeContext) (geminiPart, error) {
+	if !call.Arguments.IsObject {
+		return geminiPart{}, &UnrepresentableError{
+			Protocol: "gemini",
+			Path:     "candidates[0].content.parts[].functionCall.args",
+			Detail:   "the model-generated tool arguments are not a JSON object and cannot be represented as functionCall.args",
+		}
+	}
+	name := call.Name
+	if call.Namespace != "" {
+		flat, ok := context.ToolNames.flatName(ToolNameRef{Namespace: call.Namespace, Name: call.Name})
+		if !ok {
+			return geminiPart{}, fmt.Errorf(
+				"output[].function_call: call %q references namespace %q, which this request does not declare",
+				call.Name, call.Namespace,
+			)
+		}
+		name = flat
+	}
+	return geminiPart{FunctionCall: &geminiFunctionCall{
+		ID: call.CallID, Name: name, Args: call.Arguments.Object,
+	}}, nil
 }
 
 // geminiEnvelopePart carries a reasoning envelope: a thought with nothing to

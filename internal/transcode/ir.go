@@ -183,13 +183,14 @@ func (t *ToolNames) flatName(ref ToolNameRef) (string, bool) {
 
 // CanonicalStructuredOutput is a structured-output schema.
 type CanonicalStructuredOutput struct {
-	// Enforced is a client dialect that always constrains output to its schema.
-	Enforced bool
-
 	Name        string
 	Description string
 	Schema      json.RawMessage
-	Strict      bool
+	// Strict preserves the client's requirement that output follow the
+	// schema, whether explicit or inherent in the source dialect. Renderers
+	// forward the schema unchanged; the upstream decides which schemas it
+	// can enforce.
+	Strict bool
 }
 
 // SourceArtifacts carries provider-specific data that is not portable. These
@@ -351,7 +352,8 @@ type ExchangeContext struct {
 	GeminiSignatures     *GeminiSignatureStore
 	GeminiSignatureScope string
 
-	// NoStore is a client's refusal to have its conversation retained.
+	// NoStore is a client's refusal to have its conversation retained locally
+	// or by an upstream that supports a storage control.
 	NoStore bool
 
 	// ReasoningCodec, when set, carries opaque upstream reasoning through the
@@ -369,6 +371,23 @@ func (c *ExchangeContext) lossPolicy() LossPolicy {
 		return StrictLossPolicy()
 	}
 	return c.LossPolicy
+}
+
+// storagePreference is the request's explicit storage control. Both upstream
+// rendering and local continuity use it, so an opt-out has the same meaning
+// throughout the exchange. Interactions store:true is a separate loss-gated
+// server-side control; only its explicit opt-out reaches NoStore.
+func (c *ExchangeContext) storagePreference() *bool {
+	if c == nil {
+		return nil
+	}
+	if echo := c.OriginalResponsesRequest; echo != nil && echo.Store != nil {
+		return echo.Store
+	}
+	if c.NoStore {
+		return new(false)
+	}
+	return nil
 }
 
 // toolNames returns the exchange's flattened-namespace map, or nil when the

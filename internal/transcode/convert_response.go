@@ -121,75 +121,13 @@ func DecodeResponsesResponse(
 	// conversation-state items survive until the target renderer.
 	sawToolUse := false
 	for i, item := range envelope.Output {
-		switch value := item.(type) {
-		case *ResponsesOutputMessage:
-			var parts []CanonicalPart
-			for _, content := range value.Content {
-				switch part := content.(type) {
-				case *ResponsesOutputText:
-					parts = append(parts, CanonicalText{Text: part.Text})
-				case *ResponsesOutputRefusal:
-					parts = append(parts, CanonicalRefusal{Text: part.Refusal})
-				default:
-					return CanonicalResponse{}, fmt.Errorf(
-						"output item %d: unknown content part %T",
-						i,
-						content,
-					)
-				}
-			}
-			response.Items = append(response.Items, &CanonicalMessageItem{
-				ID:    value.ID,
-				Role:  CanonicalAssistant,
-				Phase: Optional[string]{Value: value.Phase, Set: value.Phase != ""},
-				Parts: parts,
-			})
-
-		case *ResponsesFunctionCallOutputItem:
-			// Model-generated arguments are preserved byte-exact; invalid
-			// model output is never an upstream defect.
-			response.Items = append(response.Items, &CanonicalFunctionCallItem{
-				ItemID:    value.ID,
-				CallID:    value.CallID,
-				Name:      value.Name,
-				Namespace: value.Namespace,
-				Arguments: ParseToolArguments(value.Arguments),
-			})
+		converted, err := responsesOutputItemToCanonical(item)
+		if err != nil {
+			return CanonicalResponse{}, fmt.Errorf("output item %d: %w", i, err)
+		}
+		response.Items = append(response.Items, converted)
+		if _, ok := converted.(*CanonicalFunctionCallItem); ok {
 			sawToolUse = true
-
-		case *ResponsesFunctionCallOutputResultItem:
-			outputParts, err := responsesFunctionOutputToCanonical(value.Output)
-			if err != nil {
-				return CanonicalResponse{}, fmt.Errorf(
-					"output item %d function call output: %w",
-					i,
-					err,
-				)
-			}
-			response.Items = append(response.Items, &CanonicalFunctionResultItem{
-				ItemID: value.ID,
-				CallID: value.CallID,
-				Parts:  outputParts,
-			})
-
-		case *ResponsesReasoningOutputItem:
-			// The provider routing marker (ReasoningOutputItem.Format) is
-			// routing metadata, never model output: strip it before the
-			// item enters the canonical bytes so it cannot cross into any
-			// client dialect.
-			value.Format = nil
-			raw, err := json.Marshal(value)
-			if err != nil {
-				return CanonicalResponse{}, fmt.Errorf("output item %d: %w", i, err)
-			}
-			response.Items = append(response.Items, &CanonicalReasoningItem{Raw: raw})
-
-		default:
-			return CanonicalResponse{}, fmt.Errorf(
-				"output item %d: unknown item type %T",
-				i,
-				item,
-			)
 		}
 	}
 
@@ -379,91 +317,13 @@ func RenderResponsesResponse(
 		}
 	}
 
-	// Usage.
-	// Usage is emitted only when the source provided it: unknown usage is
-	// never fabricated as zero facts. The pinned
-	// Responses contract requires the breakdown detail objects on the usage
-	// object (openai-go v1.12.0 response.go): a component the source did not
-	// provide is a usage-timing loss (approved or rejected per the exchange
-	// policy), never a silent zero — omitting the required field would just
-	// move the fabricated zero into the client's defaulting. The total is the source's own when provided, otherwise
-	// derived from the parts. The Responses wire does not require the usage
-	// object itself, so a source without usage renders without one — but
-	// the omission is recorded as a Note (a sanctioned elision, not a
-	// policy-gated loss: nothing the source sent was dropped), so the
-	// exchange's usage provenance stays observable (
-	// the omission was silent).
-	if response.Usage.Unknown() {
-		if err := report.Note(
-			FeatureUsageUnknown,
-			"usage",
-			"the source response provided no token usage; the Responses usage object is omitted (the target wire does not require it)",
-		); err != nil {
-			return nil, report, err
-		}
-	} else {
-		// The upstream usage is a subject-to-change provider value: an
-		// arithmetically inconsistent source (a cached breakdown exceeding
-		// the input total, negative counts) is CLAMPED into the Responses
-		// invariants and recorded as an ungated note naming the source
-		// numbers, instead of failing the exchange (the same clamp the
-		// Messages renderer applies).
-		usage := response.Usage
-		if clamp := clampCanonicalUsage(&usage); !clamp.empty() {
-			if err := clamp.record(&report, "usage"); err != nil {
-				return nil, report, err
-			}
-		}
-		// The total is the source's own when provided, otherwise derived from
-		// the parts with checked arithmetic: a derived sum that cannot be
-		// represented is saturated and the saturation recorded, never a silent
-		// wrap into a negative total.
-		total := usage.TotalTokens
-		if !usage.TotalKnown {
-			var saturation string
-			total, saturation = derivedUsageTotal(usage.InputTokens, usage.OutputTokens)
-			if saturation != "" {
-				if err := report.Note(FeatureUsageTotalMismatch, "usage", saturation); err != nil {
-					return nil, report, err
-				}
-			}
-		}
-		envelope.Usage = &ResponsesUsage{
-			InputTokens:  usage.InputTokens,
-			OutputTokens: usage.OutputTokens,
-			TotalTokens:  total,
-		}
-		// Each wire-required component the source did not provide is its own
-		// granular loss decision.
-		components := []struct {
-			feature Feature
-			name    string
-			known   bool
-		}{
-			{FeatureUsageCacheReadUnknown, "input_tokens_details.cached_tokens", response.Usage.CacheReadKnown},
-			{FeatureUsageReasoningUnknown, "output_tokens_details.reasoning_tokens", response.Usage.ReasoningKnown},
-			{FeatureUsageUnknown, "input_tokens or output_tokens", response.Usage.InputKnown && response.Usage.OutputKnown},
-		}
-		for _, component := range components {
-			if component.known {
-				continue
-			}
-			if err := report.Lose(
-				context.lossPolicy(),
-				component.feature,
-				"usage",
-				"the upstream response did not provide "+component.name+"; the required Responses usage cannot be reproduced",
-			); err != nil {
-				return nil, report, err
-			}
-		}
-		envelope.Usage.InputTokensDetails = &UsageInputTokensDetails{
-			CachedTokens: usage.CacheReadTokens,
-		}
-		envelope.Usage.OutputTokensDetails = &UsageOutputTokensDetails{
-			ReasoningTokens: usage.ReasoningTokens,
-		}
+	// Responses requires every usage component when the object is present.
+	// Normalize arithmetic and apply the same component policy as streaming.
+	usage, err := renderResponsesUsage(response.Usage, context.lossPolicy(), &report, true)
+	if err != nil {
+		return nil, report, err
 	}
+	envelope.Usage = usage
 
 	// Failed responses carry an error object.
 	if response.Status == CanonicalResponseFailed {

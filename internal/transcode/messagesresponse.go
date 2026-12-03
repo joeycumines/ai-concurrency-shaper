@@ -53,13 +53,18 @@ func decodeMessagesResponse(body []byte, context *ExchangeContext) (CanonicalRes
 		return CanonicalResponse{}, report, err
 	}
 
+	usage, err := messagesUsage(resp.Usage, &report)
+	if err != nil {
+		return CanonicalResponse{}, report, err
+	}
+
 	out := CanonicalResponse{
 		ID:               resp.ID,
 		Model:            resp.Model,
 		Status:           status,
 		Stop:             stop,
 		Items:            items,
-		Usage:            messagesUsage(resp.Usage),
+		Usage:            usage,
 		IncompleteReason: incomplete,
 	}
 	if err := ValidateCanonicalResponse(out); err != nil {
@@ -235,33 +240,6 @@ func messagesItems(
 		}
 	}
 	return items, nil
-}
-
-// messagesUsage maps the Anthropic usage. The input total includes the cache
-// reads and cache writes, which Anthropic reports beside input_tokens. The
-// total is not provided by the API, so it stays unknown for the renderer to
-// derive. A reasoning count is known only when the output details are present.
-func messagesUsage(usage *anthropicmessages.Usage) CanonicalUsage {
-	if usage == nil {
-		return CanonicalUsage{}
-	}
-	cacheRead := int64(usage.CacheReadInputTokens)
-	cacheWrite := int64(usage.CacheCreationInputTokens)
-	out := CanonicalUsage{
-		InputTokens:      int64(usage.InputTokens) + cacheRead + cacheWrite,
-		CacheReadTokens:  cacheRead,
-		CacheWriteTokens: cacheWrite,
-		OutputTokens:     int64(usage.OutputTokens),
-		InputKnown:       true,
-		CacheReadKnown:   true,
-		CacheWriteKnown:  true,
-		OutputKnown:      true,
-	}
-	if usage.OutputTokensDetails != nil {
-		out.ReasoningTokens = int64(usage.OutputTokensDetails.ThinkingTokens)
-		out.ReasoningKnown = true
-	}
-	return out
 }
 
 func derefString(value *string) string {

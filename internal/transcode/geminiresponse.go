@@ -288,7 +288,7 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 			return true, err
 		}
 		signedPart := func(part geminigeneratecontent.Part, path string) error {
-			if sealed, err := seal(reasoningGeminiPart, geminiPartSignature(part)); sealed || err != nil {
+			if sealed, err := seal(reasoningGeminiPart, geminiPartSignature(part, capabilities)); sealed || err != nil {
 				return err
 			}
 			return report.Lose(
@@ -616,12 +616,15 @@ func jsonObjectShaped(raw json.RawMessage) bool {
 	return len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed)
 }
 
-// geminiPartSignature is the artifact of a signed part that is not a call. A
-// visible text has already reached the client, so only a thought keeps its own.
-func geminiPartSignature(part geminigeneratecontent.Part) geminiSignature {
-	signed := geminiSignature{Signature: *part.ThoughtSignature}
-	if part.Thought != nil && *part.Thought {
-		signed.Thought, signed.Text = true, derefString(part.Text)
+// geminiPartSignature keeps a signed part's text with its signature. Visible
+// text also reaches the client as ordinary content; TextInContent lets replay
+// reunite the two representations without duplicating or merging signed parts.
+func geminiPartSignature(part geminigeneratecontent.Part, capabilities ChatCapabilities) geminiSignature {
+	thought := part.Thought != nil && *part.Thought
+	return geminiSignature{
+		Signature:     *part.ThoughtSignature,
+		Text:          part.Text,
+		Thought:       thought,
+		TextInContent: !thought || (capabilities.ProviderReasoningText && !capabilities.ProviderReasoningThinking),
 	}
-	return signed
 }

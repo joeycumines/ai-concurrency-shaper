@@ -79,46 +79,108 @@ func (s *chatResponsesStreamState) toolCallIncomplete() bool {
 }
 
 func (p *pendingToolCall) argumentsComplete() bool {
-	// The verdict can only change when a fragment arrives, and content may
-	// arrive many times between two fragments.
-	if p.checkedLen != p.complete.Len() {
-		p.checkedLen = p.complete.Len()
-		arguments := strings.TrimSpace(p.complete.String())
-		p.checkedComplete = strings.HasPrefix(arguments, "{") && json.Valid([]byte(arguments))
+	return p.argumentsScan.complete(p.complete.String())
+}
+
+// toolArgumentScan recognizes a complete object without reparsing every
+// accumulated prefix. It scans each byte once to find the outer closing brace,
+// then asks the JSON decoder to validate the complete object once. Invalid
+// arguments stay model output and are handled by the target renderer at finish.
+type toolArgumentScan struct {
+	offset   int
+	depth    int
+	started  bool
+	inString bool
+	escaped  bool
+	closed   bool
+	valid    bool
+	invalid  bool
+}
+
+func (s *toolArgumentScan) complete(arguments string) bool {
+	for ; s.offset < len(arguments); s.offset++ {
+		b := arguments[s.offset]
+		if s.invalid {
+			return false
+		}
+		if !s.started || s.closed {
+			if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+				continue
+			}
+			if s.closed || b != '{' {
+				s.invalid = true
+				return false
+			}
+			s.started = true
+		}
+		if s.inString {
+			switch {
+			case s.escaped:
+				s.escaped = false
+			case b == '\\':
+				s.escaped = true
+			case b == '"':
+				s.inString = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			s.inString = true
+		case '{', '[':
+			s.depth++
+		case '}', ']':
+			s.depth--
+			if s.depth == 0 {
+				s.closed = true
+			}
+		}
 	}
-	return p.checkedComplete
+	if s.closed && !s.valid && !s.invalid {
+		s.valid = json.Valid([]byte(arguments))
+		s.invalid = !s.valid
+	}
+	return s.valid && !s.invalid
 }
 
 // continuesSealedCall reports whether a fragment addresses a call that was
 // already sealed. An empty continuation says nothing and is ignored; anything
 // else cannot be merged back.
 func (s *chatResponsesStreamState) continuesSealedCall(call ChatToolCallDelta) (bool, error) {
-	index := -1
+	id, name := derefStr(call.ID), derefStr(call.Function.Name)
+	var sealed *pendingToolCall
+	if id != "" {
+		for _, closed := range s.closedCalls {
+			if closed.callID == id {
+				sealed = closed
+				break
+			}
+		}
+	}
 	if call.Index != nil {
-		index = *call.Index
+		pending, indexed := s.pendingCalls[*call.Index], s.sealedIndexes[*call.Index]
+		if sealed != nil && (pending != nil || indexed != nil && indexed != sealed) {
+			return false, s.wireError(fmt.Errorf("chat tool call fragment index %d reuses the id %q of a sealed call", *call.Index, id))
+		}
+		if sealed == nil && pending == nil {
+			sealed = indexed
+			if sealed != nil && (id != "" && id != sealed.callID || name != "" && name != sealed.name) {
+				return false, nil // a new call reuses the index
+			}
+		}
 	}
-	sealed, ok := s.sealedIndexes[index]
-	if !ok {
-		return false, nil
+	if sealed == nil {
+		// An omitted index is not the synthetic key of a previous call.
+		// An identity-free empty tail is inert once every call has closed;
+		// other fragments resolve by id, index or the sole pending call.
+		return call.Index == nil && len(s.pendingCalls) == 0 && len(s.closedCalls) > 0 &&
+			id == "" && name == "" && strings.TrimSpace(call.Function.Arguments) == "", nil
 	}
-	if _, reopened := s.pendingCalls[index]; reopened {
-		return false, nil
-	}
-	if id := derefStr(call.ID); id != "" && id != sealed.callID {
-		return false, nil
-	}
-	if name := derefStr(call.Function.Name); name != "" && name != sealed.name {
-		return false, nil // a new call that reuses the index
+	if name != "" && name != sealed.name {
+		return false, s.wireError(fmt.Errorf("chat tool call name changed from %q to %q after the call was sealed", sealed.name, name))
 	}
 	if strings.TrimSpace(call.Function.Arguments) == "" {
 		return true, nil
 	}
-	if call.Index == nil {
-		return false, s.wireError(fmt.Errorf(
-			"chat tool call fragment without an index continues the sealed call %q", sealed.callID,
-		))
-	}
-	return false, s.wireError(fmt.Errorf(
-		"chat tool call fragment index %d continues the sealed call %q", index, sealed.callID,
-	))
+	return false, s.wireError(fmt.Errorf("chat tool call fragment continues the sealed call %q", sealed.callID))
 }

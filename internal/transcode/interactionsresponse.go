@@ -78,12 +78,7 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 			}
 			say(CanonicalText{Text: text})
 		case "thought":
-			text, all := geminiinteractions.Text(step.Summary)
-			if !all && (step.Signature == "" || !context.sealsReasoning()) {
-				if err := report.Lose(context.lossPolicy(), FeatureProviderReasoningText, path+".summary", thoughtMediaLostDetail); err != nil {
-					return CanonicalResponse{}, report, err
-				}
-			}
+			text, _ := geminiinteractions.Text(step.Summary)
 			if text != "" {
 				shown, err := context.showThought(text, path, &report)
 				if err != nil {
@@ -94,6 +89,9 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 				}
 			}
 			if step.Signature == "" {
+				if err := loseInteractionsThought(step, path, context, &report); err != nil {
+					return CanonicalResponse{}, report, err
+				}
 				continue
 			}
 			raw, err := json.Marshal(step)
@@ -102,8 +100,7 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 			}
 			token, ok := context.sealReasoning(reasoningInteractionStep, raw)
 			if !ok {
-				if err := report.Lose(context.lossPolicy(), FeatureGeminiResponseThoughtSignature, path+".signature",
-					"a thought signature cannot be reproduced for this client"); err != nil {
+				if err := loseInteractionsThought(step, path, context, &report); err != nil {
 					return CanonicalResponse{}, report, err
 				}
 				continue
@@ -147,6 +144,25 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 }
 
 const thoughtMediaLostDetail = "a medium in a thought summary cannot be reproduced for this client"
+
+// loseInteractionsThought decides the parts of a thought that neither the
+// visible reply nor a sealed artifact carries. A stream makes this decision
+// when the step ends: a signature can follow its summary, or never arrive.
+func loseInteractionsThought(step geminiinteractions.Step, path string, context *ExchangeContext, report *ConversionReport) error {
+	for _, content := range step.Summary {
+		if content.Type != "text" {
+			if err := report.Lose(context.lossPolicy(), FeatureProviderReasoningText, path+".summary", thoughtMediaLostDetail); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	if step.Signature != "" {
+		return report.Lose(context.lossPolicy(), FeatureGeminiResponseThoughtSignature, path+".signature",
+			"a thought signature cannot be reproduced for this client")
+	}
+	return nil
+}
 
 // showThought is the client's form of a provider's readable thought, or nil
 // where the operator does not show it.

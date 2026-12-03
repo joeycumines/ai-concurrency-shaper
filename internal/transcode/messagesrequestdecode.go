@@ -94,7 +94,7 @@ func DecodeMessagesRequest(
 			if _, err := wire.JSONObject(string(format.Schema)); err != nil {
 				return DecodeResult{}, errors.New("output_config.format.schema must be a JSON object")
 			}
-			result.Request.StructuredOutput = &CanonicalStructuredOutput{Name: "response", Schema: format.Schema, Enforced: true}
+			result.Request.StructuredOutput = &CanonicalStructuredOutput{Name: "response", Schema: format.Schema, Strict: true}
 			continue
 		}
 		if err := result.Report.Lose(

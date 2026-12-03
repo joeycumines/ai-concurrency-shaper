@@ -188,10 +188,15 @@ func sealedReasoningItem(id, token string) *ResponsesReasoningOutputItem {
 
 // geminiSignature is the artifact of a signed Gemini part or call.
 type geminiSignature struct {
-	Signature string `json:"sig"`
-	Text      string `json:"text,omitempty"`
-	Thought   bool   `json:"thought,omitempty"`
-	CallID    string `json:"call,omitempty"`
+	Signature string  `json:"sig"`
+	Text      *string `json:"text,omitempty"`
+	Thought   bool    `json:"thought,omitempty"`
+	CallID    string  `json:"call,omitempty"`
+
+	// TextInContent marks text already emitted as ordinary client content.
+	// Replay consumes that copy before restoring this signed part, so its
+	// signature stays on the original text without duplicating the answer.
+	TextInContent bool `json:"visible,omitempty"`
 }
 
 // resolveReasoning opens the envelopes of a request for the upstream that is

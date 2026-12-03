@@ -145,9 +145,9 @@ func (s *geminiResponsesStreamState) finishPart(
 	events []ResponsesSSEEvent, part geminigeneratecontent.Part, path, metadataPath string, partMetadata bool,
 ) ([]ResponsesSSEEvent, error) {
 	if hasNonCallSignature(part) {
-		signed := geminiPartSignature(part)
+		signed := geminiPartSignature(part, s.capabilities)
 		if signed.Thought {
-			signed.Text = s.thought.String()
+			signed.Text = new(s.thought.String())
 			s.thought.Reset()
 		}
 		sealed, ok, err := s.sealSignature(reasoningGeminiPart, signed)

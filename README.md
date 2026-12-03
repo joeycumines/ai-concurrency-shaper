@@ -1294,7 +1294,8 @@ With a key, the proxy seals each one into the field of the client's dialect that
 clients return unread: a `thinking` signature, `encrypted_content`, or a thought
 signature. When the client replays it, the proxy opens it and the upstream
 receives its own artifact where it put it. Nothing is stored, so
-restarts and replicas that share the key work.
+restarts and replicas work when they share the key and run builds with compatible
+envelope payloads.
 
 - An envelope is authenticated (HMAC-SHA-256), not encrypted: a client that
   decodes it sees what the upstream sent. It cannot alter it.

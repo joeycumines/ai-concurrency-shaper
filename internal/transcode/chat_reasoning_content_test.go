@@ -897,8 +897,7 @@ func chatReasoningAliasSSEChunk(t *testing.T, deltaJSON string) ChatStreamRespon
 // *UpstreamWireError, which would falsely trip the circuit breaker.
 func assertChatReasoningUnsupported(t *testing.T, err error, wantPath string) {
 	t.Helper()
-	var wireErr *UpstreamWireError
-	if errors.As(err, &wireErr) {
+	if _, ok := errors.AsType[*UpstreamWireError](err); ok {
 		t.Fatalf("err = %T %v, must not be *UpstreamWireError for identical reasoning aliases", err, err)
 	}
 	var unsupported *UnsupportedFeatureError

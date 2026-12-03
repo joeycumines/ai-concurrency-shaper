@@ -184,7 +184,10 @@ func TestMessagesUpstreamCumulativeUsage(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			usage := state.responsesUsage()
+			usage, err := state.terminalUsage()
+			if err != nil {
+				t.Fatal(err)
+			}
 			if usage.InputTokens != tc.input || usage.InputTokensDetails.CachedTokens != tc.cached || usage.OutputTokens != tc.output || usage.TotalTokens != tc.input+tc.output {
 				t.Fatalf("%+v %+v", usage, usage.InputTokensDetails)
 			}

@@ -475,9 +475,6 @@ func RenderResponsesRequest(
 		if len(schema) == 0 {
 			schema = json.RawMessage(`{"type":"object"}`)
 		}
-		if err := noteUnenforcedSchema(request.StructuredOutput, &report); err != nil {
-			return nil, report, err
-		}
 		out.Text = &ResponsesEnvelopeText{
 			Format: &ResponsesEnvelopeTextFormat{
 				Type:        "json_schema",
@@ -502,9 +499,9 @@ func RenderResponsesRequest(
 	// prepended by the continuity store (RequestDepth > 0), so forwarding the
 	// id would make the upstream continue the conversation a second time. An
 	// UNRESOLVED id is forwarded as the client sent it.
+	out.Store = context.storagePreference()
 	if context != nil && context.OriginalResponsesRequest != nil {
 		echo := context.OriginalResponsesRequest
-		out.Store = echo.Store
 		out.User = echo.User
 		out.Truncation = echo.Truncation
 		out.ServiceTier = echo.ServiceTier

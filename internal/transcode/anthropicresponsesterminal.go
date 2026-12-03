@@ -287,7 +287,13 @@ func (s *anthropicResponsesStreamState) terminalEvents(
 			Delta: &AnthropicStreamDelta{
 				StopReason: new(stopReasonToAnthropic(stop)),
 			},
-			Usage: s.usage,
+			Usage: &AnthropicMessageDeltaUsage{
+				InputTokens:              new(s.usage.InputTokens),
+				CacheCreationInputTokens: new(s.usage.CacheCreationInputTokens),
+				CacheReadInputTokens:     new(s.usage.CacheReadInputTokens),
+				OutputTokens:             s.usage.OutputTokens,
+				OutputTokensDetails:      s.usage.OutputTokensDetails,
+			},
 		},
 		{Type: AnthropicStreamEventTypeMessageStop},
 	}, nil

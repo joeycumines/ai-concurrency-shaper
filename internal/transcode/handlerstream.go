@@ -141,10 +141,8 @@ func (h *TranscodeHandler) streamResponse(
 						ProvenanceLocalResponseConversionError, omitted,
 					))
 				}
-				storeFalse := context.NoStore
-				if echo := context.OriginalResponsesRequest; echo != nil && echo.Store != nil {
-					storeFalse = !*echo.Store
-				}
+				store := context.storagePreference()
+				storeFalse := store != nil && !*store
 				if dropped := h.cfg.Continuity.RecordEvicted(h.cfg.ContinuityKey, id, turns, depth, storeFalse); dropped > 0 {
 					h.logRequestError(r, fmt.Errorf("[local_response_conversion_error] continuity store evicted %d chain(s) at capacity/TTL bound", dropped))
 				}

@@ -1,6 +1,9 @@
 package transcode
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // echoRequest fills the envelope members the Responses contract returns from
 // the request.
@@ -29,57 +32,62 @@ func echoRequest(envelope *ResponseEnvelope, echo *ResponsesRequestEcho) {
 	envelope.TopLogprobs = echo.TopLogprobs
 }
 
-// continueWithOutput returns the conversation a completed reply continues: the
-// request's turns and the reply's. Retained history is validated again by the
-// renderer of the next request, which needs object arguments, so a call that
-// has none is omitted and counted rather than failing a request whose client
-// never sent it. Plaintext reasoning is not conversation; opaque reasoning is.
-func continueWithOutput(requestTurns []CanonicalTurn, items []ResponsesOutputItem) (turns []CanonicalTurn, omitted int) {
-	turns = append(make([]CanonicalTurn, 0, len(requestTurns)+2), requestTurns...)
-	// A turn this reply opened may grow; the client's own last turn may not.
-	open := false
-	for _, item := range items {
-		var parts []CanonicalPart
-		joins := false
-		switch value := item.(type) {
-		case *ResponsesOutputMessage:
-			content, err := responsesOutputContentToCanonical(value.Content)
-			if err != nil {
-				continue
-			}
-			for _, part := range content {
-				if _, thinking := part.(CanonicalThinkingPart); !thinking {
-					parts = append(parts, part)
-				}
-			}
-			joins = open && endsInReasoning(turns)
-		case *ResponsesFunctionCallOutputItem:
-			arguments := ParseToolArguments(value.Arguments)
-			if !arguments.IsObject {
-				omitted++
-				continue
-			}
-			parts = append(parts, CanonicalFunctionCall{
-				CallID: value.CallID, Name: value.Name, Namespace: value.Namespace, Arguments: arguments.Object,
-			})
-			joins = open
-		case *ResponsesReasoningOutputItem:
-			if token := string(value.EncryptedContent); isReasoningEnvelope(token) {
-				parts = append(parts, CanonicalReasoning{Token: token})
-			}
-			joins = open
+// responsesOutputItemToCanonical preserves the content of one completed
+// Responses output item. Both JSON replies and streamed continuity use the same
+// conversion, so retaining a stream does not reinterpret its finished output.
+func responsesOutputItemToCanonical(item ResponsesOutputItem) (CanonicalResponseItem, error) {
+	switch value := item.(type) {
+	case *ResponsesOutputMessage:
+		parts, err := responsesOutputContentToCanonical(value.Content)
+		if err != nil {
+			return nil, err
 		}
-		if len(parts) == 0 {
-			continue
+		return &CanonicalMessageItem{
+			ID: value.ID, Role: CanonicalAssistant,
+			Phase: Optional[string]{Value: value.Phase, Set: value.Phase != ""}, Parts: parts,
+		}, nil
+	case *ResponsesFunctionCallOutputItem:
+		return &CanonicalFunctionCallItem{
+			ItemID: value.ID, CallID: value.CallID, Name: value.Name, Namespace: value.Namespace,
+			Arguments: ParseToolArguments(value.Arguments),
+		}, nil
+	case *ResponsesFunctionCallOutputResultItem:
+		parts, err := responsesFunctionOutputToCanonical(value.Output)
+		if err != nil {
+			return nil, err
 		}
-		if joins {
-			turns[len(turns)-1].Parts = append(turns[len(turns)-1].Parts, parts...)
-			continue
+		return &CanonicalFunctionResultItem{ItemID: value.ID, CallID: value.CallID, Parts: parts}, nil
+	case *ResponsesReasoningOutputItem:
+		// The provider's routing marker never crosses into a client or its
+		// retained history. Copy before stripping it: the stream FSM still
+		// owns the original item.
+		valueCopy := *value
+		valueCopy.Format = nil
+		raw, err := json.Marshal(&valueCopy)
+		if err != nil {
+			return nil, err
 		}
-		turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: parts})
-		open = true
+		return &CanonicalReasoningItem{Raw: raw}, nil
+	default:
+		return nil, fmt.Errorf("unknown item type %T", item)
 	}
-	return turns, omitted
+}
+
+// continueWithOutput returns the conversation a completed stream continues.
+// It shares the JSON reply's retention rules, including sealing Responses
+// ciphertext before retaining it for a client of another dialect.
+func continueWithOutput(context *ExchangeContext, requestTurns []CanonicalTurn, items []ResponsesOutputItem) (turns []CanonicalTurn, omitted int) {
+	response := CanonicalResponse{Items: make([]CanonicalResponseItem, 0, len(items))}
+	for _, item := range items {
+		converted, err := responsesOutputItemToCanonical(item)
+		if err != nil {
+			continue // Unreplayable output does not invalidate an already delivered reply.
+		}
+		response.Items = append(response.Items, converted)
+	}
+	outputTurns, omitted := responseItemsToTurns(response, context)
+	turns = append(make([]CanonicalTurn, 0, len(requestTurns)+len(outputTurns)), requestTurns...)
+	return append(turns, outputTurns...), omitted
 }
 
 func endsInReasoning(turns []CanonicalTurn) bool {
