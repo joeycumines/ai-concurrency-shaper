@@ -98,9 +98,10 @@ func TestParseModelTableEntry_WireOpaqueChars(t *testing.T) {
 
 // TestParseModelTableEntry_WireUnrestricted accepts a wire id carrying every
 // character and length the former wire-id charset refused, including the
-// reported "~recursive/flint-latest:free" id with its facts parsed intact:
-// the wire id is forwarded upstream verbatim, so the shaper imposes no
-// charset or length restriction on it.
+// reported "~recursive/flint-latest:free" id with its facts, its model-map
+// projection, and its startup summary intact: the wire id is forwarded
+// upstream verbatim, so the shaper imposes no charset or length restriction
+// on it.
 func TestParseModelTableEntry_WireUnrestricted(t *testing.T) {
 	entry, err := parseModelTableEntry(
 		"flint-latest-free-openrouter@openrouter-local=~recursive/flint-latest:free;context=262144;max_output=235929;modalities=text;via=chat",
@@ -124,6 +125,29 @@ func TestParseModelTableEntry_WireUnrestricted(t *testing.T) {
 		t.Fatalf("Via = %q, want %q", entry.Via, transcode.NativeChat)
 	}
 
+	// The projection serves the wire id upstream and the surrogate back to
+	// the client, with the via dialect intact.
+	projected := modelMapFromTable([]modelTableEntry{entry})
+	gotMap, ok := projected.Exact[entry.Surrogate]
+	if !ok {
+		t.Fatalf("projected Exact missing surrogate %q", entry.Surrogate)
+	}
+	if gotMap.UpstreamModel != "~recursive/flint-latest:free" {
+		t.Fatalf("UpstreamModel = %q, want %q", gotMap.UpstreamModel, "~recursive/flint-latest:free")
+	}
+	if gotMap.ClientResponseModel != "flint-latest-free-openrouter" {
+		t.Fatalf("ClientResponseModel = %q, want %q", gotMap.ClientResponseModel, "flint-latest-free-openrouter")
+	}
+	if gotMap.Via != transcode.NativeChat {
+		t.Fatalf("projected Via = %q, want %q", gotMap.Via, transcode.NativeChat)
+	}
+
+	// The startup summary lists the entry verbatim.
+	wantSummary := "model table: 1 surrogates across 1 providers: flint-latest-free-openrouter@openrouter-local->~recursive/flint-latest:free(context=262144,max_output=235929,modalities=text,via=chat)"
+	if got := (&Config{modelTable: []modelTableEntry{entry}}).ModelTableSummary(); got != wantSummary {
+		t.Fatalf("ModelTableSummary() = %q, want %q", got, wantSummary)
+	}
+
 	for _, wire := range []string{
 		"w w",
 		"w,w",
@@ -131,6 +155,9 @@ func TestParseModelTableEntry_WireUnrestricted(t *testing.T) {
 		"w#w",
 		"w%w",
 		"w[w]",
+		`w"w`,
+		`w\w`,
+		"a<b>&c",
 		"~recursive/flint-latest:free",
 		"ünïcode/wire",
 		strings.Repeat("w", 257),
@@ -143,6 +170,44 @@ func TestParseModelTableEntry_WireUnrestricted(t *testing.T) {
 		if entry.Wire != wire {
 			t.Errorf("Wire = %q, want %q (verbatim)", entry.Wire, wire)
 		}
+	}
+
+	// ';' always starts the facts section, so it cannot be carried inside a
+	// wire id.
+	splitEntry, err := parseModelTableEntry("s@p=wire;default")
+	if err != nil {
+		t.Fatalf("parseModelTableEntry(s@p=wire;default): %v", err)
+	}
+	if splitEntry.Wire != "wire" || !splitEntry.Default {
+		t.Fatalf("splitEntry = %+v, want Wire=%q Default=true", splitEntry, "wire")
+	}
+}
+
+// TestParseModelTableEntry_WireStructuralHygiene rejects wire ids that break
+// UTF-8 JSON fidelity, carry control characters (log/terminal/URL hazards),
+// or consist solely of whitespace.
+func TestParseModelTableEntry_WireStructuralHygiene(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"s@p= ", `invalid -model-table "s@p= ": empty wire id`},
+		{"s@p=   ", `invalid -model-table "s@p=   ": empty wire id`},
+		{"s@p=   ;context=1", `invalid -model-table "s@p=   ;context=1": empty wire id`},
+		{"s@p=\u00a0", `invalid -model-table "s@p=\u00a0": empty wire id`},
+		{"s@p=\t", `invalid -model-table "s@p=\t": invalid wire id "\t": must not contain control characters`},
+		{"s@p=a\nb", `invalid -model-table "s@p=a\nb": invalid wire id "a\nb": must not contain control characters`},
+		{"s@p=a\rb", `invalid -model-table "s@p=a\rb": invalid wire id "a\rb": must not contain control characters`},
+		{"s@p=a\x00b", `invalid -model-table "s@p=a\x00b": invalid wire id "a\x00b": must not contain control characters`},
+		{"s@p=a\x1b[31mb", `invalid -model-table "s@p=a\x1b[31mb": invalid wire id "a\x1b[31mb": must not contain control characters`},
+		{"s@p=a\x7fb", `invalid -model-table "s@p=a\x7fb": invalid wire id "a\x7fb": must not contain control characters`},
+		{"s@p=a\u0085b", `invalid -model-table "s@p=a\u0085b": invalid wire id "a\u0085b": must not contain control characters`},
+		{"s@p=a\u009bb", `invalid -model-table "s@p=a\u009bb": invalid wire id "a\u009bb": must not contain control characters`},
+		{"s@p=\xff", `invalid -model-table "s@p=\xff": invalid wire id "\xff": must be valid UTF-8`},
+		{"s@p=a\x80b", `invalid -model-table "s@p=a\x80b": invalid wire id "a\x80b": must be valid UTF-8`},
+	}
+	for _, tc := range cases {
+		assertModelTableParseError(t, tc.raw, tc.want)
 	}
 }
 
@@ -246,6 +311,10 @@ func TestParseModelTableEntry_RichFacts(t *testing.T) {
 	if _, err := parseModelTableEntry("s@p=w;tags=" + strings.Repeat("x", 65)); err == nil {
 		t.Fatal("oversized tag was accepted")
 	}
+	assertModelTableParseError(t, "s@p=w;description=a\xffb",
+		`invalid -model-table "s@p=w;description=a\xffb": invalid description: must be valid UTF-8`)
+	assertModelTableParseError(t, "s@p=w;description=a\u009bb",
+		`invalid -model-table "s@p=w;description=a\u009bb": empty fact`)
 	if _, err := parseModelTableEntry("s@p=w;created=" + strconv.FormatInt(transcode.MaxModelCreatedUnix+1, 10)); err == nil {
 		t.Fatal("created timestamp beyond the RFC3339 four-digit year range was accepted")
 	}

@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Added
 
+- `-model-table` wire ids are no longer charset- or length-restricted: the wire id is the upstream provider's own model identifier, opaque to the shaper, so ids such as `~recursive/flint-latest:free` that an upstream serves are forwarded verbatim instead of failing startup. A wire id must still be a non-empty, non-whitespace-only valid UTF-8 string without control characters (preventing silent U+FFFD corruption in JSON bodies and control-character injection in startup logs), and `;` still cannot appear in a wire id because it starts the facts.
 - Gemini Interactions (`/v1beta/interactions`) as a client over Chat, Responses, Messages and Gemini upstreams, as an upstream for Responses, Messages and Gemini clients, and natively. `POST /interactions` joins the default `-limit` patterns.
 - Responses clients over Messages upstreams (`-transcode-responses-messages`).
 - `-transcode-envelope-key` (off by default) carries an upstream's opaque reasoning through a client of another dialect and back, authenticated and stateless.

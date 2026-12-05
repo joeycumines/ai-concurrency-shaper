@@ -687,12 +687,12 @@ surrogate@provider=wire[;facts]
 - `provider` is the effective provider name — `-name` when set, the
   `--provider=` marker, or the host-derived name (`api.anthropic.com` →
   `anthropic`) — matched case-sensitively.
-- `wire` is the upstream model id, opaque to the shaper and entirely
-  unrestricted — no charset or length limit applies, so ids like
-  `openai/gpt-4o`, `glm-5.3-flash:dev`, and `~recursive/flint-latest:free`
-  pass through verbatim (the only character it cannot carry is `;`, which
-  starts the facts), forwarded upstream and never leaked into a client
-  response.
+- `wire` is the upstream model id, opaque to the shaper — no punctuation
+  allowlist or length limit applies, so ids like `openai/gpt-4o`,
+  `glm-5.3-flash:dev`, and `~recursive/flint-latest:free` pass through
+  verbatim. It must be a non-empty, non-whitespace-only valid UTF-8 string
+  free of control characters, and it cannot carry `;` (which starts the
+  facts). It is forwarded upstream and never leaked into a client response.
 - Optional `;`-separated facts — `context=<positive int>`,
   `max_output=<positive int>`,
   `efforts=minimal+low+medium+high+xhigh+max`,
