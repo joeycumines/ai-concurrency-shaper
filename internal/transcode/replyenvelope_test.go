@@ -221,9 +221,49 @@ func readRequest(t *testing.T, upstream UpstreamProtocol, body []byte) (blocks [
 	return blocks
 }
 
+// geminiReplayBlocks observes the Parts actually returned on the wire. A
+// streamed signature belongs to its own Part, not to the concatenation of
+// earlier unsigned thought fragments used for display. Unsigned thoughts are
+// retained only when the configured display encoding made them ordinary text.
+func geminiReplayBlocks(t *testing.T, reply string, stream, plaintextThoughts bool) []modelBlock {
+	t.Helper()
+	var documents arr
+	if stream {
+		events, _ := parseClientSSE(reply)
+		for _, event := range events {
+			documents = append(documents, event.doc)
+		}
+	} else {
+		var document obj
+		if err := json.Unmarshal([]byte(reply), &document); err != nil {
+			t.Fatal(err)
+		}
+		documents = arr{document}
+	}
+	var contents arr
+	for _, document := range documents {
+		for _, candidate := range list(sub(document, "candidates")) {
+			if content := sub(candidate, "content"); content != nil {
+				contents = append(contents, content)
+			}
+		}
+	}
+	var replay []modelBlock
+	for _, block := range readRequest(t, UpstreamGemini, []byte(modelJSON(obj{"contents": contents}))) {
+		if block.Kind == modelReasoning && block.Opaque == "" {
+			if !plaintextThoughts {
+				continue
+			}
+			block.Kind = modelText
+		}
+		replay = append(replay, block)
+	}
+	return replay
+}
+
 // envelopeExchange runs one request with envelopes configured and returns what
 // the client and the upstream received.
-func (d modelDirection) envelopeExchange(t *testing.T, codec *ReasoningCodec, stream bool, path, body, reply string, edit func(*Mapping)) (*httptest.ResponseRecorder, []byte) {
+func (d modelDirection) envelopeExchange(t *testing.T, codec *ReasoningCodec, stream bool, path, body, reply string, edit func(*Mapping), limits ...BodyLimits) (*httptest.ResponseRecorder, []byte) {
 	t.Helper()
 	mapping := d.mapping()
 	mapping.ReasoningCodec, mapping.ReasoningProvider, mapping.ReasoningAccount = codec, "provider", "account"
@@ -234,9 +274,13 @@ func (d modelDirection) envelopeExchange(t *testing.T, codec *ReasoningCodec, st
 	if stream {
 		contentType = "text/event-stream"
 	}
+	var bodyLimits BodyLimits
+	if len(limits) > 0 {
+		bodyLimits = limits[0]
+	}
 	var received []byte
 	h := NewTranscodeHandler(
-		HandlerConfig{Mapping: mapping, Upstream: &url.URL{Scheme: "https", Host: "upstream.example"}},
+		HandlerConfig{Mapping: mapping, Upstream: &url.URL{Scheme: "https", Host: "upstream.example"}, BodyLimits: bodyLimits},
 		func(r *http.Request) (*http.Response, error) {
 			received, _ = io.ReadAll(r.Body)
 			return &http.Response{
@@ -321,7 +365,11 @@ func TestOpaqueReasoningReturnsToItsUpstream(t *testing.T) {
 							t.Fatalf("%s: the upstream received a value this proxy owns\n%s", r, received)
 						}
 						got := readRequest(t, d.upstream.protocol, received)
-						if !sameOpaque(got, r.Blocks) {
+						want := r.Blocks
+						if d.upstream.protocol == UpstreamGemini {
+							want = geminiReplayBlocks(t, reply, stream, false)
+						}
+						if !sameOpaque(got, want) {
 							t.Fatalf("%s: upstream read\n%+v\nit had said\n%+v\nclient kept\n%s", r, got, r.Blocks, modelJSON(history))
 						}
 					}
@@ -333,16 +381,20 @@ func TestOpaqueReasoningReturnsToItsUpstream(t *testing.T) {
 
 // sameOpaque compares what an upstream reads back with what it said.
 func sameOpaque(got, want []modelBlock) bool {
-	var merged []modelBlock
-	for _, b := range got {
-		// A client may keep the fragments of one text apart.
-		if n := len(merged); n > 0 && b.Kind == modelText && b.Opaque == "" && merged[n-1].Kind == modelText {
-			merged[n-1].Text += b.Text
-			continue
+	mergeText := func(blocks []modelBlock) []modelBlock {
+		var merged []modelBlock
+		for _, b := range blocks {
+			// A client may keep ordinary text fragments apart. Signed Parts
+			// always retain their own text and boundaries.
+			if n := len(merged); n > 0 && b.Kind == modelText && b.Opaque == "" && merged[n-1].Kind == modelText && merged[n-1].Opaque == "" {
+				merged[n-1].Text += b.Text
+				continue
+			}
+			merged = append(merged, b)
 		}
-		merged = append(merged, b)
+		return merged
 	}
-	got = merged
+	got, want = mergeText(got), mergeText(want)
 	if len(got) != len(want) {
 		return false
 	}

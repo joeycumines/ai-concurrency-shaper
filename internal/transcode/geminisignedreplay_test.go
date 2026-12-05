@@ -133,10 +133,128 @@ func TestGeminiShownSignedThoughtReplaysOnce(t *testing.T) {
 				if second.Code != http.StatusOK {
 					t.Fatalf("continuation rejected: %s", second.Body)
 				}
-				if got := readRequest(t, UpstreamGemini, received); !sameOpaque(got, reply.Blocks) {
-					t.Fatalf("shown thought duplicated or altered on replay: got %+v, want %+v", got, reply.Blocks)
+				want := geminiReplayBlocks(t, bodyText, stream, true)
+				if got := readRequest(t, UpstreamGemini, received); !sameOpaque(got, want) {
+					t.Fatalf("shown thought duplicated or altered on replay: got %+v, want %+v", got, want)
 				}
 			})
+		}
+	}
+}
+
+func TestGeminiSignedThoughtRespectsPartBoundaries(t *testing.T) {
+	for name, tc := range map[string]struct {
+		parts  arr
+		chunks []arr
+		want   arr
+	}{
+		"ordinary text ends the thought": {
+			parts: arr{obj{"text": "earlier", "thought": true}, obj{"text": "answer"}, obj{"text": "later", "thought": true, "thoughtSignature": "c2ln"}},
+			want:  arr{obj{"text": "later", "thought": true, "thoughtSignature": "c2ln"}},
+		},
+		"a call ends the thought": {
+			parts: arr{obj{"text": "earlier", "thought": true}, obj{"functionCall": obj{"id": "call", "name": "f", "args": obj{}}}, obj{"text": "later", "thought": true, "thoughtSignature": "c2ln"}},
+			want:  arr{obj{"text": "later", "thought": true, "thoughtSignature": "c2ln"}},
+		},
+		"a signature-only part ends the thought": {
+			parts: arr{obj{"text": "earlier", "thought": true}, obj{"thoughtSignature": "b3RoZXI="}, obj{"text": "later", "thought": true, "thoughtSignature": "c2ln"}},
+			want:  arr{obj{"thoughtSignature": "b3RoZXI="}, obj{"text": "later", "thought": true, "thoughtSignature": "c2ln"}},
+		},
+		"separate thought parts in one chunk": {
+			parts: arr{obj{"text": "earlier", "thought": true}, obj{"text": "later", "thought": true, "thoughtSignature": "c2ln"}},
+			want:  arr{obj{"text": "later", "thought": true, "thoughtSignature": "c2ln"}},
+		},
+		"a signed part ends the thought": {
+			parts: arr{obj{"text": "first", "thought": true, "thoughtSignature": "Zmlyc3Q="}, obj{"text": "second", "thought": true, "thoughtSignature": "c2ln"}},
+			want:  arr{obj{"text": "first", "thought": true, "thoughtSignature": "Zmlyc3Q="}, obj{"text": "second", "thought": true, "thoughtSignature": "c2ln"}},
+		},
+		"thought fragments end with signed text": {
+			parts: arr{obj{"text": "earlier", "thought": true}, obj{"text": "answer"}, obj{"text": "lat", "thought": true}, obj{"text": "er", "thought": true, "thoughtSignature": "c2ln"}},
+			chunks: []arr{
+				{obj{"text": "earlier", "thought": true}, obj{"text": "answer"}},
+				{obj{"text": "lat", "thought": true}},
+				{obj{"text": "er", "thought": true, "thoughtSignature": "c2ln"}},
+			},
+			want: arr{obj{"text": "er", "thought": true, "thoughtSignature": "c2ln"}},
+		},
+		"thought fragments end with a signature-only tail": {
+			parts: arr{obj{"text": "earlier", "thought": true}, obj{"text": "answer"}, obj{"text": "lat", "thought": true}, obj{"text": "er", "thought": true}, obj{"thought": true, "thoughtSignature": "c2ln"}},
+			chunks: []arr{
+				{obj{"text": "earlier", "thought": true}, obj{"text": "answer"}},
+				{obj{"text": "lat", "thought": true}},
+				{obj{"text": "er", "thought": true}},
+				{obj{"thought": true, "thoughtSignature": "c2ln"}},
+			},
+			want: arr{obj{"thought": true, "thoughtSignature": "c2ln"}},
+		},
+		"a signature-only thought preserves absent text": {
+			parts: arr{obj{"text": "earlier", "thought": true}, obj{"text": "answer"}, obj{"thought": true, "thoughtSignature": "c2ln"}},
+			want:  arr{obj{"thought": true, "thoughtSignature": "c2ln"}},
+		},
+		"a signature-only thought preserves empty text": {
+			parts: arr{obj{"text": "earlier", "thought": true}, obj{"text": "answer"}, obj{"text": "", "thought": true, "thoughtSignature": "c2ln"}},
+			want:  arr{obj{"text": "", "thought": true, "thoughtSignature": "c2ln"}},
+		},
+	} {
+		batch := func(parts arr, finish bool) string {
+			candidate := obj{"index": 0, "content": obj{"role": "model", "parts": parts}}
+			if finish {
+				candidate["finishReason"] = "STOP"
+			}
+			return modelJSON(obj{
+				"modelVersion": "m", "candidates": arr{candidate},
+				"usageMetadata": obj{"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
+			})
+		}
+		chunks := tc.chunks
+		if chunks == nil {
+			chunks = []arr{tc.parts}
+		}
+		var streamReply strings.Builder
+		for i, parts := range chunks {
+			streamReply.WriteString("data: " + batch(parts, i == len(chunks)-1) + "\n\n")
+		}
+		for _, direction := range envelopeDirections() {
+			if direction.upstream.protocol != UpstreamGemini {
+				continue
+			}
+			for _, stream := range []bool{false, true} {
+				for _, display := range []string{"hidden", "thinking", "text"} {
+					t.Run(fmt.Sprintf("%s/%s/stream=%v/%s", name, direction.name(), stream, display), func(t *testing.T) {
+						edit := func(mapping *Mapping) {
+							mapping.ChatCapabilities.ProviderReasoningThinking = display == "thinking"
+							mapping.ChatCapabilities.ProviderReasoningText = display == "text"
+						}
+						reply := batch(tc.parts, true)
+						if stream {
+							reply = streamReply.String()
+						}
+						path, body := direction.client.request(stream)
+						first, _ := direction.envelopeExchange(t, testReasoningCodec(t, "key"), stream, path, body, reply, edit)
+						history := direction.history(t, first, stream)
+						path, body = direction.continuation(history, modelReply{})
+						second, received := direction.envelopeExchange(t, testReasoningCodec(t, "key"), false, path, body, batch(tc.parts, true), edit)
+						if second.Code != http.StatusOK {
+							t.Fatalf("continuation rejected: %s", second.Body)
+						}
+						var request obj
+						if err := json.Unmarshal(received, &request); err != nil {
+							t.Fatal(err)
+						}
+						var signed arr
+						for _, content := range list(request["contents"]) {
+							for _, part := range list(sub(content, "parts")) {
+								if str(sub(part, "thoughtSignature")) != "" && sub(part, "functionCall") == nil {
+									signed = append(signed, part)
+								}
+							}
+						}
+						if !reflect.DeepEqual(signed, tc.want) {
+							t.Fatalf("signed parts changed on replay:\ngot  %s\nwant %s\nrequest %s", modelJSON(signed), modelJSON(tc.want), received)
+						}
+					})
+				}
+			}
 		}
 	}
 }

@@ -15,7 +15,8 @@ import (
 // anthropicUpstreamResponsesStreamState converts Anthropic Messages stream
 // events into typed Responses events, for a Responses client or for the Gemini
 // client state to consume.
-// Each visible content block becomes one output item, in block order.
+// Visible content is announced as output items. Closed items retain their
+// announcement indices even when content blocks overlap.
 // Discarded blocks retain their kind and lifecycle state: omitting their
 // payload does not permit an invalid delta or an unclosed block. The Gemini
 // state also validates the emitted sequence with the Responses lifecycle
@@ -40,8 +41,7 @@ type anthropicUpstreamResponsesStreamState struct {
 	started       bool
 	stopped       bool
 	sequence      int64
-	nextOutput    int64
-	output        []ResponsesOutputItem // closed items, in output order
+	output        []ResponsesOutputItem // slots reserved at announcement, filled on closure
 	blocks        map[int64]*anthropicStreamBlock
 	usage         *anthropicmessages.Usage
 	sawUsageDelta bool
@@ -262,12 +262,8 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 		if err := s.budget.addPart(); err != nil {
 			return nil, s.wireError(err)
 		}
-		tracked := &anthropicStreamBlock{
-			kind:        block.Type,
-			outputIndex: s.nextOutput,
-			itemID:      s.newItemID("msg_"),
-		}
-		s.nextOutput++
+		tracked := &anthropicStreamBlock{kind: block.Type}
+		tracked.itemID, tracked.outputIndex = s.allocateOutput("msg_")
 		s.blocks[index] = tracked
 		events := []ResponsesSSEEvent{
 			ResponseOutputItemAddedEvent{
@@ -321,14 +317,12 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 			return nil, s.wireError(err)
 		}
 		tracked := &anthropicStreamBlock{
-			kind:        block.Type,
-			outputIndex: s.nextOutput,
-			itemID:      s.newItemID("fc_"),
-			callID:      callID,
-			name:        name,
-			namespace:   namespace,
+			kind:      block.Type,
+			callID:    callID,
+			name:      name,
+			namespace: namespace,
 		}
-		s.nextOutput++
+		tracked.itemID, tracked.outputIndex = s.allocateOutput("fc_")
 		s.blocks[index] = tracked
 		return []ResponsesSSEEvent{ResponseOutputItemAddedEvent{
 			Type:           "response.output_item.added",
@@ -577,7 +571,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockStop(
 				Type: "output_text", Text: text, Annotations: []ResponsesAnnotation{},
 			}},
 		}
-		s.output = append(s.output, message)
+		s.output[tracked.outputIndex] = message
 		return []ResponsesSSEEvent{
 			ResponseTextDoneEvent{
 				Type:           "response.output_text.done",
@@ -616,7 +610,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockStop(
 			ID: tracked.itemID, Type: "function_call", Status: ResponsesItemCompleted,
 			CallID: tracked.callID, Name: tracked.name, Namespace: tracked.namespace, Arguments: arguments,
 		}
-		s.output = append(s.output, call)
+		s.output[tracked.outputIndex] = call
 		return []ResponsesSSEEvent{
 			ResponseFunctionCallArgumentsDoneEvent{
 				Type:           "response.function_call_arguments.done",
@@ -668,8 +662,7 @@ func (s *anthropicUpstreamResponsesStreamState) thinkingDelta(tracked *anthropic
 			return nil, s.wireError(err)
 		}
 		tracked.summarized = true
-		tracked.itemID, tracked.outputIndex = s.newItemID("rs_"), s.nextOutput
-		s.nextOutput++
+		tracked.itemID, tracked.outputIndex = s.allocateOutput("rs_")
 		if err := s.report.Note(FeatureProviderReasoningText, "content_block", providerThinkingShownDetail); err != nil {
 			return nil, err
 		}
@@ -711,7 +704,7 @@ func (s *anthropicUpstreamResponsesStreamState) thinkingStop(tracked *anthropicS
 			ID: tracked.itemID, Type: "reasoning", Status: ResponsesItemCompleted,
 			Summary: []ResponsesReasoningSummary{{Type: "summary_text", Text: text}},
 		}
-		s.output = append(s.output, item)
+		s.output[tracked.outputIndex] = item
 		events = append(events,
 			ResponseReasoningSummaryTextDoneEvent{
 				Type: "response.reasoning_summary_text.done", SequenceNumber: s.nextSequence(),
@@ -747,10 +740,9 @@ func (s *anthropicUpstreamResponsesStreamState) thinkingStop(tracked *anthropicS
 	if err := s.budget.addSemanticBytes(int64(len(token))); err != nil {
 		return nil, s.wireError(err)
 	}
-	item := sealedReasoningItem(s.newItemID("rs_"), token)
-	s.output = append(s.output, item)
-	outputIndex := s.nextOutput
-	s.nextOutput++
+	itemID, outputIndex := s.allocateOutput("rs_")
+	item := sealedReasoningItem(itemID, token)
+	s.output[outputIndex] = item
 	return append(events,
 		ResponseOutputItemAddedEvent{
 			Type: "response.output_item.added", SequenceNumber: s.nextSequence(), OutputIndex: outputIndex, Item: item,
@@ -761,11 +753,18 @@ func (s *anthropicUpstreamResponsesStreamState) thinkingStop(tracked *anthropicS
 	), nil
 }
 
-// newItemID mints an output item id: unique across exchanges for a client that
-// keeps them, positional inside a composition.
-func (s *anthropicUpstreamResponsesStreamState) newItemID(prefix string) string {
+// allocateOutput reserves an item's final position when it is announced,
+// independently of when it closes. Every reserved slot is filled before the
+// terminal: messageStop requires every content block to have stopped. The id
+// is unique across exchanges for a client that keeps it, positional inside a
+// composition.
+func (s *anthropicUpstreamResponsesStreamState) allocateOutput(prefix string) (id string, index int64) {
+	index = int64(len(s.output))
 	if s.echo != nil {
-		return s.ctx.IDs.New(prefix)
+		id = s.ctx.IDs.New(prefix)
+	} else {
+		id = fmt.Sprintf("%s%d", prefix, index)
 	}
-	return fmt.Sprintf("%s%d", prefix, s.nextOutput)
+	s.output = append(s.output, nil)
+	return id, index
 }

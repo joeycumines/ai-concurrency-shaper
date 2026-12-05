@@ -65,12 +65,6 @@ func (s *geminiResponsesStreamState) convertPart(
 		return events, nil
 	}
 
-	if thought && part.Text != nil && s.ctx.sealsReasoning() {
-		if err := s.checkAccumulated(&s.thought, len(*part.Text), "thought"); err != nil {
-			return nil, err
-		}
-		s.thought.WriteString(*part.Text)
-	}
 	if part.Text == nil || (thought && *part.Text == "") || (*part.Text == "" && hasNonCallSignature(part)) {
 		// A signature-only part, or an empty thought (the empty-delta short
 		// circuit in emitThoughtText applies), carries no payload and emits
@@ -145,12 +139,10 @@ func (s *geminiResponsesStreamState) finishPart(
 	events []ResponsesSSEEvent, part geminigeneratecontent.Part, path, metadataPath string, partMetadata bool,
 ) ([]ResponsesSSEEvent, error) {
 	if hasNonCallSignature(part) {
-		signed := geminiPartSignature(part, s.capabilities)
-		if signed.Thought {
-			signed.Text = new(s.thought.String())
-			s.thought.Reset()
-		}
-		sealed, ok, err := s.sealSignature(reasoningGeminiPart, signed)
+		// Each streamed Part owns its signature, including a signature-only
+		// Part. Text from earlier unsigned Parts is display content, not part
+		// of this artifact, even when the Parts share a thought text run.
+		sealed, ok, err := s.sealSignature(reasoningGeminiPart, geminiPartSignature(part, s.capabilities))
 		if err != nil {
 			return nil, err
 		}

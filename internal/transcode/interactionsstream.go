@@ -23,14 +23,17 @@ type interactionsUpstreamState struct {
 	id    string // pinned by interaction.created
 	ended bool
 	open  *interactionsOpenStep
-	next  int // index of the next step
+	next  int                       // index of the next step
+	steps []geminiinteractions.Step // completed output, before client rendering
+
+	checkpointStatus string
+	checkpointUsage  *geminiinteractions.Usage
 }
 
 type interactionsOpenStep struct {
 	step      geminiinteractions.Step
 	arguments strings.Builder
-	summary   []geminiinteractions.Content
-	signature string
+	text      strings.Builder
 }
 
 func newInteractionsUpstreamState(items *geminiResponsesStreamState) *interactionsUpstreamState {
@@ -60,11 +63,12 @@ func (s *interactionsUpstreamState) convert(e geminiinteractions.Event) ([]Respo
 		s.id = e.Interaction.ID
 		return s.items.startEvents(), nil
 	case "interaction.status_update":
-		return nil, s.checkIdentity(e.InteractionID) // the terminal's status is authoritative
+		return nil, s.checkpoint(e)
 	case "step.start":
 		if s.open != nil || *e.Index != s.next {
 			return nil, interactionsWireError(fmt.Errorf("step %d started out of order", *e.Index))
 		}
+		s.checkpointUsage = nil // later output makes an earlier usage checkpoint partial
 		s.open = &interactionsOpenStep{step: *e.Step}
 		return s.start()
 	case "step.delta", "step.stop":
@@ -72,6 +76,7 @@ func (s *interactionsUpstreamState) convert(e geminiinteractions.Event) ([]Respo
 			return nil, interactionsWireError(fmt.Errorf("a %s addresses step %d, which is not open", e.EventType, *e.Index))
 		}
 		if e.EventType == "step.delta" {
+			s.checkpointUsage = nil
 			return s.delta(*e.Delta)
 		}
 		events, err := s.stop()
@@ -95,7 +100,7 @@ func (s *interactionsUpstreamState) start() ([]ResponsesSSEEvent, error) {
 		if err := s.items.chargeTotal(len(step.Signature), "thought signature"); err != nil {
 			return nil, err
 		}
-		s.open.signature = step.Signature
+		s.open.step.Summary = nil
 		var events []ResponsesSSEEvent
 		for _, content := range step.Summary {
 			converted, err := s.thought(content)
@@ -105,10 +110,19 @@ func (s *interactionsUpstreamState) start() ([]ResponsesSSEEvent, error) {
 			events = append(events, converted...)
 		}
 		return events, nil
-	case "function_call", "user_input":
+	case "function_call":
+		if err := s.items.checkDeltaBounds(len(step.Arguments), "tool arguments"); err != nil {
+			return nil, err
+		}
+		return nil, s.items.chargeTotal(len(step.Arguments), "tool arguments")
+	case "user_input":
 		return nil, nil // a stored interaction repeats its input
 	}
-	return nil, s.items.report.Lose(s.items.policy, FeatureGeminiProviderTools, fmt.Sprintf("steps[%d]", s.next),
+	return nil, s.loseProviderStep(s.next)
+}
+
+func (s *interactionsUpstreamState) loseProviderStep(index int) error {
+	return s.items.report.Lose(s.items.policy, FeatureGeminiProviderTools, fmt.Sprintf("steps[%d]", index),
 		"a step of a provider-executed tool cannot be reproduced for this client")
 }
 
@@ -120,7 +134,16 @@ func (s *interactionsUpstreamState) contents(contents []geminiinteractions.Conte
 	if err := interactionsAnnotations(contents, fmt.Sprintf("steps[%d]", s.next), s.items.ctx, &s.items.report); err != nil {
 		return nil, err
 	}
-	return s.items.emitTextDelta(text)
+	return s.text(text)
+}
+
+func (s *interactionsUpstreamState) text(text string) ([]ResponsesSSEEvent, error) {
+	events, err := s.items.emitTextDelta(text)
+	if err == nil {
+		// The emitter bounds the text before either reconstruction retains it.
+		s.open.text.WriteString(text)
+	}
+	return events, err
 }
 
 func (s *interactionsUpstreamState) unrepresentable() error {
@@ -130,7 +153,9 @@ func (s *interactionsUpstreamState) unrepresentable() error {
 	}
 }
 
-// thought keeps a fragment of a summary for the artifact and shows its text.
+// thought keeps a complete summary member for replay and shows its text. A
+// thought_summary delta adds a member; adjacent and empty text members remain
+// distinct even though the client displays their concatenated text.
 func (s *interactionsUpstreamState) thought(content geminiinteractions.Content) ([]ResponsesSSEEvent, error) {
 	path := fmt.Sprintf("steps[%d]", s.next)
 	raw, err := json.Marshal(content)
@@ -140,18 +165,16 @@ func (s *interactionsUpstreamState) thought(content geminiinteractions.Content) 
 	if err := s.items.chargeTotal(len(raw), "thought"); err != nil {
 		return nil, err
 	}
+	if err := s.items.budget.addStateEntries(1); err != nil {
+		return nil, interactionsWireError(err)
+	}
+	s.open.step.Summary = append(s.open.step.Summary, content)
 	if content.Type != "text" {
-		s.open.summary = append(s.open.summary, content)
 		return nil, nil
 	}
 	text := *content.Text
 	if text == "" {
 		return nil, nil
-	}
-	if n := len(s.open.summary); n > 0 && s.open.summary[n-1].Type == "text" {
-		s.open.summary[n-1].Text = new(*s.open.summary[n-1].Text + text)
-	} else {
-		s.open.summary = append(s.open.summary, content)
 	}
 	switch caps := s.items.capabilities; {
 	case caps.ProviderReasoningThinking:
@@ -184,7 +207,7 @@ func (s *interactionsUpstreamState) delta(d geminiinteractions.Delta) ([]Respons
 	}
 	switch d.Type {
 	case "text":
-		return s.items.emitTextDelta(*d.Text)
+		return s.text(*d.Text)
 	case "thought_summary":
 		if d.Content == nil {
 			return nil, nil
@@ -195,7 +218,7 @@ func (s *interactionsUpstreamState) delta(d geminiinteractions.Delta) ([]Respons
 		if err := s.items.chargeTotal(len(signature), "thought signature"); err != nil {
 			return nil, err
 		}
-		s.open.signature += signature
+		s.open.step.Signature += signature
 		return nil, nil
 	case "arguments_delta":
 		fragment := derefString(d.Arguments)
@@ -215,22 +238,34 @@ func (s *interactionsUpstreamState) delta(d geminiinteractions.Delta) ([]Respons
 }
 
 func (s *interactionsUpstreamState) stop() ([]ResponsesSSEEvent, error) {
+	var events []ResponsesSSEEvent
+	var err error
 	switch s.open.step.Type {
 	case "model_output":
-		return s.items.closeOpenMessage(), nil
+		events = s.items.closeOpenMessage()
+		s.open.step.Content = []geminiinteractions.Content{{Type: "text", Text: new(s.open.text.String())}}
 	case "thought":
-		return s.stopThought()
+		events, err = s.stopThought()
 	case "function_call":
-		return s.call()
+		events, err = s.call()
+	default:
+		return nil, nil
 	}
-	return nil, nil
+	if err != nil {
+		return nil, err
+	}
+	if err := s.items.budget.addStateEntries(1); err != nil {
+		return nil, interactionsWireError(err)
+	}
+	s.steps = append(s.steps, s.open.step)
+	return events, nil
 }
 
 func (s *interactionsUpstreamState) stopThought() ([]ResponsesSSEEvent, error) {
 	events := s.items.closeOpenReasoning()
-	step := geminiinteractions.Step{Type: "thought", Signature: s.open.signature, Summary: s.open.summary}
+	step := s.open.step
 	path := fmt.Sprintf("steps[%d]", s.next)
-	if s.open.signature == "" {
+	if step.Signature == "" {
 		return events, loseInteractionsThought(step, path, s.items.ctx, &s.items.report)
 	}
 	raw, err := json.Marshal(step)
@@ -258,81 +293,8 @@ func (s *interactionsUpstreamState) call() ([]ResponsesSSEEvent, error) {
 	if !ParseToolArguments(arguments).IsObject {
 		return nil, interactionsWireError(fmt.Errorf("the arguments of call %q are not a JSON object", step.ID))
 	}
+	s.open.step.Arguments = json.RawMessage(arguments)
 	return s.items.emitCall(step.ID, step.Name, arguments)
-}
-
-func (s *interactionsUpstreamState) complete(v geminiinteractions.Interaction) ([]ResponsesSSEEvent, error) {
-	if err := s.checkIdentity(v.ID); err != nil {
-		return nil, err
-	}
-	if s.open != nil {
-		return nil, interactionsWireError(fmt.Errorf("the interaction ended with step %d open", s.next))
-	}
-	status, err := interactionsTerminal(v)
-	if err != nil {
-		return nil, err
-	}
-	s.ended = true
-	if status == CanonicalResponseFailed {
-		return nil, upstreamStreamFailure(interactionsFailure(v))
-	}
-	if err := interactionsMetadata(v, s.items.ctx, &s.items.report); err != nil {
-		return nil, err
-	}
-	if s.items.usage, err = s.items.responsesUsage(interactionsUsage(v.Usage)); err != nil {
-		return nil, err
-	}
-	s.items.sawTerm, s.items.finishReason = true, "STOP"
-	if status == CanonicalResponseIncomplete {
-		s.items.finishReason = "MAX_TOKENS"
-	}
-	s.items.heldTerminal = s.items.closeAllAndHold()
-	events, _ := s.items.releaseTerminal()
-	return events, nil
-}
-
-func (s *interactionsUpstreamState) checkIdentity(id string) error {
-	if id != s.id {
-		return interactionsWireError(fmt.Errorf("interaction id changed from %q to %q", s.id, id))
-	}
-	return nil
-}
-
-// responsesUsage renders a terminal usage with the breakdowns a Responses
-// envelope requires, or a named loss for each that is unknown.
-func (s *geminiResponsesStreamState) responsesUsage(usage CanonicalUsage) (*ResponsesUsage, error) {
-	if usage.Unknown() {
-		return nil, s.report.Note(FeatureUsageUnknown, "usage", "the upstream reported no token usage, so none is returned")
-	}
-	clamp := clampCanonicalUsage(&usage)
-	if err := clamp.record(&s.report, "usage"); err != nil {
-		return nil, err
-	}
-	for _, component := range []struct {
-		feature Feature
-		name    string
-		known   bool
-	}{
-		{FeatureUsageUnknown, "input or output tokens", usage.InputKnown && usage.OutputKnown},
-		{FeatureUsageCacheReadUnknown, "cached tokens", usage.CacheReadKnown},
-		{FeatureUsageReasoningUnknown, "reasoning tokens", usage.ReasoningKnown},
-	} {
-		if !component.known {
-			if err := s.report.Lose(s.policy, component.feature, "usage",
-				"the upstream did not report "+component.name+"; the required usage cannot be reproduced"); err != nil {
-				return nil, err
-			}
-		}
-	}
-	total := usage.TotalTokens
-	if !usage.TotalKnown {
-		total, _ = derivedUsageTotal(usage.InputTokens, usage.OutputTokens)
-	}
-	return &ResponsesUsage{
-		InputTokens: usage.InputTokens, InputTokensDetails: &UsageInputTokensDetails{CachedTokens: usage.CacheReadTokens},
-		OutputTokens: usage.OutputTokens, OutputTokensDetails: &UsageOutputTokensDetails{ReasoningTokens: usage.ReasoningTokens},
-		TotalTokens: total,
-	}, nil
 }
 
 // responsesSource produces typed Responses events from an upstream stream.

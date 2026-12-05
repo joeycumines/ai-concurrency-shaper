@@ -230,8 +230,9 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	if err != nil {
 		return err
 	}
-	// The identity of the credential, never the credential: reasoning belongs to
-	// the account that produced it.
+	// Reasoning belongs to the credential source that produced it. A source
+	// specification can contain private helper arguments; the codec binds this
+	// identity without exposing it in the envelope.
 	reasoningAccount := p.AuthSource + "|" + p.TranscodeAuthSource
 	if err := validateMBFlag("-transcode-max-request-mb", p.TranscodeMaxRequestMB, 20); err != nil {
 		return err

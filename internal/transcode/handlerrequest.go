@@ -128,12 +128,9 @@ func (h *TranscodeHandler) convertRequest(
 		return nil
 	}
 
-	// Gemini-upstream routes never forward client query parameters: the
-	// Gemini API rejects unknown parameters, so an allowlisted one is an
-	// approved loss and any other is a client fault. Computed once here and
-	// merged into each branch's request-stage report, so the exchange still
-	// logs at most one request-side line.
-	queryReport, err := h.geminiClientQueryLosses(r)
+	// Query selection and its loss report share one policy with outbound
+	// URL construction, so a reported drop cannot still reach the upstream.
+	_, queryReport, err := h.mappedClientQuery(r)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -340,9 +337,6 @@ func (h *TranscodeHandler) convertRequest(
 		return rendered, context, nil
 
 	case ClientInteractions:
-		if HasQueryCredential(r.URL.RawQuery) {
-			return nil, nil, errGeminiQueryCredential
-		}
 		result, facts, err := DecodeInteractionsRequest(body, policy)
 		if err != nil {
 			return nil, nil, err
@@ -437,39 +431,40 @@ func sortedQueryNames(query url.Values) []string {
 	return names
 }
 
-// geminiClientQueryLosses applies the client-query rules of a Gemini-bound
-// route: the Gemini GenerateContent API rejects unknown query parameters, so
-// client query parameters are never forwarded. A parameter the allowlist
-// accepted is recorded as an approved loss at path ?<name>; an unallowed one
-// is a client fault (errClientQueryParameter), exactly like BuildMappedURL.
-func (h *TranscodeHandler) geminiClientQueryLosses(r *http.Request) (ConversionReport, error) {
+// mappedClientQuery selects the client parameters forwarded by this mapping
+// and reports any approved drops. GenerateContent and Interactions have no
+// mapping for client query controls; other targets forward allowed parameters.
+// The configured upstream base query is independent and is always retained.
+func (h *TranscodeHandler) mappedClientQuery(r *http.Request) (url.Values, ConversionReport, error) {
 	var report ConversionReport
-	if h.cfg.Mapping.UpstreamProtocol != UpstreamGemini && h.cfg.Mapping.UpstreamProtocol != UpstreamInteractions {
-		return report, nil
-	}
 	clientQuery, err := upstreamClientQuery(r, h.cfg.Mapping.ClientProtocol)
 	if err != nil {
-		return report, err
+		return nil, report, err
 	}
+	drop := h.cfg.Mapping.UpstreamProtocol == UpstreamGemini || h.cfg.Mapping.UpstreamProtocol == UpstreamInteractions
 	for _, name := range sortedQueryNames(clientQuery) {
-		if _, allowed := h.cfg.Mapping.AllowedClientQuery[name]; allowed {
-			if err := report.Lose(
-				h.cfg.Mapping.LossPolicy,
-				FeatureGeminiClientQuery,
-				"?"+name,
-				"the Gemini GenerateContent API rejects unknown query parameters, so this allowed client query parameter is not forwarded",
-			); err != nil {
-				return report, err
-			}
-		} else {
-			return report, fmt.Errorf(
+		if _, allowed := h.cfg.Mapping.AllowedClientQuery[name]; !allowed {
+			return nil, report, fmt.Errorf(
 				"%w %q is not allowed on transcoded routes",
 				errClientQueryParameter,
 				name,
 			)
 		}
+		if drop {
+			if err := report.Lose(
+				h.cfg.Mapping.LossPolicy,
+				FeatureGeminiClientQuery,
+				"?"+name,
+				"this allowed client query parameter has no target representation and is not forwarded to the "+string(h.cfg.Mapping.UpstreamProtocol)+" API",
+			); err != nil {
+				return nil, report, err
+			}
+		}
 	}
-	return report, nil
+	if drop {
+		clientQuery = nil
+	}
+	return clientQuery, report, nil
 }
 
 // buildUpstreamRequest builds the outbound request: hop-by-hop sanitization,
@@ -483,21 +478,20 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	body []byte,
 	context *ExchangeContext,
 ) (*http.Request, error) {
+	clientQuery, _, err := h.mappedClientQuery(r)
+	if err != nil {
+		return nil, err
+	}
 	var targetURL *url.URL
 	if h.cfg.Mapping.UpstreamProtocol == UpstreamGemini {
 		// The Gemini GenerateContent API carries the model and operation in
 		// the path; client query parameters were already validated and
-		// recorded by geminiClientQueryLosses in convertRequest.
-		var err error
+		// recorded by mappedClientQuery in convertRequest.
 		targetURL, err = BuildGeminiURL(h.cfg.Upstream, h.cfg.Mapping.UpstreamPath, context.UpstreamModel, context.StreamIntent)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		clientQuery, err := upstreamClientQuery(r, h.cfg.Mapping.ClientProtocol)
-		if err != nil {
-			return nil, err
-		}
 		targetURL, err = BuildMappedURL(
 			h.cfg.Upstream,
 			h.cfg.Mapping.UpstreamPath,

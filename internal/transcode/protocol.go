@@ -253,7 +253,8 @@ type Mapping struct {
 
 	// ReasoningCodec, when set, carries opaque upstream reasoning through the
 	// client (reasoningenvelope.go). ReasoningProvider and ReasoningAccount
-	// name the upstream and the credential identity, never the credential.
+	// identify the upstream and credential source; the codec keeps their
+	// binding private in the envelope.
 	ReasoningCodec    *ReasoningCodec
 	ReasoningProvider string
 	ReasoningAccount  string

@@ -65,37 +65,18 @@ func (s *geminiResponsesStreamState) recordCandidateMetadata(candidate *geminige
 
 // recordUsage folds a usage chunk into the terminal usage (the last one wins).
 func (s *geminiResponsesStreamState) recordUsage(u *geminigeneratecontent.UsageMetadata) error {
-	deref := func(p *int64) int64 {
-		if p == nil {
-			return 0
-		}
-		return *p
-	}
-	input := deref(u.PromptTokenCount) + deref(u.ToolUsePromptTokenCount)
-	cached := deref(u.CachedContentTokenCount)
-	output := deref(u.CandidatesTokenCount) + deref(u.ThoughtsTokenCount)
-	reasoning := deref(u.ThoughtsTokenCount)
-	total := deref(u.TotalTokenCount)
+	usage, clamp := geminiUsageCounts(u).canonical(usagePresence{
+		input:     u.PromptTokenCount != nil || u.ToolUsePromptTokenCount != nil,
+		output:    u.CandidatesTokenCount != nil || u.ThoughtsTokenCount != nil,
+		total:     u.TotalTokenCount != nil,
+		cacheRead: u.CachedContentTokenCount != nil,
+		reasoning: u.ThoughtsTokenCount != nil,
+	})
 	s.usage = &ResponsesUsage{
-		InputTokens:  input,
-		OutputTokens: output,
-		TotalTokens:  total,
-		InputTokensDetails: &UsageInputTokensDetails{
-			CachedTokens: cached,
-		},
-		OutputTokensDetails: &UsageOutputTokensDetails{
-			ReasoningTokens: reasoning,
-		},
+		InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, TotalTokens: usage.TotalTokens,
+		InputTokensDetails:  &UsageInputTokensDetails{CachedTokens: usage.CacheReadTokens},
+		OutputTokensDetails: &UsageOutputTokensDetails{ReasoningTokens: usage.ReasoningTokens},
 	}
-	s.usagePresence = usagePresence{
-		input:      u.PromptTokenCount != nil || u.ToolUsePromptTokenCount != nil,
-		output:     u.CandidatesTokenCount != nil || u.ThoughtsTokenCount != nil,
-		total:      u.TotalTokenCount != nil,
-		cacheRead:  u.CachedContentTokenCount != nil,
-		cacheWrite: false,
-		reasoning:  u.ThoughtsTokenCount != nil,
-	}
-	clamp := clampResponsesUsage(s.usage, s.usagePresence)
 	if err := s.usageClampNotes.note(&s.report, "usageMetadata", clamp); err != nil {
 		return err
 	}

@@ -1,12 +1,34 @@
 package transcode
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
+
+// equalJSONDocuments compares already validated JSON documents without losing
+// numeric precision or mistaking replacement characters for original text.
+// Object ordering, whitespace and equivalent number spellings do not matter.
+func equalJSONDocuments(a, b []byte) (bool, error) {
+	if bytes.Equal(a, b) {
+		return true, nil
+	}
+	if !jsonStringsDecodeLosslessly(a) || !jsonStringsDecodeLosslessly(b) {
+		return false, nil
+	}
+	var values [2]any
+	for i, raw := range [][]byte{a, b} {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&values[i]); err != nil {
+			return false, err
+		}
+	}
+	return equalJSONValues(values[0], values[1]), nil
+}
 
 // jsonStringsDecodeLosslessly checks that encoding/json can decode every
 // string in an already validated JSON document without replacing source characters.

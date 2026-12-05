@@ -878,28 +878,83 @@ func TestInteractionsThoughtsAreKeptWhole(t *testing.T) {
 func TestOversizedReasoningIsLostByName(t *testing.T) {
 	for _, d := range envelopeDirections() {
 		r := modelReply{Blocks: modelBlocksOf(modelReasoning, modelText), Stop: "end"}
-		// Too large together, though each event is within the bound of a frame.
+		// The artifact exceeds its own bound. Permit larger source frames so
+		// the loss decision is exercised even when the dialect sends the
+		// whole artifact in one event.
 		r.Blocks[0].Opaque = strings.Repeat("QUFB", maxReasoningArtifactBytes/4*6/10)
 		r.Blocks[0].Text = strings.Repeat("abcd", maxReasoningArtifactBytes/4*6/10)
-		for streamed, reply := range map[bool]string{false: d.upstream.batch(r), true: strings.Join(d.upstream.stream(r, splitHalves), "")} {
-			if streamed && d.upstream.protocol == UpstreamResponses {
-				continue // its done event holds all of it
-			}
-			path, body := d.client.request(streamed)
-			strict := func(m *Mapping) {
-				for _, f := range []Feature{FeatureAuthenticatedThinking, FeatureGeminiResponseThoughtSignature, FeatureReasoningSummary, FeatureProviderReasoningText, FeatureGeminiThoughtSignature} {
-					delete(m.LossPolicy.Allowed, f)
-				}
-			}
-			rec, _ := d.envelopeExchange(t, testReasoningCodec(t, "key"), streamed, path, body, reply, strict)
-			if got := d.assemble(rec, streamed); got.Done {
-				t.Errorf("%s stream=%v: succeeded without its reasoning", d.name(), streamed)
-			}
-			rec, _ = d.envelopeExchange(t, testReasoningCodec(t, "key"), streamed, path, body, reply, nil)
-			if got := d.assemble(rec, streamed); !got.Done || len(got.Problems) != 0 {
-				t.Errorf("%s stream=%v: refused although the loss is approved: %.300s", d.name(), streamed, rec.Body)
-			}
+		split := splitHalves
+		if d.upstream.protocol == UpstreamGemini {
+			// Each Gemini Part owns its signature. Splitting this thought
+			// would put only half its text in the signed Part, below the bound.
+			split = splitWhole
 		}
+		limits := BodyLimits{SSELineBytes: 2 << 20, SSEFrameBytes: 2 << 20}
+		for streamed, reply := range map[bool]string{false: d.upstream.batch(r), true: strings.Join(d.upstream.stream(r, split), "")} {
+			t.Run(fmt.Sprintf("%s/stream=%v", d.name(), streamed), func(t *testing.T) {
+				path, body := d.client.request(streamed)
+				rec, _ := d.envelopeExchange(t, testReasoningCodec(t, "key"), streamed, path, body, reply, requireReasoningPreservation, limits)
+				if got := d.assemble(rec, streamed); got.Done {
+					t.Fatal("succeeded without its reasoning")
+				}
+				named := false
+				for _, feature := range reasoningPreservationFeatures {
+					named = named || strings.Contains(rec.Body.String(), string(feature))
+				}
+				if !named {
+					t.Fatalf("refused without naming the reasoning loss: %.300s", rec.Body)
+				}
+				rec, _ = d.envelopeExchange(t, testReasoningCodec(t, "key"), streamed, path, body, reply, nil, limits)
+				if got := d.assemble(rec, streamed); !got.Done || len(got.Problems) != 0 {
+					t.Errorf("refused although the loss is approved: %.300s", rec.Body)
+				}
+			})
+		}
+	}
+}
+
+var reasoningPreservationFeatures = []Feature{
+	FeatureAuthenticatedThinking, FeatureGeminiResponseThoughtSignature,
+	FeatureReasoningSummary, FeatureProviderReasoningText, FeatureGeminiThoughtSignature,
+}
+
+func requireReasoningPreservation(m *Mapping) {
+	for _, feature := range reasoningPreservationFeatures {
+		delete(m.LossPolicy.Allowed, feature)
+	}
+}
+
+func TestGeminiSignedPartBoundExcludesUnsignedThoughts(t *testing.T) {
+	r := modelReply{Blocks: modelBlocksOf(modelReasoning, modelText), Stop: "end"}
+	// Combined text and signature exceed the artifact bound, but only the
+	// last half of the text belongs to the signed Part. That Part fits both
+	// the artifact bound and the default source frame bound.
+	r.Blocks[0].Opaque = strings.Repeat("QUFB", maxReasoningArtifactBytes/4*6/10)
+	r.Blocks[0].Text = strings.Repeat("abcd", maxReasoningArtifactBytes/4*6/10)
+	reply := strings.Join(encodeGeminiStream(r, splitHalves), "")
+	want := geminiReplayBlocks(t, reply, true, false)
+	next := modelReply{Blocks: modelBlocksOf(modelText), Stop: "end"}
+	for _, d := range envelopeDirections() {
+		if d.upstream.protocol != UpstreamGemini {
+			continue
+		}
+		t.Run(d.name(), func(t *testing.T) {
+			path, body := d.client.request(true)
+			rec, _ := d.envelopeExchange(t, testReasoningCodec(t, "key"), true, path, body, reply, requireReasoningPreservation)
+			if got := d.assemble(rec, true); !got.Done || len(got.Problems) != 0 {
+				t.Fatalf("refused a signed Part within the artifact bound: %.300s", rec.Body)
+			}
+			path, body = d.continuation(d.history(t, rec, true), r)
+			// Readable summaries use the usual replay loss policy; the signed
+			// Part itself must survive unchanged in the upstream request.
+			rec, received := d.envelopeExchange(t, testReasoningCodec(t, "key"), false, path, body, d.upstream.batch(next), nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("continuation refused: %.300s", rec.Body)
+			}
+			if !sameOpaque(readRequest(t, d.upstream.protocol, received), want) {
+				t.Fatal("replay changed or lost the signed Part")
+			}
+		})
 	}
 }
 

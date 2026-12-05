@@ -558,26 +558,10 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 	// Usage.
 	if resp.UsageMetadata != nil {
 		u := resp.UsageMetadata
-		deref := func(p *int64) int64 {
-			if p == nil {
-				return 0
-			}
-			return *p
-		}
-		response.Usage = CanonicalUsage{
-			InputTokens:     deref(u.PromptTokenCount) + deref(u.ToolUsePromptTokenCount),
-			CacheReadTokens: deref(u.CachedContentTokenCount),
-			OutputTokens:    deref(u.CandidatesTokenCount) + deref(u.ThoughtsTokenCount),
-			ReasoningTokens: deref(u.ThoughtsTokenCount),
-			TotalTokens:     deref(u.TotalTokenCount),
-			InputKnown:      true,
-			CacheReadKnown:  true,
-			OutputKnown:     true,
-			ReasoningKnown:  true,
-			TotalKnown:      true,
-			CacheWriteKnown: false,
-		}
-		clamp := clampCanonicalUsage(&response.Usage)
+		var clamp usageClamp
+		response.Usage, clamp = geminiUsageCounts(u).canonical(usagePresence{
+			input: true, output: true, cacheRead: true, reasoning: true, total: true,
+		})
 		if err := clamp.record(&report, "usageMetadata"); err != nil {
 			return CanonicalResponse{}, report, err
 		}

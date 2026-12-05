@@ -607,9 +607,9 @@ Behavior specifics:
 - **No SSE queue comments on Gemini paths.** The Python SDK raises on
   comment lines, so `-queue-comments` never commits a stream on a Gemini
   operation path.
-- **Client query parameters are never forwarded to a Gemini upstream** (the
-  API rejects unknown parameters); they are dropped observably under the
-  `gemini_client_query` loss. The stream operation requires `alt=sse`
+- **Client query parameters are never forwarded to a Gemini upstream**;
+  allowed parameters are dropped observably under the `gemini_client_query`
+  loss. The configured upstream base query is retained. The stream operation requires `alt=sse`
   upstream — a `:streamGenerateContent` request is rendered as
   `streamGenerateContent?alt=sse`.
 - **Field names use the camelCase JSON spelling.** A snake_case field
@@ -655,6 +655,8 @@ and deleting an interaction pass through.
 
 - **Upstream requests are stateless.** The conversation travels in `input` with
   `store:false`.
+- **Client query parameters** are dropped under the `gemini_client_query` loss,
+  just as for GenerateContent. The configured upstream base query is retained.
 - **A client's `previous_interaction_id`** resolves against the
   [continuity store](#conversation-continuity-store--transcode-continuity) when
   it is enabled, and is otherwise the `previous_response_id` loss. `store:false`
@@ -1302,10 +1304,16 @@ envelope payloads.
 - It is bound to the provider, the upstream model and the credential source. One
   that belongs elsewhere is the `authenticated_thinking` loss. So is one that
   arrives with no key configured. One that does not verify is refused with a 400.
+  The binding is a keyed digest; private credential-source configuration, such
+  as helper arguments, is not included in newly issued envelopes.
 - To rotate, put the new key first and keep the old one until conversations that
   carry it are over.
 - Envelopes never reach an upstream: conversions open or drop them and native
   routes drop them.
+
+Previously issued envelopes with a plaintext scope remain readable. Replaying
+a newly issued envelope requires a build that supports the private scope
+binding, including on every replica that may receive the next turn.
 
 ```sh
 openssl rand -base64 48 > /etc/shaper/envelope.key

@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,7 +44,9 @@ const (
 )
 
 // ReasoningScope is the upstream an artifact belongs to: another one could not
-// verify or decrypt it. Account identifies a credential without holding it.
+// verify or decrypt it. Account identifies the credential source and may hold
+// private configuration, such as a credential helper's arguments. The codec
+// exposes only a keyed binding of the scope.
 type ReasoningScope struct {
 	Provider string `json:"p"`
 	Model    string `json:"m"`
@@ -52,8 +55,12 @@ type ReasoningScope struct {
 
 // reasoningHeader precedes the artifact in an envelope.
 type reasoningHeader struct {
-	Scope ReasoningScope `json:"s"`
-	Kind  reasoningKind  `json:"k"`
+	ScopeMAC []byte        `json:"h,omitempty"`
+	Kind     reasoningKind `json:"k"`
+
+	// Scope opens envelopes issued before the scope binding was made private.
+	// New envelopes never emit it. Its outer MAC must verify before it is read.
+	Scope *ReasoningScope `json:"s,omitempty"`
 }
 
 var (
@@ -87,9 +94,24 @@ func reasoningMAC(key, sealed []byte) []byte {
 	return h.Sum(nil)
 }
 
+// reasoningScopeMAC hides private scope values without allowing offline
+// guesses of credential configuration. The domain differs from the envelope
+// MAC; length prefixes preserve arbitrary strings and field boundaries.
+func reasoningScopeMAC(key []byte, scope ReasoningScope) []byte {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte(reasoningEnvelopeMagic + "\x00scope\x00"))
+	var size [8]byte
+	for _, field := range [...]string{scope.Provider, scope.Model, scope.Account} {
+		binary.BigEndian.PutUint64(size[:], uint64(len(field)))
+		h.Write(size[:])
+		h.Write([]byte(field))
+	}
+	return h.Sum(nil)
+}
+
 // seal returns base64(magic, MAC, header, newline, artifact).
 func (c *ReasoningCodec) seal(scope ReasoningScope, kind reasoningKind, data []byte) (string, error) {
-	header, err := json.Marshal(reasoningHeader{Scope: scope, Kind: kind})
+	header, err := json.Marshal(reasoningHeader{ScopeMAC: reasoningScopeMAC(c.keys[0], scope), Kind: kind})
 	if err != nil {
 		return "", err
 	}
@@ -109,11 +131,14 @@ func (c *ReasoningCodec) open(scope ReasoningScope, token string) (reasoningKind
 		return "", nil, errInvalidReasoning
 	}
 	mac, sealed := rest[:sha256.Size], rest[sha256.Size:]
-	authentic := false
+	var signingKey []byte
 	for _, key := range c.keys {
-		authentic = authentic || hmac.Equal(mac, reasoningMAC(key, sealed))
+		if hmac.Equal(mac, reasoningMAC(key, sealed)) {
+			signingKey = key
+			break
+		}
 	}
-	if !authentic {
+	if signingKey == nil {
 		return "", nil, errInvalidReasoning
 	}
 	line, data, ok := bytes.Cut(sealed, []byte("\n"))
@@ -121,7 +146,14 @@ func (c *ReasoningCodec) open(scope ReasoningScope, token string) (reasoningKind
 	if !ok || json.Unmarshal(line, &header) != nil {
 		return "", nil, errInvalidReasoning
 	}
-	if header.Scope != scope {
+	if header.Scope != nil {
+		if header.ScopeMAC != nil {
+			return "", nil, errInvalidReasoning
+		}
+		if *header.Scope != scope {
+			return "", nil, errForeignReasoning
+		}
+	} else if !hmac.Equal(header.ScopeMAC, reasoningScopeMAC(signingKey, scope)) {
 		return "", nil, errForeignReasoning
 	}
 	return header.Kind, data, nil

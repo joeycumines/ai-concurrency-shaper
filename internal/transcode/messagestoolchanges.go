@@ -1,8 +1,6 @@
 package transcode
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -361,26 +359,7 @@ func sameMessagesFunctionDefinition(a, b CanonicalTool) (bool, error) {
 	if a.Name != b.Name || a.Description != b.Description {
 		return false, nil
 	}
-	if bytes.Equal(a.JSONSchema, b.JSONSchema) {
-		return true, nil
-	}
-	// encoding/json replaces unpaired UTF-16 surrogates and invalid UTF-8
-	// with U+FFFD. The raw schema sent upstream retains its original bytes,
-	// so equality of that lossy decoded view cannot establish an unchanged
-	// definition. Identical raw schemas already matched above; otherwise
-	// conservatively require the redefinition decision.
-	if !jsonStringsDecodeLosslessly(a.JSONSchema) || !jsonStringsDecodeLosslessly(b.JSONSchema) {
-		return false, nil
-	}
-	var values [2]any
-	for i, schema := range []json.RawMessage{a.JSONSchema, b.JSONSchema} {
-		decoder := json.NewDecoder(bytes.NewReader(schema))
-		decoder.UseNumber()
-		if err := decoder.Decode(&values[i]); err != nil {
-			return false, err
-		}
-	}
-	return equalJSONValues(values[0], values[1]), nil
+	return equalJSONDocuments(a.JSONSchema, b.JSONSchema)
 }
 
 // A message containing only these blocks carries provider tool state rather

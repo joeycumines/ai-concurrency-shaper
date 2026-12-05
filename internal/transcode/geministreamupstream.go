@@ -73,18 +73,14 @@ type geminiResponsesStreamState struct {
 	// prompt or a refusal finishReason); the terminal is then rendered as
 	// incomplete with reason content_filter, the Responses contract's
 	// representation of a filtered response.
-	refused       bool
-	heldTerminal  []ResponsesSSEEvent
-	terminalDone  bool
-	usage         *ResponsesUsage
-	usagePresence usagePresence
+	refused      bool
+	heldTerminal []ResponsesSSEEvent
+	terminalDone bool
+	usage        *ResponsesUsage
 	// usageClampNotes gates the usage-clamp notes to once per stream per
 	// key, like the chat stream state: a long stream may repeat the same
 	// arithmetic inconsistency in several chunks.
 	usageClampNotes usageClampNotes
-
-	// thought is the thought text since the last signature, which signs it.
-	thought strings.Builder
 
 	// thoughtBufs accumulates streamed thought text per reasoning item.
 	thoughtBufs map[geminiPartKey]*strings.Builder

@@ -42,7 +42,11 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	if err != nil {
 		return CanonicalResponse{}, report, interactionsWireError(err)
 	}
-	out := CanonicalResponse{ID: v.ID, Model: v.Model, Usage: interactionsUsage(v.Usage)}
+	usage, err := interactionsUsage(v.Usage, &report)
+	if err != nil {
+		return CanonicalResponse{}, report, err
+	}
+	out := CanonicalResponse{ID: v.ID, Model: v.Model, Usage: usage}
 	if out.Model == "" {
 		out.Model = context.UpstreamModel
 	}
@@ -205,25 +209,20 @@ func interactionsMetadata(v geminiinteractions.Interaction, context *ExchangeCon
 
 // interactionsUsage maps the usage, whose thought tokens are beside its output
 // tokens and whose tool-use tokens are beside its input tokens.
-func interactionsUsage(u *geminiinteractions.Usage) CanonicalUsage {
+func interactionsUsage(u *geminiinteractions.Usage, report *ConversionReport) (CanonicalUsage, error) {
 	if u == nil {
-		return CanonicalUsage{}
+		return CanonicalUsage{}, nil
 	}
-	sum := func(counts ...*int64) (total int64) {
-		for _, n := range counts {
-			if n != nil {
-				total, _ = derivedUsageTotal(total, *n)
-			}
-		}
-		return total
+	counts := geminiTokenCounts{
+		input: u.TotalInputTokens, toolInput: u.TotalToolUseTokens,
+		output: u.TotalOutputTokens, reasoning: u.TotalThoughtTokens,
+		cached: u.TotalCachedTokens, total: u.TotalTokens,
 	}
-	return CanonicalUsage{
-		InputTokens: sum(u.TotalInputTokens, u.TotalToolUseTokens), InputKnown: u.TotalInputTokens != nil,
-		OutputTokens: sum(u.TotalOutputTokens, u.TotalThoughtTokens), OutputKnown: u.TotalOutputTokens != nil,
-		CacheReadTokens: sum(u.TotalCachedTokens), CacheReadKnown: u.TotalCachedTokens != nil,
-		ReasoningTokens: sum(u.TotalThoughtTokens), ReasoningKnown: u.TotalThoughtTokens != nil,
-		TotalTokens: sum(u.TotalTokens), TotalKnown: u.TotalTokens != nil,
-	}
+	usage, clamp := counts.canonical(usagePresence{
+		input: u.TotalInputTokens != nil, output: u.TotalOutputTokens != nil,
+		cacheRead: u.TotalCachedTokens != nil, reasoning: u.TotalThoughtTokens != nil, total: u.TotalTokens != nil,
+	})
+	return usage, clamp.record(report, "usage")
 }
 
 // RenderInteractionsResponse renders a reply as an interaction. Its parts are

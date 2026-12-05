@@ -82,8 +82,16 @@ func TestContinuityPreservesOpaqueReasoning(t *testing.T) {
 				if second.Code != http.StatusOK || len(requests) != 2 {
 					t.Fatalf("continuation rejected: %s", second.Body)
 				}
-				if got := readRequest(t, direction.upstream.protocol, requests[1]); !sameOpaque(got, reply.Blocks) {
-					t.Fatalf("stored continuation changed opaque reasoning:\ngot  %+v\nwant %+v\nrequest %s", got, reply.Blocks, requests[1])
+				want := reply.Blocks
+				if direction.upstream.protocol == UpstreamGemini {
+					body := direction.upstream.batch(reply)
+					if stream {
+						body = strings.Join(direction.upstream.stream(reply, splitHalves), "")
+					}
+					want = geminiReplayBlocks(t, body, stream, false)
+				}
+				if got := readRequest(t, direction.upstream.protocol, requests[1]); !sameOpaque(got, want) {
+					t.Fatalf("stored continuation changed opaque reasoning:\ngot  %+v\nwant %+v\nrequest %s", got, want, requests[1])
 				}
 			})
 		}

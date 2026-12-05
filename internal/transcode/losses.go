@@ -92,6 +92,9 @@ const (
 	FeatureChatContentDuringToolCall Feature = "chat_content_during_tool_call"
 	FeatureChatStreamToolIndex       Feature = "chat_stream_tool_index_missing"
 	FeatureChatStreamObject          Feature = "chat_stream_object_missing"
+	// InteractionsTerminalSteps records complete output first supplied in the
+	// terminal resource, after its streamed prefix has been reconciled.
+	FeatureInteractionsTerminalSteps Feature = "interactions_terminal_steps"
 	// AgentContextOutput and GeminiInlineText are notes too: the content keeps
 	// its bytes and its authority in another shape.
 	FeatureAgentContextOutput Feature = "agent_context_output"
@@ -345,9 +348,8 @@ const (
 	// retrieval). Dropping them changes what the model can do, so the loss is
 	// not a default.
 	FeatureGeminiProviderTools Feature = "gemini_provider_tools"
-	// GeminiClientQuery covers a client query parameter on a Gemini-bound
-	// route that the Gemini GenerateContent API does not accept: it is
-	// dropped and the drop is logged.
+	// GeminiClientQuery covers a client query parameter with no mapping to a
+	// GenerateContent or Interactions upstream: it is dropped and logged.
 	FeatureGeminiClientQuery Feature = "gemini_client_query"
 	// GeminiThoughtSignaturePlaceholder covers the documented
 	// skip_thought_signature_validator placeholder sent on the first
@@ -481,7 +483,7 @@ var lossRegistry = []lossEntry{
 	{FeatureGeminiThoughtSignature, "Gemini thought summaries and thought signatures cannot be replayed to another provider and are dropped"},
 	{FeatureGeminiPartMetadata, "Gemini per-part metadata (mediaResolution, mediaProcessing, partMetadata) cannot be reproduced in the target request"},
 	{FeatureGeminiProviderTools, "Gemini provider-executed tools (code execution, search, URL context, maps, computer use, MCP servers, retrieval) cannot be reproduced and dropping them changes what the model can do"},
-	{FeatureGeminiClientQuery, "a client query parameter on a Gemini-bound route that the Gemini GenerateContent API does not accept is not forwarded"},
+	{FeatureGeminiClientQuery, "a client query parameter with no mapping to a GenerateContent or Interactions upstream is not forwarded"},
 	{FeatureGeminiThoughtSignaturePlaceholder, "no stored thought signature exists for this function call, so the documented skip_thought_signature_validator placeholder is sent to Gemini"},
 	{FeatureGeminiCandidateCollapse, "the Gemini response carried multiple candidates and only the lowest index can be represented in the target response"},
 	{FeatureGeminiSafetyMetadata, "Gemini safety ratings (prompt feedback and per-candidate) cannot be reproduced in the target response"},
