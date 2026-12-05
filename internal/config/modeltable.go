@@ -23,6 +23,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
@@ -48,10 +50,11 @@ import (
 // The first '=' splits the surrogate@provider left side from the wire id and
 // facts; the first '@' splits the surrogate from the provider; the first ';'
 // splits the wire id from the facts; '+' joins list values. A wire id is the
-// upstream provider's own model identifier, so it is opaque to the shaper:
-// no charset or length restriction applies (ids like
-// "~recursive/flint-latest:free" pass through verbatim), and the only
-// character it cannot carry is ';', which by construction starts the facts.
+// upstream provider's own model identifier, so it is opaque to the shaper: no
+// punctuation allowlist or length limit applies (ids like
+// "~recursive/flint-latest:free" pass through verbatim). It must still be a
+// non-empty, non-whitespace-only valid UTF-8 string free of control
+// characters, and it cannot carry ';' because that starts the facts.
 // Surrogates and providers are restricted to letters, digits, '.', '_' and '-'
 // so a catalog-emitted identifier can never collide with a separator.
 //
@@ -111,8 +114,8 @@ func parseModelTableEntry(raw string) (modelTableEntry, error) {
 	if provider == "" {
 		return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: empty provider", raw)
 	}
-	if wire == "" {
-		return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: empty wire id", raw)
+	if err := validateModelTableWire(raw, wire); err != nil {
+		return modelTableEntry{}, err
 	}
 	if !validModelTableSurrogate(surrogate) {
 		return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: invalid surrogate %q: want 1-128 chars of [A-Za-z0-9._-]", raw, surrogate)
@@ -128,7 +131,7 @@ func parseModelTableEntry(raw string) (modelTableEntry, error) {
 	seen := make(map[string]struct{}, 4)
 	for segment := range strings.SplitSeq(facts, ";") {
 		key, _, _ := strings.Cut(segment, "=")
-		if segment == "" || hasControlByte(segment) ||
+		if segment == "" || hasControlRune(segment) ||
 			(strings.TrimSpace(segment) != segment && strings.TrimSpace(key) != "description") {
 			return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: empty fact", raw)
 		}
@@ -201,6 +204,9 @@ func parseModelTableEntry(raw string) (modelTableEntry, error) {
 			value = strings.TrimSpace(value)
 			if !hasValue || value == "" {
 				return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: empty description", raw)
+			}
+			if !utf8.ValidString(value) {
+				return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: invalid description: must be valid UTF-8", raw)
 			}
 			if len(value) > modelTableMaxDescriptionLen {
 				return modelTableEntry{}, fmt.Errorf(
@@ -337,14 +343,31 @@ func parseModelTableTags(raw, value string) ([]string, error) {
 	return parts, nil
 }
 
-// hasControlByte reports whether s contains an ASCII control byte.
-func hasControlByte(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] == 0x7f {
-			return true
-		}
+// hasControlRune reports whether s contains any control character: ASCII
+// C0/DEL as well as the Unicode C1 range (U+0080-U+009F, including U+009B
+// CSI), so terminal escape sequences cannot ride a fact or wire id into a
+// startup log line.
+func hasControlRune(s string) bool {
+	return strings.IndexFunc(s, unicode.IsControl) >= 0
+}
+
+// validateModelTableWire enforces structural hygiene on an opaque upstream
+// wire id without imposing a punctuation allowlist or length limit: it must be
+// valid UTF-8 (so JSON serialization forwards it verbatim instead of
+// silently substituting U+FFFD), free of control characters (which would
+// inject into the unquoted ModelTableSummary log line and break HTTP URLs at
+// request time), and not whitespace-only.
+func validateModelTableWire(raw, wire string) error {
+	if !utf8.ValidString(wire) {
+		return fmt.Errorf("invalid -model-table %q: invalid wire id %q: must be valid UTF-8", raw, wire)
 	}
-	return false
+	if hasControlRune(wire) {
+		return fmt.Errorf("invalid -model-table %q: invalid wire id %q: must not contain control characters", raw, wire)
+	}
+	if strings.TrimSpace(wire) == "" {
+		return fmt.Errorf("invalid -model-table %q: empty wire id", raw)
+	}
+	return nil
 }
 
 func validModelTableSurrogate(s string) bool {

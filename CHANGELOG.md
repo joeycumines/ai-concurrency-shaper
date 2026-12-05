@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Fixed
 
-- `-model-table` wire ids are no longer charset- or length-restricted: the wire id is the upstream provider's own model identifier, opaque to the shaper, so ids such as `~recursive/flint-latest:free` that an upstream serves are forwarded verbatim instead of failing startup. Only an empty wire id remains an error, and `;` still cannot appear in a wire id because it starts the facts.
+- `-model-table` wire ids are no longer charset- or length-restricted: the wire id is the upstream provider's own model identifier, opaque to the shaper, so ids such as `~recursive/flint-latest:free` that an upstream serves are forwarded verbatim instead of failing startup. A wire id must still be a non-empty, non-whitespace-only valid UTF-8 string without control characters (preventing silent U+FFFD corruption in JSON bodies and control-character injection in startup logs), and `;` still cannot appear in a wire id because it starts the facts.
 
 ## [0.9.3] - 2026-11-27
 
