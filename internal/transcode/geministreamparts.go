@@ -65,12 +65,12 @@ func (s *geminiResponsesStreamState) convertPart(
 		return events, nil
 	}
 
-	if part.Text == nil || (thought && *part.Text == "") {
+	if part.Text == nil || (thought && *part.Text == "") || (*part.Text == "" && hasNonCallSignature(part)) {
 		// A signature-only part, or an empty thought (the empty-delta short
 		// circuit in emitThoughtText applies), carries no payload and emits
 		// nothing, and records no reasoning note or loss for an encoding that
 		// produced nothing.
-		return nil, s.losePartModifiers(part, path, metadataPath, partMetadata)
+		return s.finishPart(nil, part, path, metadataPath, partMetadata)
 	}
 	if thought {
 		// Same capability rules as the non-streaming decode: thought text is
@@ -97,7 +97,7 @@ func (s *geminiResponsesStreamState) convertPart(
 			if err := s.loseThought(path); err != nil {
 				return nil, err
 			}
-			return nil, s.losePartModifiers(part, path, metadataPath, partMetadata)
+			return s.finishPart(nil, part, path, metadataPath, partMetadata)
 		}
 		// The thought note follows the committed encoding and precedes the
 		// part's modifier losses, the order the non-streaming decode records
@@ -123,20 +123,68 @@ func (s *geminiResponsesStreamState) convertPart(
 				return nil, err
 			}
 		}
-		if err := s.losePartModifiers(part, path, metadataPath, partMetadata); err != nil {
-			return nil, err
-		}
-		return events, nil
+		return s.finishPart(events, part, path, metadataPath, partMetadata)
 	}
 
 	events, err := s.emitTextDelta(*part.Text)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.losePartModifiers(part, path, metadataPath, partMetadata); err != nil {
-		return nil, err
+	return s.finishPart(events, part, path, metadataPath, partMetadata)
+}
+
+// finishPart carries the part's signature where envelopes are configured and
+// records what else of the part is lost.
+func (s *geminiResponsesStreamState) finishPart(
+	events []ResponsesSSEEvent, part geminigeneratecontent.Part, path, metadataPath string, partMetadata bool,
+) ([]ResponsesSSEEvent, error) {
+	if hasNonCallSignature(part) {
+		// Each streamed Part owns its signature, including a signature-only
+		// Part. Text from earlier unsigned Parts is display content, not part
+		// of this artifact, even when the Parts share a thought text run.
+		sealed, ok, err := s.sealSignature(reasoningGeminiPart, geminiPartSignature(part, s.capabilities))
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return append(events, sealed...), s.losePartMetadata(partMetadata, metadataPath)
+		}
 	}
-	return events, nil
+	return events, s.losePartModifiers(part, path, metadataPath, partMetadata)
+}
+
+// sealSignature emits a reasoning item that carries the signature, or reports
+// false when envelopes are not configured.
+func (s *geminiResponsesStreamState) sealSignature(kind reasoningKind, signed geminiSignature) ([]ResponsesSSEEvent, bool, error) {
+	raw, err := json.Marshal(signed)
+	if err != nil {
+		return nil, false, err
+	}
+	return s.sealArtifact(kind, raw)
+}
+
+// sealArtifact emits a reasoning item that carries an artifact.
+func (s *geminiResponsesStreamState) sealArtifact(kind reasoningKind, raw []byte) ([]ResponsesSSEEvent, bool, error) {
+	token, ok := s.ctx.sealReasoning(kind, raw)
+	if !ok {
+		return nil, false, nil
+	}
+	if err := s.chargeTotal(len(token), "reasoning envelope"); err != nil {
+		return nil, false, err
+	}
+	if err := s.budget.addItem(); err != nil {
+		return nil, false, s.wireError(err)
+	}
+	events := s.startEvents()
+	events = append(events, s.closeOpenMessage()...)
+	events = append(events, s.closeOpenReasoning()...)
+	outputIndex := int64(len(s.items))
+	item := sealedReasoningItem(s.ctx.IDs.New("rs_"), token)
+	s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, item: item, openPartIndex: -1})
+	return append(events,
+		s.builder.OutputItemAdded(outputIndex, item),
+		s.builder.OutputItemDone(outputIndex, item),
+	), true, nil
 }
 
 // partMetadataPath names the first part modifier the non-streaming decode
@@ -178,7 +226,7 @@ func (s *geminiResponsesStreamState) decidePartLosses(
 	}
 	// The order matches the non-streaming decode, so both name the same
 	// feature when more than one is refused.
-	if hasNonCallSignature(part) {
+	if hasNonCallSignature(part) && !s.ctx.sealsReasoning() {
 		if err := s.policy.refusal(FeatureGeminiResponseThoughtSignature, path+".thoughtSignature"); err != nil {
 			return err
 		}
@@ -304,7 +352,6 @@ func (s *geminiResponsesStreamState) convertFunctionCall(
 	if err := s.budget.addToolCall(); err != nil {
 		return nil, s.wireError(err)
 	}
-	outputIndex := int64(len(s.items))
 	itemID := s.ctx.IDs.New("fc_")
 	if callID == "" {
 		callID = s.ctx.IDs.New("gcall_")
@@ -341,6 +388,45 @@ func (s *geminiResponsesStreamState) convertFunctionCall(
 	}
 	events := s.closeOpenMessage()
 	events = append(events, s.closeOpenReasoning()...)
+	if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
+		sealed, _, err := s.sealSignature(reasoningGeminiCall, geminiSignature{Signature: *part.ThoughtSignature, CallID: callID})
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, sealed...)
+	}
+	// Queue the thought signature for the next turn, keyed by the
+	// client-visible call id; commitCall writes it once the call succeeds.
+	if part.ThoughtSignature != nil && *part.ThoughtSignature != "" &&
+		s.ctx.GeminiSignatures != nil {
+		s.pendingSignatures = append(s.pendingSignatures, pendingSignature{
+			callID:    callID,
+			signature: *part.ThoughtSignature,
+		})
+	}
+	return append(events, s.callItem(itemID, callID, name, namespace, args)...), nil
+}
+
+// emitCall emits a complete call under the client's name for its tool.
+func (s *geminiResponsesStreamState) emitCall(callID, flatName, args string) ([]ResponsesSSEEvent, error) {
+	if err := s.budget.addItem(); err != nil {
+		return nil, s.wireError(err)
+	}
+	if err := s.budget.addToolCall(); err != nil {
+		return nil, s.wireError(err)
+	}
+	name, namespace := s.ctx.ToolNames.clientCallName(flatName)
+	if err := s.chargeTotal(len(callID)+len(name)+len(namespace), "tool-call identity"); err != nil {
+		return nil, err
+	}
+	events := s.closeOpenMessage()
+	events = append(events, s.closeOpenReasoning()...)
+	return append(events, s.callItem(s.ctx.IDs.New("fc_"), callID, name, namespace, args)...), nil
+}
+
+// callItem appends a completed call item and announces it.
+func (s *geminiResponsesStreamState) callItem(itemID, callID, name, namespace, args string) []ResponsesSSEEvent {
+	outputIndex := int64(len(s.items))
 	item := &ResponsesFunctionCallOutputItem{
 		ID:        itemID,
 		Type:      "function_call",
@@ -351,26 +437,17 @@ func (s *geminiResponsesStreamState) convertFunctionCall(
 		Namespace: namespace,
 	}
 	s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, item: item})
-	// Queue the thought signature for the next turn, keyed by the
-	// client-visible call id; commitCall writes it once the call succeeds.
-	if part.ThoughtSignature != nil && *part.ThoughtSignature != "" &&
-		s.ctx.GeminiSignatures != nil {
-		s.pendingSignatures = append(s.pendingSignatures, pendingSignature{
-			callID:    callID,
-			signature: *part.ThoughtSignature,
-		})
-	}
 	// The added event announces the call in progress with empty arguments,
 	// which then arrive through the delta, as on every other stream path.
 	added := *item
 	added.Status = ResponsesItemInProgress
 	added.Arguments = ""
-	return append(events,
+	return []ResponsesSSEEvent{
 		s.builder.OutputItemAdded(outputIndex, &added),
 		s.builder.FunctionArgumentsDelta(itemID, outputIndex, args),
 		s.builder.FunctionArgumentsDone(itemID, outputIndex, args),
 		s.builder.OutputItemDone(outputIndex, item),
-	), nil
+	}
 }
 
 // appendRefusal adds a refusal content part to the open message item, opening

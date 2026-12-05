@@ -68,9 +68,33 @@ type FunctionResponse struct {
 	ID           string          `json:"id,omitempty"`
 	Name         string          `json:"name,omitempty"`
 	Response     json.RawMessage `json:"response,omitempty"`
-	Parts        json.RawMessage `json:"parts,omitempty"`
 	Scheduling   *string         `json:"scheduling,omitempty"`
 	WillContinue *bool           `json:"willContinue,omitempty"`
+
+	// Parts holds media that belongs to the response.
+	Parts []FunctionResponsePart `json:"parts,omitempty"`
+}
+
+// FunctionResponsePart is one media part of a function response (discovery
+// revision 20261126). The response object may refer to it by display name with
+// {"$ref": name}.
+type FunctionResponsePart struct {
+	InlineData *Blob                     `json:"inlineData,omitempty"`
+	FileData   *FunctionResponseFileData `json:"fileData,omitempty"`
+
+	VideoMetadata       json.RawMessage `json:"videoMetadata,omitempty"`
+	AudioMetadata       json.RawMessage `json:"audioMetadata,omitempty"`
+	DocumentMetadata    json.RawMessage `json:"documentMetadata,omitempty"`
+	SpreadsheetMetadata json.RawMessage `json:"spreadsheetMetadata,omitempty"`
+	MediaResolution     json.RawMessage `json:"mediaResolution,omitempty"`
+	MediaProcessing     *string         `json:"mediaProcessing,omitempty"`
+}
+
+// FunctionResponseFileData is a file reference inside a function response.
+type FunctionResponseFileData struct {
+	MimeType    string `json:"mimeType,omitempty"`
+	FileURI     string `json:"fileUri,omitempty"`
+	DisplayName string `json:"displayName,omitempty"`
 }
 
 // UnmarshalJSON decodes a part strictly, so an unknown member is rejected on

@@ -132,110 +132,8 @@ func RenderGeminiRequest(
 
 	out := geminiRenderRequest{}
 
-	// System/developer turns concatenate into one systemInstruction with one
-	// text part per canonical text part, in order. The position and role
-	// decisions are taken per turn through the helpers every other renderer
-	// uses, so this target cannot drift: a system turn after dialog takes the
-	// mid_conversation_system position decision, a developer turn takes the
-	// developer_role decision, and several contributing turns take the shared
-	// join decision.
-	var systemParts []geminiRenderPart
-	var contributing []int
-	sawClientDialog := false
-	// sawRetainedDialog tracks dialog turns the continuity store
-	// reconstructed. A request-side gate polices CLIENT input, so a position
-	// the client's own request never created must not be charged to it: a
-	// client system turn physically following retained dialog is still the
-	// client's own leading instruction.
-	sawRetainedDialog := false
-	for i, turn := range request.Turns {
-		if turn.Role != CanonicalSystem && turn.Role != CanonicalDeveloper {
-			if i < request.RetainedTurns {
-				sawRetainedDialog = true
-			} else {
-				sawClientDialog = true
-			}
-			continue
-		}
-		path := fmt.Sprintf("turns[%d]", i)
-		retained := i < request.RetainedTurns
-		midDialog := sawClientDialog
-		if retained {
-			midDialog = sawRetainedDialog || sawClientDialog
-		}
-		// Render the turn's parts FIRST: a turn whose parts all took a drop
-		// decision contributes nothing, so it occupies no position and takes
-		// no role decision. Charging before knowing the contribution would
-		// bill the client for a move that never happened.
-		var turnParts []geminiRenderPart
-		for j, part := range turn.Parts {
-			partPath := fmt.Sprintf("%s.parts[%d]", path, j)
-			switch p := part.(type) {
-			case CanonicalText:
-				// An empty text part carries no bytes; emitting it would put an
-				// empty prompt part on the wire for content the client never
-				// wrote.
-				if p.Text == "" {
-					continue
-				}
-				turnParts = append(turnParts, geminiRenderPart{Text: new(p.Text)})
-			case CanonicalThinkingPart:
-				// Marker-signature thinking is proxy-synthesized and scrubbed
-				// before upstream rendering; a real signature is refused
-				// centrally by ValidateCanonicalRequest. Either way nothing
-				// renders, in every turn role.
-				continue
-			default:
-				if err := report.Lose(
-					policy,
-					FeatureSystemNonTextContent,
-					partPath,
-					"non-text system prompt content cannot be expressed in Gemini's text-only systemInstruction",
-				); err != nil {
-					return nil, report, err
-				}
-			}
-		}
-		if len(turnParts) == 0 {
-			continue
-		}
-		if midDialog {
-			if err := chargePosition(
-				request,
-				i,
-				FeatureMidConversationSystem,
-				path,
-				"a system turn after a dialog turn still moves into systemInstruction; its position is lost",
-				&report,
-				policy,
-			); err != nil {
-				return nil, report, err
-			}
-		}
-		if turn.Role == CanonicalDeveloper {
-			if err := chargePosition(
-				request,
-				i,
-				FeatureDeveloperRole,
-				path,
-				"Gemini's systemInstruction is role-neutral; the developer-role distinction is lost",
-				&report,
-				policy,
-			); err != nil {
-				return nil, report, err
-			}
-		}
-		systemParts = append(systemParts, turnParts...)
-		contributing = append(contributing, i)
-	}
-	if err := chargeSystemTurnJoin(
-		request,
-		contributing,
-		"systemInstruction",
-		"multiple system turns consolidate into one Gemini systemInstruction",
-		&report,
-		policy,
-	); err != nil {
+	systemParts, err := geminiSystemParts(request, policy, &report)
+	if err != nil {
 		return nil, report, err
 	}
 	if len(systemParts) > 0 {
@@ -277,7 +175,7 @@ func RenderGeminiRequest(
 		}
 		content := geminiRenderContent{Role: role}
 		isCurrentModel := role == "model" && i >= currentTurn
-		placeholderUsed := false
+		firstCall := true
 		for j, part := range turn.Parts {
 			path := fmt.Sprintf("turns[%d].parts[%d]", i, j)
 			switch p := part.(type) {
@@ -299,6 +197,27 @@ func RenderGeminiRequest(
 				// that inspects turn parts (the artifact gate covers
 				// request.Artifacts).
 				continue
+			case CanonicalReasoning:
+				var signed geminiSignature
+				if err := json.Unmarshal(p.Data, &signed); err != nil {
+					return nil, report, fmt.Errorf("%s: %w", path, errInvalidReasoning)
+				}
+				if signed.TextInContent {
+					parts, matched := consumeGeminiTextSuffix(content.Parts, derefString(signed.Text))
+					if !matched {
+						if err := report.Lose(policy, FeatureAuthenticatedThinking, path,
+							"the signed part's text no longer matches the replayed content"); err != nil {
+							return nil, report, err
+						}
+						continue
+					}
+					content.Parts = parts
+				}
+				rendered := geminiRenderPart{Text: signed.Text, ThoughtSignature: &signed.Signature}
+				if signed.Thought {
+					rendered.Thought = new(true)
+				}
+				content.Parts = append(content.Parts, rendered)
 			case CanonicalImage:
 				if p.URL != "" {
 					if err := report.Lose(
@@ -360,13 +279,17 @@ func RenderGeminiRequest(
 				// Thought-signature rules (§13.3): a stored signature wins;
 				// otherwise the first functionCall of each current-turn model
 				// content gets the documented placeholder.
-				if context != nil && context.GeminiSignatures != nil {
+				if p.ThoughtSignature != "" {
+					part.ThoughtSignature = new(p.ThoughtSignature)
+				} else if context != nil && context.GeminiSignatures != nil {
 					if sig, ok := context.GeminiSignatures.Get(context.GeminiSignatureScope, p.CallID); ok {
 						part.ThoughtSignature = new(sig)
 					}
 				}
-				if part.ThoughtSignature == nil && isCurrentModel && !placeholderUsed {
-					placeholderUsed = true
+				// Only the first call of a model content is signed.
+				needsSignature := firstCall
+				firstCall = false
+				if part.ThoughtSignature == nil && isCurrentModel && needsSignature {
 					if err := report.Lose(
 						policy,
 						FeatureGeminiThoughtSignaturePlaceholder,
@@ -542,6 +465,126 @@ func RenderGeminiRequest(
 		out.GenerationConfig = gen
 	}
 
+	if err := geminiControlLosses(request, policy, &report); err != nil {
+		return nil, report, err
+	}
+
+	body, err := json.Marshal(out)
+	if err != nil {
+		return nil, report, err
+	}
+	return body, report, nil
+}
+
+// geminiSystemParts renders the system and developer turns for a target with
+// one system instruction. They concatenate into one text part per canonical
+// text part, in order. The position and role decisions are taken per turn
+// through the helpers every other renderer uses.
+func geminiSystemParts(request CanonicalRequest, policy LossPolicy, report *ConversionReport) ([]geminiRenderPart, error) {
+	var systemParts []geminiRenderPart
+	var contributing []int
+	sawClientDialog := false
+	// sawRetainedDialog tracks dialog turns the continuity store
+	// reconstructed. A request-side gate polices CLIENT input, so a position
+	// the client's own request never created must not be charged to it: a
+	// client system turn physically following retained dialog is still the
+	// client's own leading instruction.
+	sawRetainedDialog := false
+	for i, turn := range request.Turns {
+		if turn.Role != CanonicalSystem && turn.Role != CanonicalDeveloper {
+			if i < request.RetainedTurns {
+				sawRetainedDialog = true
+			} else {
+				sawClientDialog = true
+			}
+			continue
+		}
+		path := fmt.Sprintf("turns[%d]", i)
+		retained := i < request.RetainedTurns
+		midDialog := sawClientDialog
+		if retained {
+			midDialog = sawRetainedDialog || sawClientDialog
+		}
+		// Render the turn's parts FIRST: a turn whose parts all took a drop
+		// decision contributes nothing, so it occupies no position and takes
+		// no role decision. Charging before knowing the contribution would
+		// bill the client for a move that never happened.
+		var turnParts []geminiRenderPart
+		for j, part := range turn.Parts {
+			partPath := fmt.Sprintf("%s.parts[%d]", path, j)
+			switch p := part.(type) {
+			case CanonicalText:
+				// An empty text part carries no bytes; emitting it would put an
+				// empty prompt part on the wire for content the client never
+				// wrote.
+				if p.Text == "" {
+					continue
+				}
+				turnParts = append(turnParts, geminiRenderPart{Text: new(p.Text)})
+			case CanonicalThinkingPart:
+				// Marker-signature thinking is proxy-synthesized and scrubbed
+				// before upstream rendering; a real signature is refused
+				// centrally by ValidateCanonicalRequest. Either way nothing
+				// renders, in every turn role.
+				continue
+			default:
+				if err := report.Lose(
+					policy,
+					FeatureSystemNonTextContent,
+					partPath,
+					"non-text system prompt content cannot be expressed in Gemini's text-only systemInstruction",
+				); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if len(turnParts) == 0 {
+			continue
+		}
+		if midDialog {
+			if err := chargePosition(
+				request,
+				i,
+				FeatureMidConversationSystem,
+				path,
+				"a system turn after a dialog turn still moves into systemInstruction; its position is lost",
+				report,
+				policy,
+			); err != nil {
+				return nil, err
+			}
+		}
+		if turn.Role == CanonicalDeveloper {
+			if err := chargePosition(
+				request,
+				i,
+				FeatureDeveloperRole,
+				path,
+				"Gemini's systemInstruction is role-neutral; the developer-role distinction is lost",
+				report,
+				policy,
+			); err != nil {
+				return nil, err
+			}
+		}
+		systemParts = append(systemParts, turnParts...)
+		contributing = append(contributing, i)
+	}
+	if err := chargeSystemTurnJoin(
+		request,
+		contributing,
+		"systemInstruction",
+		"multiple system turns consolidate into one Gemini systemInstruction",
+		report,
+		policy,
+	); err != nil {
+		return nil, err
+	}
+	return systemParts, nil
+}
+
+// geminiControlLosses decides the controls no Google request expresses.
+func geminiControlLosses(request CanonicalRequest, policy LossPolicy, report *ConversionReport) error {
 	// Metadata and request-side reasoning have no Gemini request field that
 	// means the same thing. The reasoning decision is per ARM, because the arms
 	// carry different intents: "adaptive" delegates the decision to the model,
@@ -556,7 +599,7 @@ func RenderGeminiRequest(
 			"metadata",
 			"request metadata is not forwarded because the target provider does not accept it",
 		); err != nil {
-			return nil, report, err
+			return err
 		}
 	}
 	if request.Thinking != nil {
@@ -567,7 +610,7 @@ func RenderGeminiRequest(
 				"thinking.display",
 				"the thinking display preference cannot be reproduced by a Gemini request",
 			); err != nil {
-				return nil, report, err
+				return err
 			}
 		}
 		switch request.Thinking.Type {
@@ -579,7 +622,7 @@ func RenderGeminiRequest(
 				"thinking",
 				"adaptive thinking maps to the absence of thinkingConfig: Gemini's own default IS the delegated decision",
 			); err != nil {
-				return nil, report, err
+				return err
 			}
 		case "enabled", "disabled", "between_tools":
 			// A budget, an explicit no-thinking, or the between-tools shape is
@@ -591,14 +634,41 @@ func RenderGeminiRequest(
 				"thinking",
 				"request-side reasoning controls cannot be reproduced in a Gemini request (thinkingConfig is not mapped)",
 			); err != nil {
-				return nil, report, err
+				return err
 			}
 		}
 	}
+	return nil
+}
 
-	body, err := json.Marshal(out)
-	if err != nil {
-		return nil, report, err
+// consumeGeminiTextSuffix removes the visible copy of a signed part's text.
+// Clients may concatenate adjacent text parts or split a text into fragments;
+// match the exact suffix across either shape, without crossing a signed part,
+// a thought, or another content kind. A mismatch leaves the content untouched.
+func consumeGeminiTextSuffix(parts []geminiRenderPart, text string) ([]geminiRenderPart, bool) {
+	end := len(parts)
+	for text != "" && end > 0 {
+		part := parts[end-1]
+		if part.Text == nil || part.ThoughtSignature != nil || part.Thought != nil {
+			return parts, false
+		}
+		visible := *part.Text
+		if len(visible) > len(text) {
+			if !strings.HasSuffix(visible, text) {
+				return parts, false
+			}
+			part.Text = new(visible[:len(visible)-len(text)])
+			parts[end-1] = part
+			return parts[:end], true
+		}
+		if !strings.HasSuffix(text, visible) {
+			return parts, false
+		}
+		text = text[:len(text)-len(visible)]
+		end--
 	}
-	return body, report, nil
+	if text != "" {
+		return parts, false
+	}
+	return parts[:end], true
 }

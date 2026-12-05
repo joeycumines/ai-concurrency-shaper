@@ -519,7 +519,8 @@ func (f *responsesStreamFSM) reasoningAdded(event ResponseReasoningSummaryPartAd
 	if err != nil {
 		return err
 	}
-	if item.reasoning != reasoningNone {
+	// A reasoning item has any number of summary parts, one after another.
+	if item.reasoning != reasoningNone && item.reasoning != reasoningPartDone {
 		return upstreamWireError(UpstreamResponses, http.StatusOK, fmt.Errorf(
 			"duplicate reasoning summary part for %q",
 			event.ItemID,
@@ -612,20 +613,41 @@ func (f *responsesStreamFSM) terminalEvent(envelope ResponseEnvelope, wantStatus
 	}
 	// 14: terminal SUCCESS while any item is open. Failed (abort) terminals
 	// accept open items (an upstream abort may cut the stream at any point);
-	// the render machine additionally rejects open items at its incomplete
-	// terminal itself, so net enforcement holds there too.
+	// both render machines additionally reject open items at an incomplete
+	// terminal (gateTerminalEnvelope for Messages, terminalChunk for Gemini),
+	// so net enforcement holds there too.
 	if wantStatus == "completed" {
-		for itemID, item := range f.items {
-			if item.itemPhase != itemPhaseDone {
-				return upstreamWireError(UpstreamResponses, http.StatusOK, fmt.Errorf(
-					"terminal event while item %q is still open (missing output_item.done)",
-					itemID,
-				))
-			}
+		if itemID := f.firstOpenItem(); itemID != "" {
+			return upstreamWireError(UpstreamResponses, http.StatusOK, fmt.Errorf(
+				"terminal event while item %q is still open (missing output_item.done)",
+				itemID,
+			))
 		}
 	}
 	f.terminal = true
 	return nil
+}
+
+// firstOpenItem returns the id of the output item with the lowest output index
+// that was announced but never closed by output_item.done, or "" when every
+// observed item is closed. It is
+// shared by the FSM's completed-terminal check and by render machines that must
+// enforce the same bracket rule at an incomplete terminal (validation class 14).
+// Reasoning items auto-register as itemPhaseDone at their first summary event:
+// an unterminated reasoning summary is an observable capability loss on the
+// render side, not an open-item bracket violation, so it is deliberately not
+// reported here.
+func (f *responsesStreamFSM) firstOpenItem() string {
+	var first string
+	for itemID, item := range f.items {
+		if item.itemPhase == itemPhaseDone {
+			continue
+		}
+		if first == "" || item.outputIndex < f.items[first].outputIndex {
+			first = itemID
+		}
+	}
+	return first
 }
 
 // messageItem resolves a message item for part events (6/13: unknown,

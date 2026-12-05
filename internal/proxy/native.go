@@ -64,7 +64,7 @@ func (r NativeRoute) Validate() error {
 		)
 	}
 	switch r.Protocol {
-	case transcode.NativeResponses, transcode.NativeMessages, transcode.NativeChat:
+	case transcode.NativeResponses, transcode.NativeMessages, transcode.NativeChat, transcode.NativeInteractions:
 		if strings.ContainsAny(r.RouteKey.Path, "{}") {
 			return fmt.Errorf(
 				"native route %s %s: route path %q contains a template placeholder; only gemini routes accept {model}",
@@ -79,7 +79,7 @@ func (r NativeRoute) Validate() error {
 			return err
 		}
 	default:
-		return fmt.Errorf("unknown native protocol %q (want responses, messages, chat, or gemini)", r.Protocol)
+		return fmt.Errorf("unknown native protocol %q (want responses, messages, chat, gemini, or interactions)", r.Protocol)
 	}
 	if len(r.ModelMap.Exact) == 0 &&
 		(!r.ModelMap.AllowIdentity || r.ModelMap.RequireExplicitMap) {
@@ -96,10 +96,10 @@ func (r NativeRoute) Validate() error {
 	// depth for a library caller.
 	for clientModel, m := range r.ModelMap.Exact {
 		switch m.Via {
-		case "", transcode.NativeResponses, transcode.NativeMessages, transcode.NativeChat, transcode.NativeGemini:
+		case "", transcode.NativeResponses, transcode.NativeMessages, transcode.NativeChat, transcode.NativeGemini, transcode.NativeInteractions:
 		default:
 			return fmt.Errorf(
-				"native route %s %s: model %q declares unknown native dialect %q (want responses, messages, chat, or gemini)",
+				"native route %s %s: model %q declares unknown native dialect %q (want responses, messages, chat, gemini, or interactions)",
 				r.RouteKey.Method, r.RouteKey.Path, clientModel, m.Via,
 			)
 		}
@@ -245,7 +245,7 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 	// the URL is journaled and logged, so a query credential must never pass.
 	// The scan runs over the raw query (HasQueryCredential case-folds names
 	// and also sees pairs that url.ParseQuery would silently drop).
-	if nr.Protocol == transcode.NativeGemini && transcode.HasQueryCredential(r.URL.RawQuery) {
+	if (nr.Protocol == transcode.NativeGemini || nr.Protocol == transcode.NativeInteractions) && transcode.HasQueryCredential(r.URL.RawQuery) {
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest,
 			"API keys must not be sent in the query string; use the X-Goog-Api-Key header")
 		return r, nativeError
@@ -388,6 +388,7 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
 		return r, nativeError
 	}
+	out = transcode.ScrubNativeReasoning(nr.Protocol, out)
 	if int64(len(out)) > limits.DecodedRequestBytes {
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusRequestEntityTooLarge, "request body too large")
 		return r, nativeError
@@ -528,6 +529,7 @@ func (p *Proxy) nativeGeminiServe(
 		}
 		finalBody = rewritten
 	}
+	finalBody = transcode.ScrubNativeReasoning(nr.Protocol, finalBody)
 	// The decoded-body bound applies to the final forwarded body in both
 	// branches, exactly as the other native dialects enforce it after their
 	// rewrite: the accepted-request read above bounds a different limit.
@@ -775,6 +777,8 @@ func writeNativeDialectError(w http.ResponseWriter, r *http.Request, protocol tr
 		target = transcode.ClientMessages
 	case transcode.NativeGemini:
 		target = transcode.ClientGemini
+	case transcode.NativeInteractions:
+		target = transcode.ClientInteractions
 	}
 	{
 		// Set regardless of an earlier write: under the SSE queue comments the

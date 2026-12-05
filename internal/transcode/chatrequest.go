@@ -35,6 +35,7 @@ func RenderChatRequest(
 		MaxCompletionTokens: request.MaxOutputTokens,
 		Stream:              new(request.Stream),
 		N:                   new(1),
+		Store:               context.storagePreference(),
 	}
 	if len(request.Metadata) > 0 {
 		if !capabilities.Metadata {
@@ -69,7 +70,6 @@ func RenderChatRequest(
 	}
 	if echo != nil {
 		out.User = echo.User
-		out.Store = echo.Store
 	}
 	// Every non-portable envelope field takes the shared decision, so Chat,
 	// Gemini and Messages cannot disagree about the key or the path. The
@@ -412,7 +412,6 @@ func RenderChatRequest(
 	// presence.
 	boundsNoted := false
 	for _, tool := range request.Tools {
-		description := tool.Description
 		parameters := tool.JSONSchema
 		if !capabilities.Float64Bounds {
 			rewritten, changed, err := dropVacuousNumericBounds(parameters)
@@ -437,7 +436,7 @@ func RenderChatRequest(
 			Type: ChatToolTypeFunction,
 			Function: &ChatToolFunction{
 				Name:        tool.Name,
-				Description: &description,
+				Description: presentString(tool.Description),
 				Parameters:  parameters,
 				Strict:      tool.Strict,
 			},
@@ -524,7 +523,7 @@ func RenderChatRequest(
 				Type: ChatResponseFormatJSONSchema,
 				JSONSchema: &ChatJSONSchemaFormat{
 					Name:        request.StructuredOutput.Name,
-					Description: &request.StructuredOutput.Description,
+					Description: presentString(request.StructuredOutput.Description),
 					Schema:      request.StructuredOutput.Schema,
 					Strict:      new(request.StructuredOutput.Strict),
 				},
@@ -732,4 +731,12 @@ func anyMap(m map[string]string) map[string]any {
 		out[key] = value
 	}
 	return out
+}
+
+// presentString returns nil for a text the client did not send.
+func presentString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }

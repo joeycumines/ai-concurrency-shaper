@@ -233,7 +233,7 @@ func lossScenariosGemini(t *testing.T) []lossScenario {
 					return nil, errors.New("no round trip in this test")
 				}, nil)
 				r := httptest.NewRequest("POST", "/v1/messages?beta=true", nil)
-				report, err := h.geminiClientQueryLosses(r)
+				_, report, err := h.mappedClientQuery(r)
 				return report, err
 			},
 		},

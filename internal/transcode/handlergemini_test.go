@@ -138,8 +138,8 @@ func TestUpstreamClientQueryRefusesUnparsedPairs(t *testing.T) {
 	}, nil)
 	// An allowed pair must not carry an unallowed one past the allowlist.
 	r := httptest.NewRequest(http.MethodPost, "/v1/messages?beta=true;evil=1", nil)
-	if _, err := h.geminiClientQueryLosses(r); !errors.Is(err, errClientQueryParameter) {
-		t.Fatalf("geminiClientQueryLosses = %v, want the malformed-query refusal", err)
+	if _, _, err := h.mappedClientQuery(r); !errors.Is(err, errClientQueryParameter) {
+		t.Fatalf("mappedClientQuery = %v, want the malformed-query refusal", err)
 	}
 }
 

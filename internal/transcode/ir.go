@@ -93,8 +93,8 @@ func (CanonicalDocument) isCanonicalPart() {}
 // renderers (chat, gemini, messages) have no namespace field, so each one
 // resolves the qualifier for ITS exchange through namespaceReplayResolve: the
 // declared pair renders its flat wire name, and a qualifier the exchange does
-// not declare is either refused (a surviving tool owns the bare name) or
-// rendered bare under the namespace_replay_undeclared loss. Because the
+// not declare is rendered bare, or qualified when a surviving tool owns the
+// bare name, under the namespace_replay_undeclared loss. Because the
 // decision belongs to the rendering exchange, history the continuity store
 // reconstructed is adjudicated exactly like inline history.
 type CanonicalFunctionCall struct {
@@ -103,6 +103,9 @@ type CanonicalFunctionCall struct {
 	Name      string
 	Namespace string
 	Arguments json.RawMessage // validated complete JSON object
+
+	// ThoughtSignature is the signature a Gemini upstream put on the call.
+	ThoughtSignature string
 }
 
 func (CanonicalFunctionCall) isCanonicalPart() {}
@@ -183,7 +186,11 @@ type CanonicalStructuredOutput struct {
 	Name        string
 	Description string
 	Schema      json.RawMessage
-	Strict      bool
+	// Strict preserves the client's requirement that output follow the
+	// schema, whether explicit or inherent in the source dialect. Renderers
+	// forward the schema unchanged; the upstream decides which schemas it
+	// can enforce.
+	Strict bool
 }
 
 // SourceArtifacts carries provider-specific data that is not portable. These
@@ -264,6 +271,10 @@ type DecodeResult struct {
 	// so the response renderer can restore the namespace qualifier.
 	ToolNames *ToolNames
 
+	// InstructionTurns counts the leading turns that are scoped to this request
+	// alone: a follow-up that names it does not inherit them.
+	InstructionTurns int
+
 	// StreamSet is true when the request body explicitly carried a stream
 	// field (true or false). The handler applies the documented stream-intent
 	// precedence: a present body field is authoritative over the client
@@ -340,6 +351,17 @@ type ExchangeContext struct {
 	// an empty store.
 	GeminiSignatures     *GeminiSignatureStore
 	GeminiSignatureScope string
+
+	// NoStore is a client's refusal to have its conversation retained locally
+	// or by an upstream that supports a storage control.
+	NoStore bool
+
+	// ReasoningCodec, when set, carries opaque upstream reasoning through the
+	// client in envelopes bound to ReasoningProvider, UpstreamModel and
+	// ReasoningAccount.
+	ReasoningCodec    *ReasoningCodec
+	ReasoningProvider string
+	ReasoningAccount  string
 }
 
 // lossPolicy returns the exchange loss policy, or the strictest policy when
@@ -349,6 +371,23 @@ func (c *ExchangeContext) lossPolicy() LossPolicy {
 		return StrictLossPolicy()
 	}
 	return c.LossPolicy
+}
+
+// storagePreference is the request's explicit storage control. Both upstream
+// rendering and local continuity use it, so an opt-out has the same meaning
+// throughout the exchange. Interactions store:true is a separate loss-gated
+// server-side control; only its explicit opt-out reaches NoStore.
+func (c *ExchangeContext) storagePreference() *bool {
+	if c == nil {
+		return nil
+	}
+	if echo := c.OriginalResponsesRequest; echo != nil && echo.Store != nil {
+		return echo.Store
+	}
+	if c.NoStore {
+		return new(false)
+	}
+	return nil
 }
 
 // toolNames returns the exchange's flattened-namespace map, or nil when the

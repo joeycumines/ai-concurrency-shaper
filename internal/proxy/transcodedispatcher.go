@@ -121,6 +121,8 @@ func upstreamDialect(p transcode.UpstreamProtocol) (transcode.NativeProtocol, bo
 		return transcode.NativeMessages, true
 	case transcode.UpstreamGemini:
 		return transcode.NativeGemini, true
+	case transcode.UpstreamInteractions:
+		return transcode.NativeInteractions, true
 	default:
 		return "", false
 	}
@@ -137,6 +139,8 @@ func clientOwnDialect(c transcode.ClientProtocol) transcode.NativeProtocol {
 		return transcode.NativeMessages
 	case transcode.ClientGemini:
 		return transcode.NativeGemini
+	case transcode.ClientInteractions:
+		return transcode.NativeInteractions
 	default:
 		return ""
 	}

@@ -298,12 +298,7 @@ func logProviderConfig(pr *config.Provider) {
 		if u := pr.UpstreamURL(); u != nil {
 			host = u.Hostname()
 		}
-		if host != "opencode.ai" && !strings.HasSuffix(host, ".opencode.ai") {
-			log.Printf("note: -opencode preset enabled for provider %q whose upstream host %q is not opencode.ai (first-party headers go wherever the mount points)",
-				pr.EffectiveName(), host)
-		} else {
-			log.Printf("opencode preset: provider %q emits the first-party request shape", pr.EffectiveName())
-		}
+		log.Printf("opencode preset: provider %q emits the first-party request shape to upstream host %q", pr.EffectiveName(), host)
 		// When the same mount also terminates upstream TLS at the RC server,
 		// the first-party shape spans the handshake too — or it stays the
 		// engine default, stated honestly when no client-hello spec is set.
@@ -448,7 +443,6 @@ func run() error {
 		proxiesByName    = make(map[string]*proxy.Proxy)
 		routesByProvider = make(map[string]map[transcode.RouteKey]struct{})
 		singleProxy      *proxy.Proxy
-		singleRoutes     map[transcode.RouteKey]struct{}
 	)
 	for _, pr := range cfg.Providers {
 		p, met, j, err := buildProvider(pr)
@@ -469,7 +463,6 @@ func run() error {
 		proxiesByName[providerName] = p
 		routesByProvider[providerName] = providerRoutes
 		singleProxy = p
-		singleRoutes = providerRoutes
 		logProviderConfig(pr)
 	}
 	warnNoUpstreamAuth(cfg)
@@ -531,7 +524,6 @@ func run() error {
 			DefaultShape:   suite.Format,
 			ModelRoutes:    modelRoutes,
 			Fallback:       fallbackHandler,
-			FallbackRoutes: singleRoutes,
 			Limits:         suiteLimits,
 			Admission:      suiteAdmission,
 			Strict:         suite.Strict,

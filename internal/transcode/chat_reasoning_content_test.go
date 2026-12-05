@@ -8,8 +8,9 @@ package transcode
 // 502s that discarded finished generations. These tests pin the decode-side
 // fix: reasoning_content mirrors the existing OpenRouter-style `reasoning`
 // semantics exactly (ProviderReasoningText capability gates mapping to
-// ordinary text; otherwise an approved loss or a typed rejection), a body
-// carrying two non-empty spellings at once is a typed contradiction, and the
+// ordinary text; otherwise an approved loss or a typed rejection), identical
+// mirrored spellings are deduplicated as aliases while a body carrying two
+// conflicting non-empty spellings at once is a typed contradiction, and the
 // extension bytes never reach rendered client output.
 
 import (
@@ -225,8 +226,9 @@ func TestChatStreamReasoningContentReportedOnce(t *testing.T) {
 }
 
 // TestChatStreamReasoningSpellingContradictionRejected pins that a delta
-// carrying two non-empty reasoning spellings at once is corrupt upstream wire
-// — two conflicting texts must never be merged or silently ordered.
+// carrying two conflicting non-empty reasoning spellings at once is corrupt
+// upstream wire — two conflicting texts must never be merged or silently
+// ordered.
 func TestChatStreamReasoningSpellingContradictionRejected(t *testing.T) {
 	frame := `{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning":"a","reasoning_content":"b"},"finish_reason":null}]}`
 	if _, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(frame)}); err != nil {
@@ -531,6 +533,379 @@ func TestChatStreamReasoningSummaryBoundedPerItem(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "reasoning summary") {
 		t.Fatalf("error = %q, want it to name reasoning summary text", err.Error())
+	}
+}
+
+// TestChatReasoningIdenticalAliasesAccepted verifies that when an upstream chat
+// gateway mirrors identical plaintext reasoning into both `reasoning` and
+// `reasoning_content` (as vLLM/OpenRouter/LiteLLM compatibility layers do),
+// both non-streaming and streaming surfaces deduplicate the alias into a single
+// logical reasoning field across every capability and loss-policy mode, while
+// still rejecting any subsequent conflicting delta as corrupt upstream wire.
+func TestChatReasoningIdenticalAliasesAccepted(t *testing.T) {
+	nonStreamBody := []byte(`{
+		"id":"x","object":"chat.completion","created":1,"model":"m",
+		"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning":"step by step","reasoning_content":"step by step"}}]
+	}`)
+	approved := LossPolicy{Allowed: map[Feature]struct{}{
+		FeatureProviderReasoningText: {},
+	}}
+
+	t.Run("non_stream_thinking", func(t *testing.T) {
+		resp, report, err := DecodeChatResponseWithPolicy(nonStreamBody, ChatCapabilities{ProviderReasoningThinking: true}, StrictLossPolicy(), nil)
+		if err != nil {
+			t.Fatalf("unexpected error for identical reasoning aliases: %v", err)
+		}
+		msg := chatReasoningSingleMessage(t, resp)
+		if len(msg.Parts) != 2 {
+			t.Fatalf("parts = %d (%+v), want 2 (thinking + text)", len(msg.Parts), msg.Parts)
+		}
+		thinking, ok := msg.Parts[0].(CanonicalThinkingPart)
+		if !ok || thinking.Text != "step by step" || thinking.Signature != SyntheticThinkingSignature {
+			t.Fatalf("parts[0] = %#v, want CanonicalThinkingPart(\"step by step\", SyntheticThinkingSignature)", msg.Parts[0])
+		}
+		text, ok := msg.Parts[1].(CanonicalText)
+		if !ok || text.Text != "answer" {
+			t.Fatalf("parts[1] = %#v, want CanonicalText(\"answer\")", msg.Parts[1])
+		}
+		rec := chatReasoningSingleRecord(t, report)
+		if rec.Kind != NoteRecord {
+			t.Fatalf("record kind = %v, want NoteRecord", rec.Kind)
+		}
+		if rec.Path != "choices[].message.reasoning_content" {
+			t.Fatalf("path = %q, want choices[].message.reasoning_content", rec.Path)
+		}
+	})
+
+	t.Run("non_stream_text", func(t *testing.T) {
+		resp, report, err := DecodeChatResponseWithPolicy(nonStreamBody, ChatCapabilities{ProviderReasoningText: true}, StrictLossPolicy(), nil)
+		if err != nil {
+			t.Fatalf("unexpected error for identical reasoning aliases: %v", err)
+		}
+		msg := chatReasoningSingleMessage(t, resp)
+		if len(msg.Parts) != 2 {
+			t.Fatalf("parts = %d (%+v), want 2", len(msg.Parts), msg.Parts)
+		}
+		p0, ok0 := msg.Parts[0].(CanonicalText)
+		p1, ok1 := msg.Parts[1].(CanonicalText)
+		if !ok0 || !ok1 || p0.Text != "answer" || p1.Text != "step by step" {
+			t.Fatalf("parts = %#v, want [CanonicalText(\"answer\") CanonicalText(\"step by step\")]", msg.Parts)
+		}
+		rec := chatReasoningSingleRecord(t, report)
+		if rec.Kind != NoteRecord {
+			t.Fatalf("record kind = %v, want NoteRecord", rec.Kind)
+		}
+		if rec.Path != "choices[].message.reasoning_content" {
+			t.Fatalf("path = %q, want choices[].message.reasoning_content", rec.Path)
+		}
+		if rec.Detail != chatProviderReasoningMappedDetail {
+			t.Fatalf("detail = %q, want %q", rec.Detail, chatProviderReasoningMappedDetail)
+		}
+	})
+
+	t.Run("non_stream_capability_off_approved", func(t *testing.T) {
+		resp, report, err := DecodeChatResponseWithPolicy(nonStreamBody, ChatCapabilities{}, approved, nil)
+		if err != nil {
+			t.Fatalf("unexpected error for identical reasoning aliases: %v", err)
+		}
+		msg := chatReasoningSingleMessage(t, resp)
+		if len(msg.Parts) != 1 {
+			t.Fatalf("parts = %d (%+v), want single answer text part", len(msg.Parts), msg.Parts)
+		}
+		text, ok := msg.Parts[0].(CanonicalText)
+		if !ok || text.Text != "answer" {
+			t.Fatalf("parts[0] = %#v, want CanonicalText(\"answer\")", msg.Parts[0])
+		}
+		rec := chatReasoningSingleRecord(t, report)
+		if rec.Kind != LossRecord {
+			t.Fatalf("record kind = %v, want LossRecord", rec.Kind)
+		}
+		if rec.Path != "choices[].message.reasoning_content" {
+			t.Fatalf("path = %q, want choices[].message.reasoning_content", rec.Path)
+		}
+		if rec.Detail != chatProviderReasoningDroppedDetail {
+			t.Fatalf("detail = %q, want %q", rec.Detail, chatProviderReasoningDroppedDetail)
+		}
+	})
+
+	t.Run("non_stream_capability_off_strict", func(t *testing.T) {
+		_, _, err := DecodeChatResponseWithPolicy(nonStreamBody, ChatCapabilities{}, StrictLossPolicy(), nil)
+		assertChatReasoningUnsupported(t, err, "choices[].message.reasoning_content")
+	})
+
+	t.Run("non_stream_empty_alias", func(t *testing.T) {
+		// A present-but-empty spelling counts as absent: the report names the
+		// spelling that actually carried the text, in both directions.
+		for _, body := range []string{
+			`{"id":"x","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning":"","reasoning_content":"step by step"}}]}`,
+			`{"id":"x","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning":"step by step","reasoning_content":""}}]}`,
+		} {
+			resp, report, err := DecodeChatResponseWithPolicy([]byte(body), ChatCapabilities{ProviderReasoningText: true}, StrictLossPolicy(), nil)
+			if err != nil {
+				t.Fatalf("unexpected error for empty alias: %v", err)
+			}
+			msg := chatReasoningSingleMessage(t, resp)
+			var texts []string
+			for _, part := range msg.Parts {
+				if p, ok := part.(CanonicalText); ok {
+					texts = append(texts, p.Text)
+				}
+			}
+			if len(texts) != 2 || texts[1] != "step by step" {
+				t.Fatalf("body %s: text parts = %q, want reasoning mapped once", body, texts)
+			}
+			rec := chatReasoningSingleRecord(t, report)
+			wantPath := "choices[].message.reasoning_content"
+			if strings.Contains(body, `"reasoning":"step by step","reasoning_content":""`) {
+				wantPath = "choices[].message.reasoning"
+			}
+			if rec.Path != wantPath {
+				t.Fatalf("body %s: path = %q, want %q", body, rec.Path, wantPath)
+			}
+		}
+	})
+
+	t.Run("stream_thinking", func(t *testing.T) {
+		state := newChatResponsesStreamState(
+			testStreamContext(),
+			StrictLossPolicy(),
+			ChatCapabilities{ProviderReasoningThinking: true},
+			"resp_1",
+			"m",
+			1,
+			nil,
+		)
+		var summary strings.Builder
+		var text strings.Builder
+		for _, deltaJSON := range []string{
+			`{"reasoning":"step ","reasoning_content":"step "}`,
+			`{"reasoning":"by step","reasoning_content":"by step"}`,
+			`{"content":"answer"}`,
+		} {
+			events, err := state.Convert(chatReasoningAliasSSEChunk(t, deltaJSON))
+			if err != nil {
+				t.Fatalf("stream convert(%s): %v", deltaJSON, err)
+			}
+			for _, ev := range events {
+				switch d := ev.(type) {
+				case ResponseReasoningSummaryTextDeltaEvent:
+					summary.WriteString(d.Delta)
+				case ResponseTextDeltaEvent:
+					text.WriteString(d.Delta)
+				}
+			}
+		}
+		if summary.String() != "step by step" {
+			t.Fatalf("accumulated summary = %q, want %q", summary.String(), "step by step")
+		}
+		if text.String() != "answer" {
+			t.Fatalf("accumulated text = %q, want %q", text.String(), "answer")
+		}
+		// The reasoning -> content transition closed the reasoning item
+		// inline: two materialized items, reasoning completed with the full
+		// summary, message carrying the answer.
+		if len(state.items) != 2 {
+			t.Fatalf("items = %d, want 2 (reasoning + message)", len(state.items))
+		}
+		reasoning, ok := state.items[0].item.(*ResponsesReasoningOutputItem)
+		if !ok {
+			t.Fatalf("items[0] = %T, want *ResponsesReasoningOutputItem", state.items[0].item)
+		}
+		if reasoning.Status != ResponsesItemCompleted {
+			t.Fatalf("reasoning status = %v, want %v", reasoning.Status, ResponsesItemCompleted)
+		}
+		if len(reasoning.Summary) != 1 || reasoning.Summary[0].Text != "step by step" {
+			t.Fatalf("reasoning summary = %+v, want single \"step by step\"", reasoning.Summary)
+		}
+		rec := chatReasoningSingleRecord(t, state.report)
+		if rec.Kind != NoteRecord {
+			t.Fatalf("record kind = %v, want NoteRecord", rec.Kind)
+		}
+		if rec.Path != "choices[].delta.reasoning_content" {
+			t.Fatalf("path = %q, want choices[].delta.reasoning_content", rec.Path)
+		}
+	})
+
+	t.Run("stream_text", func(t *testing.T) {
+		state := newChatResponsesStreamState(
+			testStreamContext(),
+			StrictLossPolicy(),
+			ChatCapabilities{ProviderReasoningText: true},
+			"resp_1",
+			"m",
+			1,
+			nil,
+		)
+		var text strings.Builder
+		for _, deltaJSON := range []string{
+			`{"reasoning":"step ","reasoning_content":"step "}`,
+			`{"reasoning":"by step","reasoning_content":"by step"}`,
+			`{"content":" answer"}`,
+		} {
+			events, err := state.Convert(chatReasoningAliasSSEChunk(t, deltaJSON))
+			if err != nil {
+				t.Fatalf("stream convert(%s): %v", deltaJSON, err)
+			}
+			for _, ev := range events {
+				switch d := ev.(type) {
+				case ResponseTextDeltaEvent:
+					text.WriteString(d.Delta)
+				case ResponseReasoningSummaryTextDeltaEvent:
+					t.Fatalf("unexpected reasoning summary delta %q under ProviderReasoningText", d.Delta)
+				}
+			}
+		}
+		if text.String() != "step by step answer" {
+			t.Fatalf("accumulated text = %q, want %q", text.String(), "step by step answer")
+		}
+		rec := chatReasoningSingleRecord(t, state.report)
+		if rec.Kind != NoteRecord {
+			t.Fatalf("record kind = %v, want NoteRecord", rec.Kind)
+		}
+		if rec.Path != "choices[].delta.reasoning_content" {
+			t.Fatalf("path = %q, want choices[].delta.reasoning_content", rec.Path)
+		}
+		if rec.Detail != chatProviderReasoningMappedDetail {
+			t.Fatalf("detail = %q, want %q", rec.Detail, chatProviderReasoningMappedDetail)
+		}
+	})
+
+	t.Run("stream_capability_off_approved", func(t *testing.T) {
+		state := newChatResponsesStreamState(
+			testStreamContext(),
+			approved,
+			ChatCapabilities{},
+			"resp_1",
+			"m",
+			1,
+			nil,
+		)
+		var text strings.Builder
+		for i, deltaJSON := range []string{
+			`{"reasoning":"step ","reasoning_content":"step "}`,
+			`{"reasoning":"by step","reasoning_content":"by step","content":"answer"}`,
+		} {
+			events, err := state.Convert(chatReasoningAliasSSEChunk(t, deltaJSON))
+			if err != nil {
+				t.Fatalf("stream convert(%s): %v", deltaJSON, err)
+			}
+			for _, ev := range events {
+				switch d := ev.(type) {
+				case ResponseTextDeltaEvent:
+					text.WriteString(d.Delta)
+				case ResponseReasoningSummaryTextDeltaEvent:
+					t.Fatalf("unexpected reasoning summary delta %q with capability off", d.Delta)
+				}
+			}
+			if i == 0 && len(state.items) != 0 {
+				t.Fatalf("items after reasoning-only delta = %d, want 0", len(state.items))
+			}
+		}
+		if text.String() != "answer" {
+			t.Fatalf("accumulated text = %q, want %q", text.String(), "answer")
+		}
+		// The loss is recorded exactly once per stream, never once per delta.
+		rec := chatReasoningSingleRecord(t, state.report)
+		if rec.Kind != LossRecord {
+			t.Fatalf("record kind = %v, want LossRecord", rec.Kind)
+		}
+		if rec.Path != "choices[].delta.reasoning_content" {
+			t.Fatalf("path = %q, want choices[].delta.reasoning_content", rec.Path)
+		}
+		if rec.Detail != chatProviderReasoningDroppedDetail {
+			t.Fatalf("detail = %q, want %q", rec.Detail, chatProviderReasoningDroppedDetail)
+		}
+	})
+
+	t.Run("stream_capability_off_strict", func(t *testing.T) {
+		state := newChatResponsesStreamState(
+			testStreamContext(),
+			StrictLossPolicy(),
+			ChatCapabilities{},
+			"resp_1",
+			"m",
+			1,
+			nil,
+		)
+		_, err := state.Convert(chatReasoningAliasSSEChunk(t, `{"reasoning":"step by step","reasoning_content":"step by step"}`))
+		assertChatReasoningUnsupported(t, err, "choices[].delta.reasoning_content")
+	})
+
+	t.Run("stream_conflict_after_identical", func(t *testing.T) {
+		state := newChatResponsesStreamState(
+			testStreamContext(),
+			StrictLossPolicy(),
+			ChatCapabilities{ProviderReasoningThinking: true},
+			"resp_1",
+			"m",
+			1,
+			nil,
+		)
+		if _, err := state.Convert(chatReasoningAliasSSEChunk(t, `{"reasoning":"step ","reasoning_content":"step "}`)); err != nil {
+			t.Fatalf("first identical delta: %v", err)
+		}
+		// A successful dedup does not disarm later contradiction rejection.
+		_, err := state.Convert(chatReasoningAliasSSEChunk(t, `{"reasoning":"branch A","reasoning_content":"branch B"}`))
+		assertChatReasoningBothDetail(t, err)
+	})
+}
+
+// chatReasoningSingleMessage returns the response's single message item,
+// failing the test on any other shape.
+func chatReasoningSingleMessage(t *testing.T, resp CanonicalResponse) *CanonicalMessageItem {
+	t.Helper()
+	if len(resp.Items) != 1 {
+		t.Fatalf("items = %d, want 1 (%+v)", len(resp.Items), resp.Items)
+	}
+	msg, ok := resp.Items[0].(*CanonicalMessageItem)
+	if !ok {
+		t.Fatalf("item = %T, want *CanonicalMessageItem", resp.Items[0])
+	}
+	return msg
+}
+
+// chatReasoningSingleRecord returns the report's single
+// provider_reasoning_text record, failing on any other count.
+func chatReasoningSingleRecord(t *testing.T, report ConversionReport) ConversionLoss {
+	t.Helper()
+	var matches []ConversionLoss
+	for _, entry := range report.Losses {
+		if entry.Feature == FeatureProviderReasoningText {
+			matches = append(matches, entry)
+		}
+	}
+	if len(matches) != 1 {
+		t.Fatalf("provider_reasoning_text records = %d, want 1 (%+v)", len(matches), report.Losses)
+	}
+	return matches[0]
+}
+
+// chatReasoningAliasSSEChunk decodes a raw SSE frame carrying the given delta
+// JSON through the real stream wire parser.
+func chatReasoningAliasSSEChunk(t *testing.T, deltaJSON string) ChatStreamResponse {
+	t.Helper()
+	frame := `{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":` + deltaJSON + `,"finish_reason":null}]}`
+	chunk, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(frame)})
+	if err != nil {
+		t.Fatalf("chatStreamChunkFromSSE(%s): %v", deltaJSON, err)
+	}
+	return chunk
+}
+
+// assertChatReasoningUnsupported asserts the error is a local
+// *UnsupportedFeatureError naming the field path — never an
+// *UpstreamWireError, which would falsely trip the circuit breaker.
+func assertChatReasoningUnsupported(t *testing.T, err error, wantPath string) {
+	t.Helper()
+	if _, ok := errors.AsType[*UpstreamWireError](err); ok {
+		t.Fatalf("err = %T %v, must not be *UpstreamWireError for identical reasoning aliases", err, err)
+	}
+	var unsupported *UnsupportedFeatureError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("err = %T %v, want *UnsupportedFeatureError", err, err)
+	}
+	if unsupported.Path != wantPath {
+		t.Fatalf("path = %q, want %q", unsupported.Path, wantPath)
 	}
 }
 

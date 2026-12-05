@@ -49,11 +49,23 @@ func (c *geminiToResponsesConverter) Convert(frame SSEEvent) (convertedBatch, er
 
 // convertFrame converts one frame, leaving failure latching to Convert.
 func (c *geminiToResponsesConverter) convertFrame(frame SSEEvent) (convertedBatch, error) {
+	released := c.state.terminalDone
+	events, err := c.events(frame)
+	if err != nil {
+		return convertedBatch{}, err
+	}
+	batch, err := marshalResponsesEvents(events)
+	batch.Terminal = batch.Terminal || (c.state.terminalDone && !released)
+	return batch, err
+}
+
+// events converts one frame into typed events.
+func (c *geminiToResponsesConverter) events(frame SSEEvent) ([]ResponsesSSEEvent, error) {
 	if c.state.streamError != nil {
-		return convertedBatch{}, c.state.streamError
+		return nil, c.state.streamError
 	}
 	if frame.Event != "" {
-		return convertedBatch{}, upstreamWireError(
+		return nil, upstreamWireError(
 			UpstreamGemini, http.StatusOK,
 			errors.New("gemini stream frame carries an SSE event name; Gemini frames are data-only"),
 		)
@@ -65,36 +77,27 @@ func (c *geminiToResponsesConverter) convertFrame(frame SSEEvent) (convertedBatc
 		// errStreamTruncated: the sentinel is a protocol violation
 		// (upstream-wire class), not an EOF truncation.
 		if !c.state.sawTerm {
-			return convertedBatch{}, upstreamWireError(
+			return nil, upstreamWireError(
 				UpstreamGemini, http.StatusOK,
 				errors.New("gemini stream [DONE] before a terminal condition"),
 			)
 		}
 		held, ok := c.state.releaseTerminal()
 		if !ok {
-			return convertedBatch{}, c.state.wireError(errors.New(
+			return nil, c.state.wireError(errors.New(
 				"gemini stream [DONE] after the terminal was released",
 			))
 		}
-		batch, err := marshalResponsesEvents(held)
-		if err != nil {
-			return convertedBatch{}, err
-		}
-		batch.Terminal = true
-		return batch, nil
+		return held, nil
 	}
 	chunk, err := geminigeneratecontent.DecodeResponse(frame.Data)
 	if err != nil {
-		return convertedBatch{}, upstreamWireError(
+		return nil, upstreamWireError(
 			UpstreamGemini, http.StatusOK,
 			fmt.Errorf("gemini stream chunk: %w", err),
 		)
 	}
-	events, err := c.state.Convert(chunk)
-	if err != nil {
-		return convertedBatch{}, err
-	}
-	return marshalResponsesEvents(events)
+	return c.state.Convert(chunk)
 }
 
 // FinalizeEOF releases the held terminal on upstream EOF.

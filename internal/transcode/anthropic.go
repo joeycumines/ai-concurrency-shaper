@@ -42,6 +42,7 @@ const (
 	AnthropicContentBlockTypeToolAddition   = anthropicmessages.ContentBlockTypeToolAddition
 	AnthropicContentBlockTypeToolRemoval    = anthropicmessages.ContentBlockTypeToolRemoval
 	AnthropicContentBlockTypeMCPToolListing = anthropicmessages.ContentBlockTypeMCPToolListing
+	AnthropicContentBlockTypeToolReference  = anthropicmessages.ContentBlockTypeToolReference
 )
 
 // AnthropicSourceType is the type of an image or document source.
@@ -108,6 +109,9 @@ type AnthropicOutputTokensDetails = anthropicmessages.OutputTokensDetails
 
 // AnthropicUsage is the token usage of an Anthropic response.
 type AnthropicUsage = anthropicmessages.Usage
+
+// AnthropicMessageDeltaUsage is a cumulative message_delta usage update.
+type AnthropicMessageDeltaUsage = anthropicmessages.MessageDeltaUsage
 
 // AnthropicMessageResponse is an Anthropic messages API response.
 type AnthropicMessageResponse = anthropicmessages.Response

@@ -233,7 +233,7 @@ func TestContinuityFollowUpReconstructs(t *testing.T) {
 
 // TestResponseItemsToTurns proves the record-side rebuild: message items
 // become assistant turns, function calls join as call parts with identity,
-// and result/reasoning items are skipped as non-model-output state.
+// and function results and unsealed reasoning without a codec are skipped.
 func TestResponseItemsToTurns(t *testing.T) {
 	response := CanonicalResponse{
 		Items: []CanonicalResponseItem{
@@ -244,7 +244,7 @@ func TestResponseItemsToTurns(t *testing.T) {
 			&CanonicalMessageItem{Role: CanonicalAssistant, Parts: []CanonicalPart{CanonicalText{Text: "done"}}},
 		},
 	}
-	turns, omitted := responseItemsToTurns(response)
+	turns, omitted := responseItemsToTurns(response, nil)
 	if omitted != 0 {
 		t.Fatalf("omitted = %d, want 0 for object-shaped arguments", omitted)
 	}
@@ -260,7 +260,7 @@ func TestResponseItemsToTurns(t *testing.T) {
 	if call := turns[0].Parts[1].(CanonicalFunctionCall); call.CallID != "call_1" || call.Name != "get_weather" {
 		t.Fatalf("call identity = %+v, want call_1/get_weather", call)
 	}
-	if empty, _ := responseItemsToTurns(CanonicalResponse{}); len(empty) != 0 {
+	if empty, _ := responseItemsToTurns(CanonicalResponse{}, nil); len(empty) != 0 {
 		t.Fatal("empty response yielded turns")
 	}
 }

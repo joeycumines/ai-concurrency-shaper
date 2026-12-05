@@ -561,8 +561,7 @@ var ModelEfforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 // advertises. Text and image ride a wire encoding in every dialect; audio is
 // receivable on the chat upstream surface (input_audio arm) and advertised
 // accordingly; video has no wire encoding in any dialect today and is
-// vocabulary-only (advertisable, never receivable — see
-// scratch/modality-av-research.md).
+// vocabulary-only (advertisable, never receivable).
 var ModelModalities = []string{"text", "image", "audio", "video"}
 
 var (

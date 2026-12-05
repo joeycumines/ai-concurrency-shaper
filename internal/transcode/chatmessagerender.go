@@ -400,6 +400,15 @@ func canonicalAssistantTurnToChatMessage(
 	for i, part := range turn.Parts {
 		switch value := part.(type) {
 		case CanonicalText:
+			if len(toolCalls) > 0 && value.Text != "" {
+				if err := replay.report.Note(
+					FeatureChatContentOrder,
+					fmt.Sprintf("%s.parts[%d]", turnPath, i),
+					"text after a tool call is placed in the message's one content field, which precedes its tool calls",
+				); err != nil {
+					return ChatMessage{}, err
+				}
+			}
 			text := value.Text
 			blocks = append(blocks, ChatContentBlock{
 				Type: ChatContentBlockTypeText,

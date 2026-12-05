@@ -71,3 +71,59 @@ func TestWriteDialectHTTPErrorShortWriteNotClean(t *testing.T) {
 		t.Fatalf("provenance = %v, want downstream_write_error", outcome.Provenance)
 	}
 }
+
+func TestPingOnlyBetweenWholeEventsBeforeTheTerminal(t *testing.T) {
+	const ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n"
+	for _, terminal := range []string{"event: message_stop\ndata: {}\n\n", "event: error\ndata: {}\n\n"} {
+		rec := httptest.NewRecorder()
+		w := newSealedSSEWriter(rec)
+		write := func(s string) {
+			t.Helper()
+			if _, err := w.Write([]byte(s)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pingNow := func() {
+			t.Helper()
+			if err := w.WritePing(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const start, delta = "event: message_start\ndata: {}\n\n", "event: content_block_delta\ndata: {}\n\n"
+		pingNow()
+		write(start)
+		pingNow()
+		write(delta[:9])
+		pingNow()
+		write(delta[9:])
+		write(terminal)
+		pingNow()
+		if err := w.Seal(); err != nil {
+			t.Fatal(err)
+		}
+		pingNow()
+		if got, want := rec.Body.String(), start+ping+delta+terminal; got != want {
+			t.Fatalf("got  %q\nwant %q", got, want)
+		}
+	}
+}
+
+// A stream can be sealed without a terminal event (a client abort), and the
+// response writer must not be touched once the handler may have returned.
+func TestNoPingAfterSealWithoutTerminal(t *testing.T) {
+	const start = "event: message_start\ndata: {}\n\n"
+	rec := httptest.NewRecorder()
+	w := newSealedSSEWriter(rec)
+	if _, err := w.Write([]byte(start)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WritePing(); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Body.String(); got != start {
+		t.Fatalf("sealed writer wrote %q", got)
+	}
+}

@@ -31,29 +31,43 @@ const chatProviderReasoningDroppedDetail = "provider reasoning is dropped becaus
 // observably identical note text through both conversion paths (de-asymmetry).
 const chatProviderReasoningMappedDetail = "provider reasoning maps to ordinary text (provider_reasoning_text encoding)"
 
-// chatProviderReasoningBothDetail is the single loss detail reported when a
-// chat response carries two provider reasoning spellings at once (a non-stream
-// message with both, or one stream delta carrying both) — the contradiction
-// that is never an ordered merge. One constant, shared verbatim by the
-// non-stream and stream chat surfaces, so the both-spellings disposition has
-// exactly one spelling across both conversion paths (de-asymmetry).
-const chatProviderReasoningBothDetail = "chat response carries both reasoning and reasoning_content"
+// chatProviderReasoningBothDetail is the single error detail reported when a
+// chat response carries two conflicting provider reasoning spellings at once (a
+// non-stream message or one stream delta carrying non-empty `reasoning` and
+// `reasoning_content` with different text) — the contradiction that is never an
+// ordered merge. Identical mirrored values are deduplicated as aliases. One
+// constant, shared verbatim by the non-stream and stream chat surfaces, so the
+// conflicting-spellings disposition has exactly one spelling across both
+// conversion paths (de-asymmetry).
+const chatProviderReasoningBothDetail = "chat response carries conflicting reasoning and reasoning_content"
 
-// resolveChatReasoningSpelling resolves the two provider spelling of chat
+// resolveChatReasoningSpelling resolves the two provider spellings of chat
 // plaintext reasoning — `reasoning_content` (the DeepSeek/Qwen convention)
-// and `reasoning` (OpenRouter style) — into a single text and its wire path.
-// They are one logical field shared by the non-stream and stream chat
-// surfaces, so the resolution invariant has exactly one implementation
-// A present-but-empty value counts as absent; two
-// non-empty spellings at once are contradictory upstream wire and reported by
-// returning empty text with both set. The caller supplies the per-surface
-// report paths and owns the surface-specific rejection/encoding decision.
+// and `reasoning` (OpenRouter / newer vLLM style) — into a single text and its
+// wire path. They are one logical field shared by the non-stream and stream
+// chat surfaces, so the resolution invariant has exactly one implementation.
+// A present-but-empty value counts as absent. Gateways that mirror the same
+// reasoning text into both `reasoning` and `reasoning_content` for client
+// compatibility are deduplicated cleanly (returning `reasoning_content` once);
+// two non-empty spellings with different values are contradictory upstream wire
+// and reported by returning empty text with conflict set. "Identical" means
+// byte-identical: trailing-whitespace or Unicode-normalization differences are
+// conflicts, never merged. The returned `reasoning_content` path is
+// deterministic — either path names a field that was present and carried the
+// identical text. On the streaming surface the comparison is per delta,
+// matching the pre-existing per-delta contradiction rule: a delta is a
+// fragment, and cross-delta deduplication would require buffering the whole
+// stream. The caller supplies the per-surface report paths and owns the
+// surface-specific rejection/encoding decision.
 func resolveChatReasoningSpelling(
 	reasoning, reasoningContent *string,
 	reasoningPath, reasoningContentPath string,
-) (text, path string, both bool) {
+) (text, path string, conflict bool) {
 	switch {
 	case nonEmpty(reasoning) && nonEmpty(reasoningContent):
+		if *reasoning == *reasoningContent {
+			return *reasoningContent, reasoningContentPath, false
+		}
 		return "", "", true
 	case nonEmpty(reasoningContent):
 		return *reasoningContent, reasoningContentPath, false

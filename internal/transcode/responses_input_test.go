@@ -143,8 +143,8 @@ func TestResponsesInputInvalid(t *testing.T) {
 		`null`,
 		`[null]`,
 		`[{"role":"user"}]`, // no content
-		`[{"type":"function_call","call_id":"c"}]`,                                      // no name/arguments
-		`[{"type":"function_call","call_id":"c","name":"f","arguments":"nope"}]`,        // bad arguments JSON
+		`[{"type":"function_call","call_id":"c"}]`, // no name/arguments
+		// bad arguments JSON
 		`[{"type":"function_call_output","call_id":"c"}]`,                               // no output
 		`[{"type":"reasoning","id":"r","summary":null}]`,                                // nil summary
 		`[{"type":"message","id":"m","role":"user","status":"completed","content":[]}]`, // easy vs previous

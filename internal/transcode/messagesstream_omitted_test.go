@@ -140,7 +140,7 @@ func TestGeminiStreamMessagesListingOmissionPreservesAnswer(t *testing.T) {
 	if err != nil || !final.Terminal {
 		t.Fatalf("valid listing EOF: batch=%+v err=%v", final, err)
 	}
-	if usage := converter.upstream.responsesUsage(); usage == nil || usage.OutputTokens != 2 {
+	if usage, err := converter.upstream.terminalUsage(); err != nil || usage == nil || usage.OutputTokens != 2 {
 		t.Fatalf("repeated message_delta lost cumulative usage: %+v", usage)
 	}
 	notes := 0

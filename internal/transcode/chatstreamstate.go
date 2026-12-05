@@ -63,6 +63,19 @@ type chatResponsesStreamState struct {
 	// carries them.
 	closedCalls []*pendingToolCall
 
+	// sealedIndexes holds the same calls by fragment index.
+	sealedIndexes map[int]*pendingToolCall
+
+	// heldContent waits for an open tool call's arguments (chatstreamheld.go).
+	heldContent      []*ChatStreamDelta
+	heldBytes        int
+	heldContentNoted bool
+
+	// toolIndexNoted and chunkObjectNoted gate the absorbed-defect notes to
+	// exactly once per stream.
+	toolIndexNoted   bool
+	chunkObjectNoted bool
+
 	// textBufs and refusalBufs accumulate streamed text and refusal per
 	// content part in strings.Builder, avoiding quadratic re-copying of the
 	// whole accumulated string on every delta. The
@@ -268,6 +281,7 @@ func newChatResponsesStreamState(
 		echo:          echo,
 		budget:        newStreamBudget(),
 		pendingCalls:  make(map[int]*pendingToolCall),
+		sealedIndexes: make(map[int]*pendingToolCall),
 		textBufs:      make(map[chatPartKey]*strings.Builder),
 		refusalBufs:   make(map[chatPartKey]*strings.Builder),
 		reasoningBufs: make(map[chatPartKey]*strings.Builder),

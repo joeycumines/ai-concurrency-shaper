@@ -226,22 +226,34 @@ func TestChatResponseOfficialShapesStillDecode(t *testing.T) {
 	}
 }
 
-// TestChatStreamChunkObjectDiscriminator proves the streaming parity: the
-// chunk object discriminator is a required field of the pinned envelope —
-// a chunk with a missing or wrong object is corrupt upstream wire;
-// the correct discriminator passes.
+// TestChatStreamChunkObjectDiscriminator proves a wrong discriminator is
+// corrupt wire, a missing one is absorbed only on a frame that carries a
+// chunk's content, and a frame that carries none reports what it says.
 func TestChatStreamChunkObjectDiscriminator(t *testing.T) {
 	good := `{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]}`
-	if _, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(good)}); err != nil {
-		t.Fatalf("good chunk rejected: %v", err)
+	if chunk, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(good)}); err != nil || chunk.MissingObject {
+		t.Fatalf("good chunk: %v, missing object %v", err, chunk.MissingObject)
 	}
 
-	absent := `{"id":"c","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]}`
-	if _, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(absent)}); err == nil {
-		t.Fatal("object-absent chunk accepted")
-	} else {
-		if _, ok := errors.AsType[*UpstreamWireError](err); !ok {
-			t.Fatalf("err = %T %v, want *UpstreamWireError", err, err)
+	for _, absent := range []string{
+		`{"id":"c","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]}`,
+		`{"id":"c","object":"","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]}`,
+		`{"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`,
+	} {
+		if chunk, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(absent)}); err != nil || !chunk.MissingObject {
+			t.Fatalf("%s: %v, missing object %v", absent, err, chunk.MissingObject)
+		}
+	}
+
+	for frame, want := range map[string]string{
+		`{"code":429,"message":"provider is busy"}`: "provider is busy",
+		`{"detail":"model overloaded"}`:             "model overloaded",
+		`{"id":"x","choices":[]}`:                   "no object, choices or usage",
+	} {
+		_, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(frame)})
+		conversion, ok := errors.AsType[*StreamConversionError](err)
+		if !ok || conversion.Provenance != ProvenanceUpstreamBodyError || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: err = %T %v", frame, err, err)
 		}
 	}
 

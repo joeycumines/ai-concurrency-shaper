@@ -371,14 +371,17 @@ type ChatAssistantMessage struct {
 	// decide its fate per direction (transcript note vs observable loss).
 	Audio *AssistantAudio `json:"audio,omitempty"`
 	// Reasoning is a provider extension: an explicitly configured plaintext
-	// reasoning response field. It is only read when
-	// ChatCapabilities.ProviderReasoningText is enabled and may map only to
-	// ordinary text, an approved loss, or a rejection.
+	// reasoning response field. It is read when either
+	// ChatCapabilities.ProviderReasoningText or
+	// ChatCapabilities.ProviderReasoningThinking is enabled: with thinking it
+	// maps to a native thinking part, with text it maps to ordinary text,
+	// otherwise it is an approved loss or a rejection.
 	Reasoning *string `json:"reasoning,omitempty"`
 	// ReasoningContent is the same provider extension in the DeepSeek/Qwen
 	// spelling that real open-weights gateways emit on assistant messages.
-	// It follows Reasoning's semantics exactly; a message carrying two
-	// non-empty spellings at once is a contradiction, never a merge.
+	// It follows Reasoning's semantics exactly; identical mirrored values are
+	// deduplicated as aliases, while conflicting non-empty spellings are a
+	// contradiction, never a merge.
 	ReasoningContent *string `json:"reasoning_content,omitempty"`
 
 	// Opaque provider-extension fields observed on real assistant messages
@@ -655,8 +658,8 @@ type StreamDelta struct {
 	Reasoning *string `json:"reasoning,omitempty"`
 	// ReasoningContent is the same provider extension in the DeepSeek/Qwen
 	// spelling that real open-weights gateways stream. It follows Reasoning's
-	// semantics exactly; a delta carrying two non-empty spellings at once is
-	// a contradiction, never a merge.
+	// semantics exactly; identical mirrored values are deduplicated as aliases,
+	// while conflicting non-empty spellings are a contradiction, never a merge.
 	ReasoningContent *string         `json:"reasoning_content,omitempty"`
 	ToolCalls        []ToolCallDelta `json:"tool_calls,omitempty"`
 
@@ -758,6 +761,10 @@ type StreamChunk struct {
 	// never part of the wire contract and never forwarded: the stream state
 	// records one note per exchange so the derivation stays observable.
 	DerivedUsageTotal string `json:"-"`
+
+	// MissingObject reports that the upstream omitted the object
+	// discriminator; like DerivedUsageTotal it is an in-memory carrier.
+	MissingObject bool `json:"-"`
 
 	PromptTokenIDs any     `json:"prompt_token_ids,omitempty"`
 	PromptText     *string `json:"prompt_text,omitempty"`
