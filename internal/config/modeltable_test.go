@@ -83,8 +83,9 @@ func TestParseModelTableEntry_HappyDeprecated(t *testing.T) {
 	}
 }
 
-// TestParseModelTableEntry_WireOpaqueChars accepts every character the wire-id
-// charset allows: the wire id is opaque to the shaper.
+// TestParseModelTableEntry_WireOpaqueChars accepts the operator-facing wire
+// spellings: the wire id is the upstream provider's own identifier and is
+// opaque to the shaper, so no charset restricts it.
 func TestParseModelTableEntry_WireOpaqueChars(t *testing.T) {
 	entry, err := parseModelTableEntry("a@b=openai/gpt-4o:plus=v2@x+y")
 	if err != nil {
@@ -92,6 +93,56 @@ func TestParseModelTableEntry_WireOpaqueChars(t *testing.T) {
 	}
 	if entry.Wire != "openai/gpt-4o:plus=v2@x+y" {
 		t.Fatalf("Wire = %q", entry.Wire)
+	}
+}
+
+// TestParseModelTableEntry_WireUnrestricted accepts a wire id carrying every
+// character and length the former wire-id charset refused, including the
+// reported "~recursive/flint-latest:free" id with its facts parsed intact:
+// the wire id is forwarded upstream verbatim, so the shaper imposes no
+// charset or length restriction on it.
+func TestParseModelTableEntry_WireUnrestricted(t *testing.T) {
+	entry, err := parseModelTableEntry(
+		"flint-latest-free-openrouter@openrouter-local=~recursive/flint-latest:free;context=262144;max_output=235929;modalities=text;via=chat",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.Wire != "~recursive/flint-latest:free" {
+		t.Fatalf("Wire = %q, want %q", entry.Wire, "~recursive/flint-latest:free")
+	}
+	if entry.Context == nil || *entry.Context != 262144 {
+		t.Fatalf("Context = %v, want 262144", entry.Context)
+	}
+	if entry.MaxOutput == nil || *entry.MaxOutput != 235929 {
+		t.Fatalf("MaxOutput = %v, want 235929", entry.MaxOutput)
+	}
+	if want := []string{"text"}; !reflect.DeepEqual(entry.Modalities, want) {
+		t.Fatalf("Modalities = %v, want %v", entry.Modalities, want)
+	}
+	if entry.Via != transcode.NativeChat {
+		t.Fatalf("Via = %q, want %q", entry.Via, transcode.NativeChat)
+	}
+
+	for _, wire := range []string{
+		"w w",
+		"w,w",
+		"w?w",
+		"w#w",
+		"w%w",
+		"w[w]",
+		"~recursive/flint-latest:free",
+		"ünïcode/wire",
+		strings.Repeat("w", 257),
+	} {
+		entry, err := parseModelTableEntry("s@p=" + wire)
+		if err != nil {
+			t.Errorf("parseModelTableEntry(%q): %v, want acceptance", "s@p="+wire, err)
+			continue
+		}
+		if entry.Wire != wire {
+			t.Errorf("Wire = %q, want %q (verbatim)", entry.Wire, wire)
+		}
 	}
 }
 
@@ -150,23 +201,6 @@ func TestParseModelTableEntry_BadSurrogateCharset(t *testing.T) {
 	err := modelTableParseErr(t, "a@b@c=d")
 	if !strings.Contains(err, `invalid provider "b@c"`) {
 		t.Errorf("second @ in left side error = %q, want invalid provider", err)
-	}
-}
-
-// TestParseModelTableEntry_BadWireCharset rejects every character the wire
-// charset forbids, and the length bound.
-func TestParseModelTableEntry_BadWireCharset(t *testing.T) {
-	for _, raw := range []string{
-		"s@p=w w",
-		"s@p=w,w",
-		"s@p=w?w",
-		"s@p=w#w",
-		"s@p=" + strings.Repeat("w", 257),
-	} {
-		err := modelTableParseErr(t, raw)
-		if !strings.Contains(err, `invalid wire id`) || !strings.Contains(err, `want 1-256 chars of [A-Za-z0-9._\-/:@=+]`) {
-			t.Errorf("error for %q = %q, want invalid wire id charset", raw, err)
-		}
 	}
 }
 

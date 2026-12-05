@@ -47,8 +47,11 @@ import (
 //
 // The first '=' splits the surrogate@provider left side from the wire id and
 // facts; the first '@' splits the surrogate from the provider; the first ';'
-// splits the wire id from the facts; '+' joins list values. A wire id is opaque
-// to the shaper and may itself contain '/', ':', '@', '=', '+', '.', '_', '-'.
+// splits the wire id from the facts; '+' joins list values. A wire id is the
+// upstream provider's own model identifier, so it is opaque to the shaper:
+// no charset or length restriction applies (ids like
+// "~recursive/flint-latest:free" pass through verbatim), and the only
+// character it cannot carry is ';', which by construction starts the facts.
 // Surrogates and providers are restricted to letters, digits, '.', '_' and '-'
 // so a catalog-emitted identifier can never collide with a separator.
 //
@@ -57,7 +60,6 @@ import (
 
 const (
 	modelTableMaxProviderLen    = 128
-	modelTableMaxWireLen        = 256
 	modelTableMaxDescriptionLen = 1024
 	// modelTableSummaryMaxListed bounds the startup summary listing so a large
 	// catalog cannot flood the log.
@@ -118,10 +120,6 @@ func parseModelTableEntry(raw string) (modelTableEntry, error) {
 	if !validModelTableIdent(provider, modelTableMaxProviderLen) {
 		return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: invalid provider %q: want 1-128 chars of [A-Za-z0-9._-]", raw, provider)
 	}
-	if !validModelTableWire(wire) {
-		return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: invalid wire id %q: want 1-256 chars of [A-Za-z0-9._\\-/:@=+]", raw, wire)
-	}
-
 	entry := modelTableEntry{Surrogate: surrogate, Provider: provider, Wire: wire, Raw: raw}
 	if !hasFacts {
 		return entry, nil
@@ -369,23 +367,6 @@ func validModelTableIdent(s string, max int) bool {
 			r >= 'A' && r <= 'Z',
 			r >= '0' && r <= '9',
 			r == '.', r == '_', r == '-':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func validModelTableWire(s string) bool {
-	if s == "" || len(s) > modelTableMaxWireLen {
-		return false
-	}
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z',
-			r >= 'A' && r <= 'Z',
-			r >= '0' && r <= '9',
-			r == '.', r == '_', r == '-', r == '/', r == ':', r == '@', r == '=', r == '+':
 		default:
 			return false
 		}

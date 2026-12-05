@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Fixed
 
+- `-model-table` wire ids are no longer charset- or length-restricted: the wire id is the upstream provider's own model identifier, opaque to the shaper, so ids such as `~recursive/flint-latest:free` that an upstream serves are forwarded verbatim instead of failing startup. Only an empty wire id remains an error, and `;` still cannot appear in a wire id because it starts the facts.
 - Text that arrives during a chat tool call's arguments no longer closes the call; it follows the call. Chat chunks without `object`, tool fragments without `index`, and flat JSON upstream errors are understood.
 - Assistant history reaches Responses upstreams as `output_text` and `refusal`.
 - Gemini tool-result media parts and inline text, Codex tool outputs without a `call_id`, replayed arguments that are not a JSON object, and Messages `tool_reference` blocks and tool `caller`s no longer end a session.
