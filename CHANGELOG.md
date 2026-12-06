@@ -4,34 +4,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-06
+
 ### Added
 
-- `-model-table` wire ids are no longer charset- or length-restricted: the wire id is the upstream provider's own model identifier, opaque to the shaper, so ids such as `~recursive/flint-latest:free` that an upstream serves are forwarded verbatim instead of failing startup. A wire id must still be a non-empty, non-whitespace-only valid UTF-8 string without control characters (preventing silent U+FFFD corruption in JSON bodies and control-character injection in startup logs), and `;` still cannot appear in a wire id because it starts the facts.
-- Gemini Interactions (`/v1beta/interactions`) as a client over Chat, Responses, Messages and Gemini upstreams, as an upstream for Responses, Messages and Gemini clients, and natively. `POST /interactions` joins the default `-limit` patterns.
+- Gemini Interactions (`/v1beta/interactions`) as a client over Chat, Responses, Messages and Gemini upstreams, as an upstream for Responses, Messages and Gemini clients, and natively via `-native-route interactions@/v1beta/interactions`. `POST /interactions` joins the default `-limit` patterns.
 - Responses clients over Messages upstreams (`-transcode-responses-messages`).
-- `-transcode-envelope-key` (off by default) carries an upstream's opaque reasoning through a client of another dialect and back, authenticated and stateless.
+- `-transcode-envelope-key` (repeatable secret source, off by default) carries an upstream's opaque reasoning (Anthropic thinking signatures, Responses `encrypted_content`, Gemini and Interactions thought signatures) through a client of another dialect and back, sealed in an HMAC-SHA-256-authenticated, stateless envelope bound to the provider, upstream model and credential source. Envelopes never reach an upstream: conversions open or drop them and native routes drop them; a foreign or keyless envelope is the `authenticated_thinking` loss and an unauthentic one is a 400. The first key seals, every key verifies, so rotation keeps old conversations readable.
 - Structured output crosses Messages in both directions: `output_config.format` was dropped from a Messages client's request and refused toward a Messages upstream.
-- `-transcode-anthropic-ping-interval` (off by default) emits Anthropic `ping` keepalives on converted Messages streams.
-- `system_anywhere` keeps a mid-conversation system or developer turn in place on a Responses upstream. The leading turns stay in `instructions`.
+- `-transcode-anthropic-ping-interval` (off by default) emits Anthropic `event: ping` SSE keepalives at the interval on converted Messages streams, between `message_start` and the terminal event.
+- `system_anywhere` keeps a mid-conversation system or developer turn in place on a Responses upstream; the leading turns stay in `instructions`.
+- Catalog suites route by model on every path their providers serve and answer dialect-shaped refusals (`/v1/messages/count_tokens` included) when no provider serves the path; a non-strict suite's fallback receives unknown models on every path. Both were limited to a fixed list.
 
 ### Changed
 
-- A replayed call from an undeclared namespace whose bare name belongs to another tool is forwarded under its qualified name instead of being refused.
-- A Messages request field outside the contract is refused in the API's own words (`<path>: Extra inputs are not permitted`).
+- A replayed call from an undeclared namespace whose bare name belongs to another tool is forwarded under its qualified name (`namespace__name`, numbered if taken) instead of being refused, so a client-sent call is never re-pointed at a different tool.
+- A Messages request field outside the pinned contract is refused in the API's own words (`<path>: Extra inputs are not permitted`).
+- `-model-table` wire ids are no longer charset- or length-restricted: the wire id is the upstream provider's own model identifier, opaque to the shaper, so ids such as `~recursive/flint-latest:free` are forwarded verbatim instead of failing startup. A wire id must still be a non-empty, non-whitespace-only valid UTF-8 string without control characters, and `;` still cannot appear because it starts the facts.
 
 ### Fixed
 
-- `-model-table` wire ids are no longer charset- or length-restricted: the wire id is the upstream provider's own model identifier, opaque to the shaper, so ids such as `~recursive/flint-latest:free` that an upstream serves are forwarded verbatim instead of failing startup. Only an empty wire id remains an error, and `;` still cannot appear in a wire id because it starts the facts.
 - Text that arrives during a chat tool call's arguments no longer closes the call; it follows the call. Chat chunks without `object`, tool fragments without `index`, and flat JSON upstream errors are understood.
+- Converted streams that end with an open thinking block or output item are refused instead of completing as a successful model response.
+- Replies keep the order of their reasoning, text and calls in batch and stream alike on every direction: batch Gemini replies put calls before text, Messages replies put thinking first, and reasoning was shown in streams but lost in batch. A reasoning summary of several parts is accepted.
 - Assistant history reaches Responses upstreams as `output_text` and `refusal`.
 - Gemini tool-result media parts and inline text, Codex tool outputs without a `call_id`, replayed arguments that are not a JSON object, and Messages `tool_reference` blocks and tool `caller`s no longer end a session.
-- Replies keep the order of their reasoning, text and calls in batch and stream alike, on every direction: batch Gemini replies put calls before text, Messages replies put thinking first, and reasoning was shown in streams but lost in batch. A reasoning summary of several parts is accepted.
-- A catalog suite routes by model on every path its providers serve, and a non-strict suite forwards unknown models to its provider on every path; both were limited to a fixed list.
 - Responses `instructions` are not inherited through `previous_response_id`, as the API documents.
 - Inline PDFs cross between Responses and the other dialects: a Responses upstream was sent bare base64 and other upstreams the whole data URL. Images and documents by URL reach a Messages upstream.
-- Converted streams that end with an open thinking block or output item are refused instead of completing.
-- Thinking the proxy synthesized is removed when a conversation moves to a natively served Messages model.
+- Thinking the proxy synthesized (marker-signature blocks) is removed when a conversation moves to a natively served Messages model, and marker-signature thinking is scrubbed from replayed history in every turn role before anything is sent.
 - `x-should-retry` is forwarded.
+- Usage arithmetic on converted exchanges is clamped so totals that do not add up are absorbed and noted rather than emitted as a misleading success.
 
 ## [0.9.3] - 2026-11-27
 
@@ -259,6 +261,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - The four request renderers now agree on every turn role, not just the assistant role: a marker-signature thinking part is scrubbed from a system or user turn as well as an assistant one, and a thinking part with any other signature is refused centrally instead of being dropped by the first renderer that walked past it.
 
 
-[Unreleased]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.1...v0.9.2
