@@ -3,9 +3,10 @@ package transcode
 import (
 	"encoding/json"
 	"fmt"
+	"testing"
+
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openairesponses"
-	"testing"
 )
 
 func TestResponsesOutputMessageContent(t *testing.T) {

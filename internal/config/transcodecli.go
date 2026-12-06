@@ -137,17 +137,18 @@ func parseTranscodeEndpoint(
 		case transcode.UpstreamResponses,
 			transcode.UpstreamChatCompletions,
 			transcode.UpstreamMessages,
-			transcode.UpstreamGemini:
+			transcode.UpstreamGemini,
+			transcode.UpstreamInteractions:
 			return "", transcode.UpstreamProtocol(protocolName), path, nil
 		}
 		return "", "", "", fmt.Errorf(
-			"unknown upstream protocol %q (want responses, chat-completions, messages, or gemini)",
+			"unknown upstream protocol %q (want responses, chat-completions, messages, gemini, or interactions)",
 			protocolName,
 		)
 	}
 
 	switch transcode.ClientProtocol(protocolName) {
-	case transcode.ClientResponses, transcode.ClientMessages:
+	case transcode.ClientResponses, transcode.ClientMessages, transcode.ClientInteractions:
 		return transcode.ClientProtocol(protocolName), "", path, nil
 	case transcode.ClientGemini:
 		if _, err := transcode.ParseGeminiClientRoutePath(path); err != nil {
@@ -160,7 +161,7 @@ func parseTranscodeEndpoint(
 		)
 	}
 	return "", "", "", fmt.Errorf(
-		"unknown client protocol %q (want responses, messages, or gemini)",
+		"unknown client protocol %q (want responses, messages, gemini, or interactions)",
 		protocolName,
 	)
 }
@@ -209,7 +210,7 @@ func parseTranscodeRoute(value string) (proxy.TranscodeMapping, error) {
 // buildTranscodeMappings, which re-runs the strictness rejection against
 // the final policy.
 func provisionalStrictnessLoss(m transcode.Mapping) transcode.Mapping {
-	if (m.ClientProtocol == transcode.ClientMessages || m.ClientProtocol == transcode.ClientGemini) &&
+	if (m.ClientProtocol == transcode.ClientMessages || m.ClientProtocol == transcode.ClientGemini || m.ClientProtocol == transcode.ClientInteractions) &&
 		m.UpstreamProtocol == transcode.UpstreamResponses {
 		m.LossPolicy = transcode.LossPolicy{Allowed: map[transcode.Feature]struct{}{
 			transcode.FeatureToolSchemaStrictness: {},
@@ -693,4 +694,5 @@ type transcodeCLIOptions struct {
 	clientQuery         map[string]struct{}
 	negatedQuery        map[string]struct{}
 	strictDefaults      bool
+	responsesMessages   bool
 }

@@ -49,7 +49,6 @@ type SuiteConfig struct {
 	DefaultShape      transcode.CatalogShape
 	ModelRoutes       []ModelRoute
 	Fallback          http.Handler // optional fallback handler when 1 provider is available
-	FallbackRoutes    map[transcode.RouteKey]struct{}
 	Limits            transcode.BodyLimits
 	InspectionTimeout time.Duration
 	Admission         *CatalogSuiteAdmission
@@ -69,8 +68,8 @@ type CatalogSuiteHandler struct {
 	catalogHandler    *transcode.CatalogHandler
 	defaultShape      transcode.CatalogShape
 	modelMap          map[string]suiteModelTarget
+	completionRoutes  map[string]struct{}
 	fallback          http.Handler
-	fallbackRoutes    map[transcode.RouteKey]struct{}
 	limits            transcode.BodyLimits
 	inspectionTimeout time.Duration
 	strict            bool
@@ -92,6 +91,15 @@ func NewCatalogSuiteHandler(cfg SuiteConfig) *CatalogSuiteHandler {
 			}
 		}
 	}
+	// A Gemini route carries its model in the path and is matched on its own.
+	completionRoutes := make(map[string]struct{})
+	for _, target := range models {
+		for route := range target.supportedRoutes {
+			if !strings.ContainsAny(route.Path, "{}") {
+				completionRoutes[route.Path] = struct{}{}
+			}
+		}
+	}
 	admission := cfg.Admission
 	if admission == nil {
 		admission = NewCatalogSuiteAdmission(limits)
@@ -106,8 +114,8 @@ func NewCatalogSuiteHandler(cfg SuiteConfig) *CatalogSuiteHandler {
 		catalogHandler:    cfg.CatalogHandler,
 		defaultShape:      cfg.DefaultShape,
 		modelMap:          models,
+		completionRoutes:  completionRoutes,
 		fallback:          cfg.Fallback,
-		fallbackRoutes:    cloneRouteSet(cfg.FallbackRoutes),
 		limits:            limits,
 		inspectionTimeout: inspectionTimeout,
 		strict:            cfg.Strict,
@@ -143,7 +151,7 @@ func (h *CatalogSuiteHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Completion routes: inspect "model" in POST body
-	if r.Method == http.MethodPost && isCompletionRoute(reqPath) {
+	if r.Method == http.MethodPost && h.isCompletionRoute(reqPath) {
 		h.serveCompletion(w, r)
 		return
 	}
@@ -217,7 +225,12 @@ func isCatalogRoute(path string) bool {
 	return false
 }
 
-func isCompletionRoute(path string) bool {
+// isCompletionRoute reports a path whose model is in the body: one that a
+// target serves, or one whose absence a client must be told in its own dialect.
+func (h *CatalogSuiteHandler) isCompletionRoute(path string) bool {
+	if _, ok := h.completionRoutes[path]; ok {
+		return true
+	}
 	switch path {
 	case "/v1/responses", "/v1/messages", "/v1/chat/completions",
 		// Claude Code probes token counting when a gateway advertises the
@@ -319,10 +332,11 @@ func (h *CatalogSuiteHandler) serveCompletion(w http.ResponseWriter, r *http.Req
 				}
 				return
 			}
-			target = suiteModelTarget{handler: h.fallback, supportedRoutes: h.fallbackRoutes}
+			target.handler = h.fallback
 		}
+		// A known model is served only where its provider maps its name.
 		routeKey := transcode.RouteKey{Method: http.MethodPost, Path: path.Clean(r.URL.Path)}
-		if _, ok := target.supportedRoutes[routeKey]; !ok {
+		if _, ok := target.supportedRoutes[routeKey]; found && !ok {
 			h.writeDialectError(w, shape, http.StatusNotFound, fmt.Sprintf("model %q is not available for %s", modelID, routeKey.Path))
 			return
 		}

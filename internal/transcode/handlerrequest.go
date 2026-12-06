@@ -60,6 +60,9 @@ func (h *TranscodeHandler) convertRequest(
 		StreamIntent:         AcceptIsEventStream(r.Header.Get("Accept")),
 		GeminiSignatures:     h.cfg.GeminiSignatures,
 		GeminiSignatureScope: h.cfg.GeminiSignatureScope,
+		ReasoningCodec:       mapping.ReasoningCodec,
+		ReasoningProvider:    mapping.ReasoningProvider + "/" + string(mapping.UpstreamProtocol),
+		ReasoningAccount:     mapping.ReasoningAccount,
 	}
 
 	// Resolve the client model through the mapping once the decoded request
@@ -125,12 +128,9 @@ func (h *TranscodeHandler) convertRequest(
 		return nil
 	}
 
-	// Gemini-upstream routes never forward client query parameters: the
-	// Gemini API rejects unknown parameters, so an allowlisted one is an
-	// approved loss and any other is a client fault. Computed once here and
-	// merged into each branch's request-stage report, so the exchange still
-	// logs at most one request-side line.
-	queryReport, err := h.geminiClientQueryLosses(r)
+	// Query selection and its loss report share one policy with outbound
+	// URL construction, so a reported drop cannot still reach the upstream.
+	_, queryReport, err := h.mappedClientQuery(r)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -168,27 +168,17 @@ func (h *TranscodeHandler) convertRequest(
 		// existing loss, never a failure.
 		if h.cfg.Continuity != nil && echo.PreviousResponseID != nil &&
 			*echo.PreviousResponseID != "" {
-			if prior, depth, ok := resolveContinuityChain(
-				h.cfg.Continuity, h.cfg.ContinuityKey, *echo.PreviousResponseID,
-			); ok {
-				merged := make([]CanonicalTurn, 0, len(prior)+len(result.Request.Turns))
-				merged = append(merged, prior...)
-				merged = append(merged, result.Request.Turns...)
-				result.Request.Turns = merged
-				// Record how much of the prefix is proxy-reconstructed so the
-				// render's request-side gates judge only the turns this
-				// request actually authored.
-				result.Request.RetainedTurns = len(prior)
-				context.RequestDepth = depth
-				if err := continuityNote(&result.Report, depth, *echo.PreviousResponseID); err != nil {
-					return nil, nil, err
-				}
+			if _, err := h.continueFrom(*echo.PreviousResponseID, &result, context); err != nil {
+				return nil, nil, err
 			}
 		}
 		// The retained chain must include the reconstructed history, so the
 		// record call in convertResponse stores the post-merge turns.
-		context.RequestTurns = result.Request.Turns
+		context.RequestTurns = inheritedTurns(result)
 
+		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
+			return nil, nil, err
+		}
 		var rendered []byte
 		var report ConversionReport
 		switch mapping.UpstreamProtocol {
@@ -200,8 +190,12 @@ func (h *TranscodeHandler) convertRequest(
 			)
 		case UpstreamResponses:
 			rendered, report, err = RenderResponsesRequest(result.Request, context)
+		case UpstreamMessages:
+			rendered, report, err = RenderMessagesRequest(result.Request, context)
 		case UpstreamGemini:
 			rendered, report, err = RenderGeminiRequest(result.Request, context)
+		case UpstreamInteractions:
+			rendered, report, err = RenderInteractionsRequest(result.Request, context)
 		default:
 			return nil, nil, fmt.Errorf(
 				"unsupported upstream protocol %q for responses client",
@@ -244,6 +238,9 @@ func (h *TranscodeHandler) convertRequest(
 		}
 		result.Request.ClientModel = context.UpstreamModel
 
+		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
+			return nil, nil, err
+		}
 		var rendered []byte
 		var report ConversionReport
 		switch mapping.UpstreamProtocol {
@@ -257,6 +254,8 @@ func (h *TranscodeHandler) convertRequest(
 			)
 		case UpstreamGemini:
 			rendered, report, err = RenderGeminiRequest(result.Request, context)
+		case UpstreamInteractions:
+			rendered, report, err = RenderInteractionsRequest(result.Request, context)
 		default:
 			return nil, nil, fmt.Errorf(
 				"unsupported upstream protocol %q for messages client",
@@ -302,6 +301,9 @@ func (h *TranscodeHandler) convertRequest(
 		context.RequestTurns = result.Request.Turns
 		result.Request.ClientModel = context.UpstreamModel
 
+		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
+			return nil, nil, err
+		}
 		var rendered []byte
 		var report ConversionReport
 		switch mapping.UpstreamProtocol {
@@ -315,6 +317,8 @@ func (h *TranscodeHandler) convertRequest(
 			rendered, report, err = RenderResponsesRequest(result.Request, context)
 		case UpstreamMessages:
 			rendered, report, err = RenderMessagesRequest(result.Request, context)
+		case UpstreamInteractions:
+			rendered, report, err = RenderInteractionsRequest(result.Request, context)
 		default:
 			return nil, nil, fmt.Errorf(
 				"unsupported upstream protocol %q for gemini client",
@@ -332,9 +336,87 @@ func (h *TranscodeHandler) convertRequest(
 		h.logConversionReport(report, r, "request")
 		return rendered, context, nil
 
+	case ClientInteractions:
+		result, facts, err := DecodeInteractionsRequest(body, policy)
+		if err != nil {
+			return nil, nil, err
+		}
+		if result.StreamSet {
+			context.StreamIntent = result.Request.Stream
+		}
+		result.Request.Stream = context.StreamIntent
+		if err := resolveModel(result.Request.ClientModel, &result.Report); err != nil {
+			return nil, nil, err
+		}
+		context.GeminiIncludeThoughts = facts.Summaries
+		context.NoStore = facts.NoStore
+		result.Request.ClientModel = context.UpstreamModel
+		if facts.Previous != "" {
+			found, err := h.continueFrom(facts.Previous, &result, context)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !found {
+				if err := result.Report.Lose(policy, FeaturePreviousResponseID, "previous_interaction_id",
+					"the stored conversation is not available here"); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+		context.RequestTurns = inheritedTurns(result)
+
+		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
+			return nil, nil, err
+		}
+		var rendered []byte
+		var report ConversionReport
+		switch mapping.UpstreamProtocol {
+		case UpstreamChatCompletions:
+			rendered, report, err = RenderChatRequest(result.Request, context, h.cfg.Mapping.ChatCapabilities)
+		case UpstreamResponses:
+			rendered, report, err = RenderResponsesRequest(result.Request, context)
+		case UpstreamMessages:
+			rendered, report, err = RenderMessagesRequest(result.Request, context)
+		case UpstreamGemini:
+			rendered, report, err = RenderGeminiRequest(result.Request, context)
+		default:
+			return nil, nil, fmt.Errorf("unsupported upstream protocol %q for interactions client", mapping.UpstreamProtocol)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := h.checkDecodedRequestSize(rendered); err != nil {
+			return nil, nil, err
+		}
+		report.Losses = append(report.Losses, result.Report.Losses...)
+		report.Losses = append(report.Losses, queryReport.Losses...)
+		h.logConversionReport(report, r, "request")
+		return rendered, context, nil
+
 	default:
 		return nil, nil, fmt.Errorf("unknown client protocol %q", mapping.ClientProtocol)
 	}
+}
+
+// continueFrom prepends the retained conversation a previous reply's id names.
+// It reports whether one was found.
+func (h *TranscodeHandler) continueFrom(previous string, result *DecodeResult, context *ExchangeContext) (bool, error) {
+	if h.cfg.Continuity == nil {
+		return false, nil
+	}
+	prior, depth, ok := resolveContinuityChain(h.cfg.Continuity, h.cfg.ContinuityKey, previous)
+	if !ok {
+		return false, nil
+	}
+	merged := make([]CanonicalTurn, 0, len(prior)+len(result.Request.Turns))
+	merged = append(merged, prior...)
+	merged = append(merged, result.Request.Turns...)
+	result.Request.Turns = merged
+	// Record how much of the prefix is proxy-reconstructed, so the render's
+	// request-side gates judge only the turns this request actually authored.
+	result.Request.RetainedTurns = len(prior)
+	context.RequestDepth = depth
+	return true, continuityNote(&result.Report, depth, previous)
 }
 
 // sortedQueryNames returns the query parameter names in sorted order, so the
@@ -349,39 +431,40 @@ func sortedQueryNames(query url.Values) []string {
 	return names
 }
 
-// geminiClientQueryLosses applies the client-query rules of a Gemini-bound
-// route: the Gemini GenerateContent API rejects unknown query parameters, so
-// client query parameters are never forwarded. A parameter the allowlist
-// accepted is recorded as an approved loss at path ?<name>; an unallowed one
-// is a client fault (errClientQueryParameter), exactly like BuildMappedURL.
-func (h *TranscodeHandler) geminiClientQueryLosses(r *http.Request) (ConversionReport, error) {
+// mappedClientQuery selects the client parameters forwarded by this mapping
+// and reports any approved drops. GenerateContent and Interactions have no
+// mapping for client query controls; other targets forward allowed parameters.
+// The configured upstream base query is independent and is always retained.
+func (h *TranscodeHandler) mappedClientQuery(r *http.Request) (url.Values, ConversionReport, error) {
 	var report ConversionReport
-	if h.cfg.Mapping.UpstreamProtocol != UpstreamGemini {
-		return report, nil
-	}
 	clientQuery, err := upstreamClientQuery(r, h.cfg.Mapping.ClientProtocol)
 	if err != nil {
-		return report, err
+		return nil, report, err
 	}
+	drop := h.cfg.Mapping.UpstreamProtocol == UpstreamGemini || h.cfg.Mapping.UpstreamProtocol == UpstreamInteractions
 	for _, name := range sortedQueryNames(clientQuery) {
-		if _, allowed := h.cfg.Mapping.AllowedClientQuery[name]; allowed {
-			if err := report.Lose(
-				h.cfg.Mapping.LossPolicy,
-				FeatureGeminiClientQuery,
-				"?"+name,
-				"the Gemini GenerateContent API rejects unknown query parameters, so this allowed client query parameter is not forwarded",
-			); err != nil {
-				return report, err
-			}
-		} else {
-			return report, fmt.Errorf(
+		if _, allowed := h.cfg.Mapping.AllowedClientQuery[name]; !allowed {
+			return nil, report, fmt.Errorf(
 				"%w %q is not allowed on transcoded routes",
 				errClientQueryParameter,
 				name,
 			)
 		}
+		if drop {
+			if err := report.Lose(
+				h.cfg.Mapping.LossPolicy,
+				FeatureGeminiClientQuery,
+				"?"+name,
+				"this allowed client query parameter has no target representation and is not forwarded to the "+string(h.cfg.Mapping.UpstreamProtocol)+" API",
+			); err != nil {
+				return nil, report, err
+			}
+		}
 	}
-	return report, nil
+	if drop {
+		clientQuery = nil
+	}
+	return clientQuery, report, nil
 }
 
 // buildUpstreamRequest builds the outbound request: hop-by-hop sanitization,
@@ -395,21 +478,20 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	body []byte,
 	context *ExchangeContext,
 ) (*http.Request, error) {
+	clientQuery, _, err := h.mappedClientQuery(r)
+	if err != nil {
+		return nil, err
+	}
 	var targetURL *url.URL
 	if h.cfg.Mapping.UpstreamProtocol == UpstreamGemini {
 		// The Gemini GenerateContent API carries the model and operation in
 		// the path; client query parameters were already validated and
-		// recorded by geminiClientQueryLosses in convertRequest.
-		var err error
+		// recorded by mappedClientQuery in convertRequest.
 		targetURL, err = BuildGeminiURL(h.cfg.Upstream, h.cfg.Mapping.UpstreamPath, context.UpstreamModel, context.StreamIntent)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		clientQuery, err := upstreamClientQuery(r, h.cfg.Mapping.ClientProtocol)
-		if err != nil {
-			return nil, err
-		}
 		targetURL, err = BuildMappedURL(
 			h.cfg.Upstream,
 			h.cfg.Mapping.UpstreamPath,
@@ -481,4 +563,14 @@ func (h *TranscodeHandler) checkDecodedRequestSize(rendered []byte) error {
 		return errDecodedRequestTooLarge
 	}
 	return nil
+}
+
+// inheritedTurns is the conversation a follow-up continues: this request's
+// without the instructions that are scoped to it.
+func inheritedTurns(result DecodeResult) []CanonicalTurn {
+	turns, retained := result.Request.Turns, result.Request.RetainedTurns
+	if result.InstructionTurns == 0 {
+		return turns
+	}
+	return slices.Concat(turns[:retained], turns[retained+result.InstructionTurns:])
 }

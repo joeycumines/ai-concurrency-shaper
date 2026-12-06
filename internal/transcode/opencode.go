@@ -265,6 +265,8 @@ func clientProtocolToNative(protocol ClientProtocol) NativeProtocol {
 		return NativeMessages
 	case ClientGemini:
 		return NativeGemini
+	case ClientInteractions:
+		return NativeInteractions
 	}
 	return NativeResponses
 }
@@ -289,11 +291,44 @@ func FirstUserText(protocol NativeProtocol, body []byte) string {
 			return truncateRunes(text, maxText)
 		}
 		return truncateRunes(firstChatUserText(doc.Messages), maxText)
+	case NativeInteractions:
+		return truncateRunes(firstInteractionsUserText(doc.Input), maxText)
 	case NativeGemini:
 		return truncateRunes(firstGeminiUserText(doc.Contents), maxText)
 	default:
 		return truncateRunes(firstChatUserText(doc.Messages), maxText)
 	}
+}
+
+// firstInteractionsUserText reads the first user text of any form of input.
+func firstInteractionsUserText(input json.RawMessage) string {
+	var text string
+	if json.Unmarshal(input, &text) == nil {
+		return text
+	}
+	type content struct {
+		Type    string          `json:"type"`
+		Text    string          `json:"text"`
+		Content json.RawMessage `json:"content"`
+	}
+	var contents []content
+	if json.Unmarshal(input, &contents) != nil {
+		var one content
+		if json.Unmarshal(input, &one) != nil {
+			return ""
+		}
+		contents = []content{one}
+	}
+	var out strings.Builder
+	for _, c := range contents {
+		switch c.Type {
+		case "text":
+			out.WriteString(c.Text)
+		case "user_input":
+			return firstInteractionsUserText(c.Content)
+		}
+	}
+	return out.String()
 }
 
 // firstGeminiUserText reads contents-shaped input: the first user content

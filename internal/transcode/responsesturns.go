@@ -107,17 +107,9 @@ func responsesInputToTurns(
 			if strings.TrimSpace(argsStr) == "" {
 				argsStr = "{}"
 			}
-			arguments, err := decodeJSONObject(argsStr)
+			raw, err := replayedArguments(argsStr, i, report)
 			if err != nil {
-				return nil, fmt.Errorf(
-					"input item %d: function call arguments: %w",
-					i,
-					err,
-				)
-			}
-			raw, err := rawMessage(arguments)
-			if err != nil {
-				return nil, fmt.Errorf("input item %d: function call arguments: %w", i, err)
+				return nil, err
 			}
 			// Replayed history keeps the qualifier the client sent. Whether
 			// this exchange can map it is decided by the target renderer, not
@@ -144,6 +136,17 @@ func responsesInputToTurns(
 			if err != nil {
 				return nil, fmt.Errorf("input item %d: %w", i, err)
 			}
+			if value.CallID == "" {
+				if err := report.Note(
+					FeatureAgentContextOutput,
+					fmt.Sprintf("input[%d]", i),
+					"a tool output that answers no call is carried as user content naming its source",
+				); err != nil {
+					return nil, err
+				}
+				turns = append(turns, agentContextTurn(value.Name, parts))
+				continue
+			}
 			turns = appendFunctionResultTurn(turns, CanonicalFunctionResult{
 				CallID:  value.CallID,
 				IsError: false,
@@ -151,6 +154,10 @@ func responsesInputToTurns(
 			})
 
 		case *ResponsesReasoningInput:
+			if token := string(value.EncryptedContent); isReasoningEnvelope(token) {
+				turns = appendAssistantPart(turns, CanonicalReasoning{Token: token})
+				continue
+			}
 			// Reasoning items are source-specific artifacts. They may pass
 			// through unchanged only to a Responses target; crossing
 			// protocols is decided by RequirePortableArtifacts.
@@ -178,6 +185,55 @@ func responsesInputToTurns(
 		}
 	}
 	return turns, nil
+}
+
+// appendAssistantPart appends a part to the last assistant turn, or opens a new
+// assistant turn.
+func appendAssistantPart(turns []CanonicalTurn, part CanonicalPart) []CanonicalTurn {
+	if n := len(turns); n > 0 && turns[n-1].Role == CanonicalAssistant {
+		turns[n-1].Parts = append(turns[n-1].Parts, part)
+		return turns
+	}
+	return append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: []CanonicalPart{part}})
+}
+
+// replayedArguments returns the arguments of a replayed call as a JSON object.
+// A model can produce text that is not one, the call is delivered to the client
+// as it was produced, and the client replays it: refusing the replay would end
+// the conversation over a call the client already answered. The text is kept
+// whole inside an object, the only form every upstream accepts.
+func replayedArguments(arguments string, item int, report *ConversionReport) (json.RawMessage, error) {
+	if _, err := decodeJSONObject(arguments); err == nil {
+		// Verbatim: re-marshaling would reorder the members the model wrote.
+		return json.RawMessage(strings.TrimSpace(arguments)), nil
+	}
+	quoted, err := json.Marshal(arguments)
+	if err != nil {
+		return nil, err
+	}
+	if err := report.Note(
+		FeatureInvalidToolArguments,
+		fmt.Sprintf("input[%d].arguments", item),
+		"replayed arguments that are not a JSON object are carried as the string member \"arguments\"",
+	); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(`{"arguments":` + string(quoted) + `}`), nil
+}
+
+// agentContextTurn carries named untrusted context as a user turn. The markup
+// is the one Codex itself sends when its model has no tool-output form for it.
+func agentContextTurn(name string, parts []CanonicalPart) CanonicalTurn {
+	out := make([]CanonicalPart, 0, len(parts)+2)
+	out = append(out, CanonicalText{Text: "<external_" + name + ">"})
+	out = append(out, parts...)
+	out = append(out, CanonicalText{Text: "</external_" + name + ">"})
+	if len(parts) == 1 {
+		if text, ok := parts[0].(CanonicalText); ok {
+			out = []CanonicalPart{CanonicalText{Text: "<external_" + name + ">" + text.Text + "</external_" + name + ">"}}
+		}
+	}
+	return CanonicalTurn{Role: CanonicalUser, Parts: out}
 }
 
 // appendFunctionCallTurn appends a function call part to the last assistant
@@ -276,10 +332,17 @@ func responsesInputContentPartToCanonical(
 		}, nil
 
 	case *ResponsesInputFile:
+		mediaType, data := "", value.FileData
+		if strings.HasPrefix(data, "data:") {
+			var err error
+			if mediaType, data, err = splitDataURL(data); err != nil {
+				return nil, fmt.Errorf("input_file: %w", err)
+			}
+		}
 		return CanonicalDocument{
-			MediaType: "",
+			MediaType: mediaType,
 			URL:       value.FileURL,
-			Base64:    value.FileData,
+			Base64:    data,
 			FileID:    value.FileID,
 			Filename:  value.Filename,
 		}, nil
@@ -432,16 +495,28 @@ func annotatedInputPartLosses(
 	return nil
 }
 
-// splitImageDataURL parses a base64 data URL of the form
-// data:<media-type>;<parameters>;base64,<data>. The parameters section must
-// include the base64 parameter — anything else is rejected, never silently
-// reinterpreted. A non-data URL returns empty media
-// type and data.
+// splitImageDataURL parses the data URL of an image. A non-data URL returns an
+// empty media type and data.
 func splitImageDataURL(url string) (mediaType string, base64Data string, err error) {
-	const prefix = "data:"
-	if !bytes.HasPrefix([]byte(url), []byte(prefix)) {
+	if !strings.HasPrefix(url, "data:") {
 		return "", "", nil
 	}
+	if mediaType, base64Data, err = splitDataURL(url); err != nil {
+		return "", "", err
+	}
+	switch mediaType {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+		return mediaType, base64Data, nil
+	}
+	return "", "", fmt.Errorf("unsupported image media type %q", mediaType)
+}
+
+// splitDataURL parses a base64 data URL of the form
+// data:<media-type>;<parameters>;base64,<data>. The parameters section must
+// include the base64 parameter — anything else is rejected, never silently
+// reinterpreted.
+func splitDataURL(url string) (mediaType string, base64Data string, err error) {
+	const prefix = "data:"
 	rest := url[len(prefix):]
 	comma := bytes.IndexByte([]byte(rest), ',')
 	if comma < 0 {
@@ -462,11 +537,6 @@ func splitImageDataURL(url string) (mediaType string, base64Data string, err err
 	}
 	if !foundBase64 {
 		return "", "", errors.New("data URL parameters must include base64")
-	}
-	switch mediaType {
-	case "image/jpeg", "image/png", "image/gif", "image/webp":
-	default:
-		return "", "", fmt.Errorf("unsupported image media type %q", mediaType)
 	}
 	return mediaType, base64Data, nil
 }

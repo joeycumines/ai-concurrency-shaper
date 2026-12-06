@@ -78,7 +78,7 @@ func TestRenderMessagesRequestMaxTokens(t *testing.T) {
 	t.Run("a request with no output limit and no table fact is refused", func(t *testing.T) {
 		body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
 		_, _, err := renderGeminiToMessages(t, body, messagesContext())
-		if err == nil || !strings.Contains(err.Error(), "maxOutputTokens is required") {
+		if err == nil || !strings.Contains(err.Error(), "an output limit is required") {
 			t.Fatalf("error = %v, want the required max_tokens refusal", err)
 		}
 	})

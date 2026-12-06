@@ -238,11 +238,11 @@ func FromProviderAuthForUpstream(policy *auth.AuthPolicy, target UpstreamProtoco
 		switch target {
 		case UpstreamResponses, UpstreamChatCompletions:
 			out.Mode = AuthBearer
-		case UpstreamGemini:
+		case UpstreamGemini, UpstreamInteractions:
 			out.Mode = AuthGoogAPIKey
 		}
 	case AuthAPIKey:
-		if target == UpstreamGemini {
+		if target == UpstreamGemini || target == UpstreamInteractions {
 			out.Mode = AuthGoogAPIKey
 		}
 	case AuthGoogAPIKey:
@@ -339,7 +339,7 @@ func ApplyTargetAuthentication(
 			mode = AuthXAPIKey
 		case UpstreamResponses, UpstreamChatCompletions:
 			mode = AuthBearer
-		case UpstreamGemini:
+		case UpstreamGemini, UpstreamInteractions:
 			mode = AuthGoogAPIKey
 		default:
 			return fmt.Errorf("auto auth has no rule for %q", target)

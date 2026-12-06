@@ -308,6 +308,9 @@ func TestParseModelTableEntry_RichFacts(t *testing.T) {
 	if _, err := parseModelTableEntry("s@p=w;description=" + strings.Repeat("x", modelTableMaxDescriptionLen+1)); err == nil {
 		t.Fatal("oversized description was accepted")
 	}
+	if _, err := parseModelTableEntry("s@p=w;tags=" + strings.Repeat("x", 65)); err == nil {
+		t.Fatal("oversized tag was accepted")
+	}
 	assertModelTableParseError(t, "s@p=w;description=a\xffb",
 		`invalid -model-table "s@p=w;description=a\xffb": invalid description: must be valid UTF-8`)
 	assertModelTableParseError(t, "s@p=w;description=a\u009bb",

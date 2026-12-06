@@ -491,11 +491,11 @@ func TestChatStreamComposedAnthropicUsageTail(t *testing.T) {
 	}
 	// Anthropic semantics: input_tokens + cache_read = total (42); the
 	// uncached input is 42 - 5.
-	if delta.Usage.InputTokens != 37 || delta.Usage.OutputTokens != 18 {
+	if derefInt(delta.Usage.InputTokens) != 37 || delta.Usage.OutputTokens != 18 {
 		t.Fatalf("message_delta usage = %+v, want uncached totals", delta.Usage)
 	}
-	if delta.Usage.CacheReadInputTokens != 5 {
-		t.Fatalf("message_delta cache_read = %d, want 5", delta.Usage.CacheReadInputTokens)
+	if derefInt(delta.Usage.CacheReadInputTokens) != 5 {
+		t.Fatalf("message_delta cache_read = %d, want 5", derefInt(delta.Usage.CacheReadInputTokens))
 	}
 	if delta.Usage.OutputTokensDetails == nil || delta.Usage.OutputTokensDetails.ThinkingTokens != 12 {
 		t.Fatalf("message_delta thinking tokens = %+v, want 12", delta.Usage.OutputTokensDetails)
@@ -640,15 +640,15 @@ func TestChatStreamComposedCreatedCacheTokens(t *testing.T) {
 		if delta.Usage == nil {
 			t.Fatal("message_delta usage is nil")
 		}
-		if delta.Usage.CacheCreationInputTokens != 7 {
-			t.Fatalf("cache_creation_input_tokens = %d, want 7", delta.Usage.CacheCreationInputTokens)
+		if derefInt(delta.Usage.CacheCreationInputTokens) != 7 {
+			t.Fatalf("cache_creation_input_tokens = %d, want 7", derefInt(delta.Usage.CacheCreationInputTokens))
 		}
-		if delta.Usage.CacheReadInputTokens != 5 {
-			t.Fatalf("cache_read_input_tokens = %d, want 5", delta.Usage.CacheReadInputTokens)
+		if derefInt(delta.Usage.CacheReadInputTokens) != 5 {
+			t.Fatalf("cache_read_input_tokens = %d, want 5", derefInt(delta.Usage.CacheReadInputTokens))
 		}
 		// Uncached input: 42 - 5 (cached) - 7 (created).
-		if delta.Usage.InputTokens != 30 {
-			t.Fatalf("input_tokens = %d, want 30", delta.Usage.InputTokens)
+		if derefInt(delta.Usage.InputTokens) != 30 {
+			t.Fatalf("input_tokens = %d, want 30", derefInt(delta.Usage.InputTokens))
 		}
 		if got := countFeature(*converter.ConversionReport(), FeatureUsageCacheWriteUnknown); got != 0 {
 			t.Fatalf("usage_cache_write_unknown losses = %d, want 0 (the component is known)", got)
@@ -660,8 +660,8 @@ func TestChatStreamComposedCreatedCacheTokens(t *testing.T) {
 		if delta.Usage == nil {
 			t.Fatal("message_delta usage is nil")
 		}
-		if delta.Usage.CacheCreationInputTokens != 0 {
-			t.Fatalf("cache_creation_input_tokens = %d, want 0", delta.Usage.CacheCreationInputTokens)
+		if derefInt(delta.Usage.CacheCreationInputTokens) != 0 {
+			t.Fatalf("cache_creation_input_tokens = %d, want 0", derefInt(delta.Usage.CacheCreationInputTokens))
 		}
 		if got := countFeature(*converter.ConversionReport(), FeatureUsageCacheWriteUnknown); got != 1 {
 			t.Fatalf("usage_cache_write_unknown losses = %d, want exactly 1", got)

@@ -374,3 +374,36 @@ func TestUnsupportedTypeError(t *testing.T) {
 		t.Fatalf("Error() = %q", e.Error())
 	}
 }
+
+func TestWireObject(t *testing.T) {
+	var absent Field[string]
+	if !absent.IsZero() {
+		t.Fatal("absent field must be zero for omitempty")
+	}
+	absent.Present = true
+	if absent.IsZero() {
+		t.Fatal("present field must not be zero")
+	}
+	if got := string(TrimSpace([]byte(" \n\t{}\r "))); got != "{}" {
+		t.Fatalf("TrimSpace = %q", got)
+	}
+}
+
+func TestWireObjectFull(t *testing.T) {
+	// Field.MarshalJSON renders the value, not the presence flag.
+	f := Field[string]{Value: "hello", Present: true}
+	out, err := f.MarshalJSON()
+	if err != nil || string(out) != `"hello"` {
+		t.Fatalf("Field.MarshalJSON = %s %v", out, err)
+	}
+	// walkToken returns decoder tokens in order.
+	dec := json.NewDecoder(strings.NewReader(`{"a":1}`))
+	tok, err := walkToken(dec)
+	if err != nil || tok != json.Delim('{') {
+		t.Fatalf("walkToken = %v %v", tok, err)
+	}
+	tok, err = walkToken(dec)
+	if err != nil || tok != "a" {
+		t.Fatalf("walkToken key = %v %v", tok, err)
+	}
+}

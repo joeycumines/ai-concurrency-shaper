@@ -470,9 +470,7 @@ func TestE2E_OpencodeStealth_RealBinary(t *testing.T) {
 	logs := out.String()
 	for _, want := range []string{
 		"native: 3 route(s): messages@/v1/messages, chat@/v1/chat/completions, responses@/v1/responses",
-		// The upstream here is a local fake, so the preset reports the
-		// off-host note rather than claiming an opencode.ai mount.
-		`note: -opencode preset enabled for provider "opencode-go" whose upstream host "127.0.0.1" is not opencode.ai`,
+		`opencode preset: provider "opencode-go" emits the first-party request shape to upstream host "127.0.0.1"`,
 	} {
 		if !strings.Contains(logs, want) {
 			t.Fatalf("startup log missing %q:\n%s", want, logs)

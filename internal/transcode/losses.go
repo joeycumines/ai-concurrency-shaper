@@ -87,6 +87,23 @@ const (
 	// acceptance). Deliberately NOT in lossRegistry: it is not a loss, so
 	// it is not policy-addressable via -transcode-allow-loss.
 	FeatureToolResultTextJoin Feature = "tool_result_text_join"
+	// The next three are notes about chat stream defects that have exactly one
+	// reading, so they are absorbed; like the join above they are not losses.
+	FeatureChatContentDuringToolCall Feature = "chat_content_during_tool_call"
+	FeatureChatStreamToolIndex       Feature = "chat_stream_tool_index_missing"
+	FeatureChatStreamObject          Feature = "chat_stream_object_missing"
+	// InteractionsTerminalSteps records complete output first supplied in the
+	// terminal resource, after its streamed prefix has been reconciled.
+	FeatureInteractionsTerminalSteps Feature = "interactions_terminal_steps"
+	// AgentContextOutput and GeminiInlineText are notes too: the content keeps
+	// its bytes and its authority in another shape.
+	FeatureAgentContextOutput Feature = "agent_context_output"
+	FeatureGeminiInlineText   Feature = "gemini_inline_text"
+	// ChatContentOrder is a note: a chat message cannot order its text against
+	// its tool calls.
+	FeatureChatContentOrder Feature = "chat_content_order"
+	// InvalidToolArguments is a note: every byte is kept.
+	FeatureInvalidToolArguments Feature = "invalid_tool_arguments"
 	// NamespaceReplayUndeclared covers replayed history whose function call
 	// names a namespace the rendering exchange does not declare. The
 	// qualifier stays on the canonical part (a Responses target carries it
@@ -264,11 +281,9 @@ const (
 	// permission.
 	FeatureResponsesControls Feature = "responses_controls"
 	// AnthropicControls covers the Anthropic Messages client-side envelope
-	// controls (context_management, output_config): they are client/server
-	// conversation controls with no representation in the target request —
-	// output_config.budget_tokens duplicates the max_tokens output budget
-	// already carried by max_tokens, and context_management edits direct
-	// server-side context trimming. An approved loss drops them observably.
+	// controls: context_management, which directs server-side trimming, and
+	// every member of output_config but its format. An approved loss drops them
+	// observably.
 	FeatureAnthropicControls Feature = "anthropic_controls"
 	// AnthropicToolChanges covers mid-conversation tool changes and replayed
 	// MCP listings. A custom definition is hoisted into the global tool list;
@@ -333,9 +348,8 @@ const (
 	// retrieval). Dropping them changes what the model can do, so the loss is
 	// not a default.
 	FeatureGeminiProviderTools Feature = "gemini_provider_tools"
-	// GeminiClientQuery covers a client query parameter on a Gemini-bound
-	// route that the Gemini GenerateContent API does not accept: it is
-	// dropped and the drop is logged.
+	// GeminiClientQuery covers a client query parameter with no mapping to a
+	// GenerateContent or Interactions upstream: it is dropped and logged.
 	FeatureGeminiClientQuery Feature = "gemini_client_query"
 	// GeminiThoughtSignaturePlaceholder covers the documented
 	// skip_thought_signature_validator placeholder sent on the first
@@ -456,7 +470,7 @@ var lossRegistry = []lossEntry{
 	{FeatureTopK, "the top_k setting cannot be reproduced in the target"},
 	{FeatureLogprobs, "token log-probabilities in an upstream RESPONSE cannot be reproduced in the target response (the response-side key; replayed log-probabilities on a request are relayed provider metadata and are noted under request_logprobs_replay instead)"},
 	{FeatureResponsesControls, "the Responses envelope controls that are tolerated observably: include and client_metadata are noted, prompt_cache_key is dropped, and user and store are dropped on a target that models neither (Chat renders both), all under this permission, and Responses envelope controls echoed on an upstream response are dropped under this permission; the request-side conversation-state controls (background, max_tool_calls, prompt, safety_identifier, status) remain typed unsupported-feature errors under every policy"},
-	{FeatureAnthropicControls, "the Anthropic Messages client-side envelope controls (context_management, output_config) have no representation in the target request; an approved loss drops them observably"},
+	{FeatureAnthropicControls, "the Anthropic Messages client-side envelope controls (context_management, and output_config other than its format) have no representation in the target request; an approved loss drops them observably"},
 	{FeatureRequestCitations, "request citations on text blocks cannot be reproduced in the target request"},
 	{FeatureAnthropicToolChanges, "Anthropic mid-conversation tool changes use a global tool list: new and unchanged definitions are hoisted with a timing Note; changed definitions also require a policy-gated loss and their Note explains supersession; withdrawals, references and replayed MCP listings are policy-gated losses, while upstream response listings produce a Note"},
 	{FeatureBuiltinTools, "Responses built-in tools (web_search, file_search, code_interpreter, computer_use, and other non-function tool types) cannot be reproduced in a chat request; an approved loss drops them, and a tool_choice the drop leaves dangling is reconciled (auto drops with a note, required and named references reject)"},
@@ -469,7 +483,7 @@ var lossRegistry = []lossEntry{
 	{FeatureGeminiThoughtSignature, "Gemini thought summaries and thought signatures cannot be replayed to another provider and are dropped"},
 	{FeatureGeminiPartMetadata, "Gemini per-part metadata (mediaResolution, mediaProcessing, partMetadata) cannot be reproduced in the target request"},
 	{FeatureGeminiProviderTools, "Gemini provider-executed tools (code execution, search, URL context, maps, computer use, MCP servers, retrieval) cannot be reproduced and dropping them changes what the model can do"},
-	{FeatureGeminiClientQuery, "a client query parameter on a Gemini-bound route that the Gemini GenerateContent API does not accept is not forwarded"},
+	{FeatureGeminiClientQuery, "a client query parameter with no mapping to a GenerateContent or Interactions upstream is not forwarded"},
 	{FeatureGeminiThoughtSignaturePlaceholder, "no stored thought signature exists for this function call, so the documented skip_thought_signature_validator placeholder is sent to Gemini"},
 	{FeatureGeminiCandidateCollapse, "the Gemini response carried multiple candidates and only the lowest index can be represented in the target response"},
 	{FeatureGeminiSafetyMetadata, "Gemini safety ratings (prompt feedback and per-candidate) cannot be reproduced in the target response"},

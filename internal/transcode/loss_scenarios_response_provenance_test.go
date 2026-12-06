@@ -65,7 +65,7 @@ func lossScenariosResponseProvenance(t *testing.T) []lossScenario {
 			perm: []Feature{FeatureAnthropicControls},
 			run: func(policy LossPolicy) (ConversionReport, error) {
 				result, err := DecodeMessagesRequest([]byte(
-					`{"model":"m","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"context_management":{"edits":[]},"output_config":{"budget_tokens":32000}}`,
+					`{"model":"m","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"context_management":{"edits":[]},"output_config":{"effort":"high"}}`,
 				), policy)
 				return result.Report, err
 			},

@@ -12,6 +12,14 @@ func (s *chatResponsesStreamState) finish(
 	finishReason string,
 ) ([]ResponsesSSEEvent, error) {
 	var events []ResponsesSSEEvent
+	if len(s.heldContent) > 0 {
+		// The calls end here at the latest, so nothing is left to wait for.
+		released, err := s.releaseContent()
+		if err != nil {
+			return nil, err
+		}
+		events = released
+	}
 
 	// Close every pending tool call: arguments done (arguments, "{}" for
 	// empty, no name — ) then output_item.done. A
@@ -214,10 +222,9 @@ func (s *chatResponsesStreamState) terminalEnvelope() ResponsesSSEEvent {
 // continuityTurns rebuilds the canonical request turns the completed stream
 // continues: the request turns the exchange decoded (already
 // continuity-resolved, so the chain includes reconstructed history) followed
-// by the assistant turns the terminal envelope rendered. It mirrors
-// responseItemsToTurns over the terminal output items (message items become
-// assistant turns with call folding; result/reasoning items skipped), using
-// the state's own text/refusal accumulators would double-count: the terminal
+// by the assistant turns the terminal envelope rendered. The shared
+// responseItemsToTurns rules retain portable content and sealed reasoning.
+// Using the state's own text/refusal accumulators would double-count: the terminal
 // items already carry the materialized content at release. Call with the
 // exchange's request turns; nil when the terminal never released.
 // It also returns how many tool calls were omitted because their arguments did not
@@ -227,61 +234,7 @@ func (s *chatResponsesStreamState) continuityTurns(requestTurns []CanonicalTurn,
 	if s.streamError != nil || !s.terminalReleased {
 		return "", nil, 0, 0, false
 	}
-	items := s.finalOutputItems()
-	turns := make([]CanonicalTurn, 0, len(requestTurns)+2)
-	turns = append(turns, requestTurns...)
-	omitted := 0
-	for _, item := range items {
-		switch value := item.(type) {
-		case *ResponsesOutputMessage:
-			parts, err := responsesOutputContentToCanonical(value.Content)
-			if err != nil || len(parts) == 0 {
-				continue
-			}
-			// Streamed reasoning items materialize as message items whose
-			// parts may include synthesized thinking: thinking is ephemeral
-			// model reasoning, not conversation content, and no Chat render
-			// carries it — drop it so the retained chain always renders.
-			kept := parts[:0]
-			for _, part := range parts {
-				if _, ok := part.(CanonicalThinkingPart); ok {
-					continue
-				}
-				kept = append(kept, part)
-			}
-			if len(kept) == 0 {
-				continue
-			}
-			turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: kept})
-		case *ResponsesFunctionCallOutputItem:
-			// Retained history is re-validated by the REQUEST-side renderer,
-			// which requires object-shaped arguments. The streamed arguments
-			// are raw accumulated model output, so a call that did not decode
-			// as a JSON object cannot be replayed; carrying it verbatim minted
-			// a part the renderer rejects and failed the FOLLOW-UP request
-			// over content the client never sent. Carry the normalized object
-			// and omit the calls that have none - the same rule the
-			// non-streaming record path applies, so both retain the same turns.
-			arguments := ParseToolArguments(value.Arguments)
-			if !arguments.IsObject {
-				omitted++
-				continue
-			}
-			part := CanonicalFunctionCall{
-				CallID:    value.CallID,
-				Name:      value.Name,
-				Namespace: value.Namespace,
-				Arguments: arguments.Object,
-			}
-			if len(turns) > 0 && turns[len(turns)-1].Role == CanonicalAssistant {
-				turns[len(turns)-1].Parts = append(turns[len(turns)-1].Parts, part)
-			} else {
-				turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: []CanonicalPart{part}})
-			}
-		default:
-			continue
-		}
-	}
+	turns, omitted := continueWithOutput(s.ctx, requestTurns, s.finalOutputItems())
 	if len(turns) == 0 {
 		return "", nil, 0, 0, false
 	}
@@ -345,27 +298,7 @@ func (s *chatResponsesStreamState) baseEnvelope(status string) ResponseEnvelope 
 		Model:     s.model,
 		Output:    []ResponsesOutputItem{},
 	}
-	if s.echo != nil {
-		envelope.Instructions = s.echo.Instructions
-		if s.echo.MaxOutputTokens != nil {
-			value := int64(*s.echo.MaxOutputTokens)
-			envelope.MaxOutputTokens = &value
-		}
-		envelope.ParallelToolCalls = new(s.echo.ParallelToolCalls)
-		envelope.PreviousResponseID = s.echo.PreviousResponseID
-		envelope.Store = s.echo.Store
-		envelope.Temperature = &s.echo.Temperature
-		envelope.TopP = &s.echo.TopP
-		envelope.Truncation = s.echo.Truncation
-		envelope.User = s.echo.User
-		envelope.Metadata = s.echo.Metadata
-		envelope.Tools = s.echo.Tools
-		envelope.ToolChoice = &s.echo.ToolChoice
-		envelope.Reasoning = s.echo.Reasoning
-		envelope.Text = s.echo.Text
-		envelope.ServiceTier = s.echo.ServiceTier
-		envelope.TopLogprobs = s.echo.TopLogprobs
-	}
+	echoRequest(&envelope, s.echo)
 	return envelope
 }
 

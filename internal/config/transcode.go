@@ -17,6 +17,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -58,12 +59,12 @@ func buildTranscodeMappings(
 	mappingLossPolicy := func(m transcode.Mapping) transcode.LossPolicy {
 		lp := transcode.LossPolicy{Allowed: make(map[transcode.Feature]struct{}, len(lossPolicy.Allowed)+3)}
 		maps.Copy(lp.Allowed, lossPolicy.Allowed)
-		if !opts.strictDefaults && (m.ClientProtocol == transcode.ClientMessages || m.ClientProtocol == transcode.ClientGemini) && m.UpstreamProtocol == transcode.UpstreamResponses {
+		if !opts.strictDefaults && (m.ClientProtocol == transcode.ClientMessages || m.ClientProtocol == transcode.ClientGemini || m.ClientProtocol == transcode.ClientInteractions) && m.UpstreamProtocol == transcode.UpstreamResponses {
 			if _, negated := opts.negatedLosses[transcode.FeatureToolSchemaStrictness]; !negated {
 				lp.Allowed[transcode.FeatureToolSchemaStrictness] = struct{}{}
 			}
 		}
-		if !opts.strictDefaults && m.UpstreamProtocol == transcode.UpstreamGemini {
+		if !opts.strictDefaults && (m.UpstreamProtocol == transcode.UpstreamGemini || m.UpstreamProtocol == transcode.UpstreamInteractions) {
 			for _, feature := range []transcode.Feature{transcode.FeatureMetadata, transcode.FeatureParallelToolCalls} {
 				if _, negated := opts.negatedLosses[feature]; !negated {
 					lp.Allowed[feature] = struct{}{}
@@ -101,6 +102,16 @@ func buildTranscodeMappings(
 			ClientProtocol:   transcode.ClientResponses,
 			UpstreamProtocol: transcode.UpstreamChatCompletions,
 			UpstreamPath:     "/v1/chat/completions",
+			ModelMap:         transcode.ModelMap{AllowIdentity: true},
+			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
+		}))
+	}
+	if opts.responsesMessages {
+		mappings = append(mappings, lossMapping(transcode.Mapping{
+			ClientRoute:      mustRouteKey(httpMethodPost, "/v1/responses"),
+			ClientProtocol:   transcode.ClientResponses,
+			UpstreamProtocol: transcode.UpstreamMessages,
+			UpstreamPath:     "/v1/messages",
 			ModelMap:         transcode.ModelMap{AllowIdentity: true},
 			Auth:             transcode.AuthPolicy{Mode: transcode.AuthNone},
 		}))
@@ -212,6 +223,17 @@ func validateMBFlag(name string, value int64, shift uint) error {
 // empty means the table is not configured and the provider-scope -transcode-model
 // values are the only model-mapping source.
 func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
+	if p.TranscodeAnthropicPing < 0 {
+		return fmt.Errorf("-transcode-anthropic-ping-interval must not be negative (got %s)", p.TranscodeAnthropicPing)
+	}
+	reasoningCodec, err := loadReasoningCodec(p.TranscodeEnvelopeKeys)
+	if err != nil {
+		return err
+	}
+	// Reasoning belongs to the credential source that produced it. A source
+	// specification can contain private helper arguments; the codec binds this
+	// identity without exposing it in the envelope.
+	reasoningAccount := p.AuthSource + "|" + p.TranscodeAuthSource
 	if err := validateMBFlag("-transcode-max-request-mb", p.TranscodeMaxRequestMB, 20); err != nil {
 		return err
 	}
@@ -340,6 +362,7 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		clientQuery:         allowedQuery,
 		negatedQuery:        negatedQuery,
 		strictDefaults:      p.TranscodeStrictDefaults,
+		responsesMessages:   p.TranscodeResponsesMessages,
 		geminiPresets: geminiPresetFlags{
 			GeminiChat:      p.TranscodeGeminiChat,
 			GeminiResponses: p.TranscodeGeminiResponses,
@@ -442,6 +465,12 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 			mappings[i].BodyLimits.SuccessfulResponseBytes = p.TranscodeMaxResponseMB << 20
 		}
 		mappings[i].FlowLogDir = p.TranscodeFlowLogDir
+		mappings[i].Mapping.ReasoningCodec = reasoningCodec
+		mappings[i].Mapping.ReasoningProvider = effectiveName(p)
+		mappings[i].Mapping.ReasoningAccount = reasoningAccount
+		if mappings[i].ClientProtocol == transcode.ClientMessages {
+			mappings[i].Mapping.AnthropicPingInterval = p.TranscodeAnthropicPing
+		}
 
 		if p.TranscodeContinuity {
 			if p.continuityStore == nil {
@@ -509,6 +538,8 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 			return transcode.NativeMessages, true
 		case transcode.UpstreamGemini:
 			return transcode.NativeGemini, true
+		case transcode.UpstreamInteractions:
+			return transcode.NativeInteractions, true
 		default:
 			return "", false
 		}
@@ -622,3 +653,36 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	}
 	return nil
 }
+
+// loadReasoningCodec reads the envelope keys. No key means no envelopes.
+func loadReasoningCodec(sources []string) (*transcode.ReasoningCodec, error) {
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	var keys [][]byte
+	for _, raw := range sources {
+		kind, arg, ok := strings.Cut(raw, ":")
+		var source auth.SecretSource
+		switch {
+		case ok && kind == "env" && validEnvVarName(arg):
+			source = auth.NewEnvSecretSource(arg)
+		case ok && kind == "file" && arg != "":
+			source = auth.NewFileSecretSource(arg)
+		default:
+			return nil, errors.New("-transcode-envelope-key: want env:VAR or file:PATH")
+		}
+		secret, err := source.Secret(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("-transcode-envelope-key %s: %w", raw, err)
+		}
+		key := strings.TrimSpace(secret)
+		if len(key) < minEnvelopeKeyBytes {
+			return nil, fmt.Errorf("-transcode-envelope-key %s: the key must be at least %d bytes", raw, minEnvelopeKeyBytes)
+		}
+		keys = append(keys, []byte(key))
+	}
+	return transcode.NewReasoningCodec(keys...)
+}
+
+// minEnvelopeKeyBytes is the security level of the envelope's MAC.
+const minEnvelopeKeyBytes = 32

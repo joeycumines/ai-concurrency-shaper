@@ -307,6 +307,7 @@ func DefaultPatterns() []Pattern {
 		// Google Gemini-style (generateContent, streamGenerateContent as suffixes)
 		"POST /generateContent",
 		"POST /streamGenerateContent",
+		"POST /interactions",
 	}
 
 	var out []Pattern

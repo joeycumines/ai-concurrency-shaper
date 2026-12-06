@@ -404,7 +404,7 @@ func TestUndeclaredNamespaceReplayIsPolicyGatedAndNeverMisattributes(t *testing.
 		// A PERMISSIVE policy still must not let the call be re-pointed at the
 		// surviving plain tool that already owns the bare name.
 		policy := LossPolicy{Allowed: map[Feature]struct{}{FeatureNamespaceReplayUndeclared: {}}}
-		_, _, err := renderChat(t, `{
+		raw, _, err := renderChat(t, `{
 			"model": "m",
 			"tools": [
 				{"type": "function", "name": "search", "description": "x", "strict": false,
@@ -417,13 +417,10 @@ func TestUndeclaredNamespaceReplayIsPolicyGatedAndNeverMisattributes(t *testing.
 				{"type": "function_call", "call_id": "call-1", "name": "search", "namespace": "undeclared", "arguments": "{}"}
 			]
 		}`, policy)
-		if err == nil {
-			t.Fatal("want a refusal: the bare name belongs to another declared tool, so forwarding it " +
-				"would attribute the call to that tool instead")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !strings.Contains(err.Error(), "already used by another declared tool") {
-			t.Errorf("error = %q, want it to name the collision", err.Error())
-		}
+		assertReplayNotAttributed(t, []byte(raw), "search")
 	})
 
 	t.Run("a_target_that_carries_the_qualifier_is_not_refused", func(t *testing.T) {
@@ -494,15 +491,12 @@ func TestNamespaceParallelCallsCarryTheirQualifiers(t *testing.T) {
 	}
 }
 
-// TestUndeclaredNamespaceRefusalCoversNamespaceOwnedNames closes the coverage
-// gap on the refusal: production collisions are not only against a plain
-// tool. The replayed name can equally be owned by another namespace's flat
-// name (bare or qualified), or by a plain tool whose name merely looks
-// qualified. If the ownership test were ever narrowed to the plain-tool set
-// alone, the call would be silently re-pointed at the owning tool again, so
-// each shape is pinned here. A PERMISSIVE policy is used throughout: the
-// refusal must hold even when the loss itself is approved.
-func TestUndeclaredNamespaceRefusalCoversNamespaceOwnedNames(t *testing.T) {
+// TestUndeclaredNamespaceReplayIsNeverMisattributed covers every way a declared
+// tool can own the replayed call's bare name: a plain tool, another
+// namespace's flat name (bare or qualified), or a plain tool whose name merely
+// looks qualified. If the ownership test were narrowed to the plain-tool set,
+// the call would be silently re-pointed at the owning tool.
+func TestUndeclaredNamespaceReplayIsNeverMisattributed(t *testing.T) {
 	permissive := LossPolicy{Allowed: map[Feature]struct{}{FeatureNamespaceReplayUndeclared: {}}}
 	fn := func(name string) string {
 		return `{"type": "function", "name": "` + name + `", "description": "x", "strict": false,` +
@@ -513,30 +507,30 @@ func TestUndeclaredNamespaceRefusalCoversNamespaceOwnedNames(t *testing.T) {
 			strings.Join(children, ",") + `]}`
 	}
 	for _, tc := range []struct {
-		name    string
-		tools   string
-		replay  string
-		wantErr string
+		name   string
+		tools  string
+		replay string
+		called string
 	}{
 		{
-			name:    "owned by another namespace's bare flat name",
-			tools:   ns("DECLNS", fn("CHILD")),
-			replay:  `"name": "CHILD", "namespace": "undeclared"`,
-			wantErr: "already used by another declared tool",
+			name:   "owned by another namespace's bare flat name",
+			tools:  ns("DECLNS", fn("CHILD")),
+			replay: `"name": "CHILD", "namespace": "undeclared"`,
+			called: "CHILD",
 		},
 		{
 			// A plain CHILD forces DECLNS's child to be QUALIFIED, so the
 			// owned name is DECLNS__CHILD.
-			name:    "owned by another namespace's qualified flat name",
-			tools:   fn("CHILD") + "," + ns("DECLNS", fn("CHILD")),
-			replay:  `"name": "DECLNS__CHILD", "namespace": "undeclared"`,
-			wantErr: "already used by another declared tool",
+			name:   "owned by another namespace's qualified flat name",
+			tools:  fn("CHILD") + "," + ns("DECLNS", fn("CHILD")),
+			replay: `"name": "DECLNS__CHILD", "namespace": "undeclared"`,
+			called: "DECLNS__CHILD",
 		},
 		{
-			name:    "owned by a plain tool whose name only looks qualified",
-			tools:   fn("PLAIN__LOOKALIKE") + "," + ns("DECLNS", fn("CHILD")),
-			replay:  `"name": "PLAIN__LOOKALIKE", "namespace": "undeclared"`,
-			wantErr: "already used by another declared tool",
+			name:   "owned by a plain tool whose name only looks qualified",
+			tools:  fn("PLAIN__LOOKALIKE") + "," + ns("DECLNS", fn("CHILD")),
+			replay: `"name": "PLAIN__LOOKALIKE", "namespace": "undeclared"`,
+			called: "PLAIN__LOOKALIKE",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -550,14 +544,11 @@ func TestUndeclaredNamespaceRefusalCoversNamespaceOwnedNames(t *testing.T) {
 			context.LossPolicy = permissive
 			context.OriginalResponsesRequest = echo
 			context.ToolNames = result.ToolNames
-			_, _, err = RenderChatRequest(result.Request, context, ChatCapabilities{})
-			if err == nil {
-				t.Fatalf("want a refusal: the replayed name is owned, so forwarding it would "+
-					"re-point the call at the owning tool (replayed %s)", tc.replay)
+			raw, _, err := RenderChatRequest(result.Request, context, ChatCapabilities{})
+			if err != nil {
+				t.Fatal(err)
 			}
-			if !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("error = %q, want it to contain %q", err.Error(), tc.wantErr)
-			}
+			assertReplayNotAttributed(t, raw, tc.called)
 		})
 	}
 }

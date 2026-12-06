@@ -220,11 +220,10 @@ func namespaceReplayOwnedName(tools []CanonicalTool, bareName string) bool {
 //   - no qualifier: the bare name is the call's name;
 //   - the exchange declares this (namespace, name) pair: the flat wire name,
 //     so the upstream sees exactly the tool it was taught;
-//   - the exchange does not declare the pair and a surviving tool owns the bare
-//     name: an error, because forwarding it would attribute a client-sent call
-//     to a different tool (no policy can approve that);
-//   - otherwise: one namespace_replay_undeclared loss, and the bare name,
-//     which is the only representation a flattening target can receive.
+//   - otherwise: one namespace_replay_undeclared loss, and the bare name, or the
+//     qualified spelling when a surviving tool owns the bare name: forwarding
+//     that would attribute a client-sent call to a different tool. The client
+//     replays its history on every turn, so refusing it would end the session.
 type namespaceReplayResolve struct {
 	names  *ToolNames
 	tools  []CanonicalTool
@@ -255,13 +254,15 @@ func (r namespaceReplayResolve) wireName(call CanonicalFunctionCall, path string
 	if flat, ok := r.names.flatName(ref); ok {
 		return flat, nil
 	}
-	if namespaceReplayOwnedName(r.tools, call.Name) {
-		return "", fmt.Errorf(
-			"%s: function call %q declares namespace %q, which this request does not "+
-				"declare for that name, and the name is already used by another declared tool; "+
-				"forwarding it would attribute the call to that tool instead",
-			path, call.Name, call.Namespace,
-		)
+	// The bare name may belong to a declared tool, and forwarding it would
+	// attribute the call to that tool. The qualified spelling cannot.
+	name, detail := call.Name, "its bare child name"
+	if namespaceReplayOwnedName(r.tools, name) {
+		base := call.Namespace + "__" + call.Name
+		name, detail = base, "its qualified name, because another declared tool owns the bare one"
+		for n := 2; namespaceReplayOwnedName(r.tools, name); n++ {
+			name = fmt.Sprintf("%s_%d", base, n)
+		}
 	}
 	if err := r.report.Lose(
 		r.policy,
@@ -269,14 +270,15 @@ func (r namespaceReplayResolve) wireName(call CanonicalFunctionCall, path string
 		path,
 		fmt.Sprintf(
 			"replayed call %q references namespace %q, which this request does not declare for that name; "+
-				"the qualifier cannot be mapped, so the call is forwarded under its bare child name",
+				"the qualifier cannot be mapped, so the call is forwarded under %s",
 			call.Name,
 			call.Namespace,
+			detail,
 		),
 	); err != nil {
 		return "", err
 	}
-	return call.Name, nil
+	return name, nil
 }
 
 // flattenNamespaceTool returns the nested function tools of a namespace

@@ -375,11 +375,10 @@ func TestCatalogSuite_SubresourceNotCatalog(t *testing.T) {
 		_, _ = w.Write([]byte("fallback ok"))
 	})
 	suite := router.NewCatalogSuiteHandler(router.SuiteConfig{
-		Name:           "suite-sub",
-		Prefix:         "/sub",
-		DefaultShape:   transcode.CatalogShapeOpenAI,
-		Fallback:       fallback,
-		FallbackRoutes: allSuiteRoutes(),
+		Name:         "suite-sub",
+		Prefix:       "/sub",
+		DefaultShape: transcode.CatalogShapeOpenAI,
+		Fallback:     fallback,
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/models/m1/extra", nil)
@@ -518,12 +517,11 @@ func TestCatalogSuite_StrictEnforcementAndFallbackIsolation(t *testing.T) {
 
 	// 1. Strict suite: Strict: true
 	strictSuite := router.NewCatalogSuiteHandler(router.SuiteConfig{
-		Name:           "strict-suite",
-		Prefix:         "/strict",
-		DefaultShape:   transcode.CatalogShapeOpenAI,
-		Strict:         true,
-		Fallback:       fallback,
-		FallbackRoutes: allSuiteRoutes(),
+		Name:         "strict-suite",
+		Prefix:       "/strict",
+		DefaultShape: transcode.CatalogShapeOpenAI,
+		Strict:       true,
+		Fallback:     fallback,
 		ModelRoutes: []router.ModelRoute{
 			{Model: "allowed-model", Handler: dummyTarget, SupportedRoutes: allSuiteRoutes()},
 		},
@@ -553,12 +551,11 @@ func TestCatalogSuite_StrictEnforcementAndFallbackIsolation(t *testing.T) {
 
 	// 2. Non-strict suite: Strict: false
 	nonStrictSuite := router.NewCatalogSuiteHandler(router.SuiteConfig{
-		Name:           "non-strict-suite",
-		Prefix:         "/non-strict",
-		DefaultShape:   transcode.CatalogShapeOpenAI,
-		Strict:         false,
-		Fallback:       fallback,
-		FallbackRoutes: allSuiteRoutes(),
+		Name:         "non-strict-suite",
+		Prefix:       "/non-strict",
+		DefaultShape: transcode.CatalogShapeOpenAI,
+		Strict:       false,
+		Fallback:     fallback,
 		ModelRoutes: []router.ModelRoute{
 			{Model: "allowed-model", Handler: dummyTarget, SupportedRoutes: allSuiteRoutes()},
 		},

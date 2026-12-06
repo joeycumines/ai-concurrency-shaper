@@ -6,7 +6,7 @@ Sits in front of an upstream HTTP API (e.g. Anthropic, OpenAI) and limits concur
 
 The goal is that the upstream never *observes* more concurrency than you configured. Providers detect excess concurrency on their side, with their own accounting lag, and answer with 429s or temporary bans. So the proxy does more than count in-flight requests: it holds slots across the provider's accounting window after releases, cancellations, and failures, and a circuit breaker stops a failing upstream from being hammered.
 
-Optionally, it also transcodes between the OpenAI Responses, OpenAI Chat Completions, Anthropic Messages, and Gemini GenerateContent APIs (see [Transcoding](#transcoding)). Run with `-tui` for a terminal dashboard with live metrics and request inspection.
+Optionally, it also transcodes between the OpenAI Responses, OpenAI Chat Completions, Anthropic Messages, Gemini GenerateContent, and Gemini Interactions APIs (see [Transcoding](#transcoding)). Run with `-tui` for a terminal dashboard with live metrics and request inspection.
 
 <p align="center">
   <img src="docs/assets/tui.webp" alt="TUI dashboard showing live request metrics" width="800">
@@ -470,10 +470,19 @@ ai-concurrency-shaper \
 
 The proxy can transcode requests between the OpenAI Responses API
 (`/v1/responses`), the OpenAI Chat Completions API (`/v1/chat/completions`,
-upstream only), the Anthropic Messages API (`/v1/messages`), and the Gemini
+upstream only), the Anthropic Messages API (`/v1/messages`), the Gemini
 GenerateContent API (`/v1beta/models/{model}:generateContent` and
-`:streamGenerateContent`). A
-transcoded route is **method + path** scoped and intercepts only the
+`:streamGenerateContent`), and the Gemini Interactions API
+(`/v1beta/interactions`):
+
+| Client \ Upstream | Chat | Responses | Messages | Gemini | Interactions |
+|---|---|---|---|---|---|
+| Responses | yes | native | yes | yes | yes |
+| Messages | yes | yes | native | yes | yes |
+| Gemini | yes | yes | yes | native | yes |
+| Interactions | yes | yes | yes | yes | native |
+
+A transcoded route is **method + path** scoped and intercepts only the
 configured client route; every other route stays a transparent passthrough.
 Transcoding is **off by default** — no mapping, no interception.
 
@@ -485,6 +494,7 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 |------|-------|---------|-------------|
 | `-transcode-route` | provider | _(repeatable)_ | Explicit transcode route mapping (`client-proto@client-path=upstream-proto@upstream-path`) |
 | `-transcode-responses-chat` | provider | `false` | Preset: Responses client (`POST /v1/responses`) → Chat upstream (`POST /v1/chat/completions`) |
+| `-transcode-responses-messages` | provider | `false` | Preset: Responses client (`POST /v1/responses`) → Messages upstream (`POST /v1/messages`) |
 | `-transcode-messages-chat` | provider | `false` | Preset: Messages client (`POST /v1/messages`) → Chat upstream (`POST /v1/chat/completions`) |
 | `-transcode-messages-responses` | provider | `false` | Preset: Messages client (`POST /v1/messages`) → Responses upstream (`POST /v1/responses`) |
 | `-transcode-gemini-chat` | provider | `false` | Preset: Gemini client (`POST /v1beta/models/{model}:generateContent`, both operations) → Chat upstream (`POST /v1/chat/completions`) |
@@ -494,6 +504,7 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 | `-transcode-messages-gemini` | provider | `false` | Preset: Messages client (`POST /v1/messages`) → Gemini upstream (`/v1beta`) |
 | `-transcode-gemini-signature-capacity` | provider | `4096` | Max retained Gemini function-call thought signatures (0 = default 4096) |
 | `-transcode-gemini-signature-ttl` | provider | `1h` | Max age of a retained Gemini thought signature (0 = default 1h) |
+| `-transcode-envelope-key` | provider | _(repeatable)_ | Secret source (`env:VAR` or `file:PATH`, at least 32 bytes) of a key that carries opaque upstream reasoning through clients. The first seals, every one verifies (see [Reasoning envelopes](#reasoning-envelopes--transcode-envelope-key)) |
 | `-transcode-chat-capability` | provider | _(repeatable)_ | Enable or withdraw (`!name`) an optional chat upstream capability |
 | `-transcode-allow-client-query` | provider | _(repeatable)_ | Forward client query parameter (`name` or withdraw `!name`) |
 | `-transcode-allow-loss` | provider | _(repeatable)_ | Approve non-portable semantic loss by granular key (or withdraw `!key`) |
@@ -507,10 +518,11 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 | `-transcode-auth-source` | provider | _(unset — inherits provider auth, else none)_ | Per-route credential source override (`inbound`, `env:VAR`, `file:PATH`, `provider`) |
 | `-transcode-auth-header` | provider | _(required for custom header mode)_ | Header name when `-transcode-auth` is custom `header` |
 | `-transcode-anthropic-version` | provider | `2023-06-01` | Anthropic-Version header value when target auth mode resolves to `x-api-key` |
+| `-transcode-anthropic-ping-interval` | provider | `0` | Emit Anthropic `event: ping` keepalives at this interval on converted Messages streams, between `message_start` and the terminal event (`0` disables) |
 | `-transcode-max-request-mb` | provider | `10` | Max unmarshaled request body size (MB) for transcoding |
 | `-transcode-max-response-mb` | provider | `10` | Max unmarshaled non-streaming response body size (MB) for transcoding |
 | `-transcode-flowlog-dir` | provider | `` (disabled) | Existing directory that receives one unredacted JSON record per transcoded exchange, capturing the full flow (client request, converted upstream request, upstream response, downstream response); empty disables the recorder |
-| `-native-route` | provider | _(repeatable)_ | Natively served route: `protocol@path` with protocol `responses`, `messages`, `chat`, or `gemini` (model identifier rewritten, body otherwise forwarded verbatim; a Gemini path takes the form `<prefix>/models/{model}:generateContent`). A request whose model's `via` dialect matches is forwarded with only the model identifier rewritten; a mismatch — or a model the native map cannot resolve at all, such as a `-transcode-profile` name — falls through to any transcode mapping on the same path (see [Native passthrough](#native-passthrough)) |
+| `-native-route` | provider | _(repeatable)_ | Natively served route: `protocol@path` with protocol `responses`, `messages`, `chat`, `gemini`, or `interactions` (model identifier rewritten, body otherwise forwarded verbatim; a Gemini path takes the form `<prefix>/models/{model}:generateContent`). A request whose model's `via` dialect matches is forwarded with only the model identifier rewritten; a mismatch — or a model the native map cannot resolve at all, such as a `-transcode-profile` name — falls through to any transcode mapping on the same path (see [Native passthrough](#native-passthrough)) |
 | `-opencode` | provider | `false` | Emit the opencode first-party request shape upstream: `User-Agent`, `x-opencode-client`, session affinity and identity headers (see [opencode Zen and Go](#opencode-zen-and-go)) |
 | `-opencode-user-agent` | provider | `opencode/1.18.35` | `User-Agent` the `-opencode` preset asserts upstream |
 | `-opencode-client` | provider | `cli` | `x-opencode-client` the `-opencode` preset asserts upstream |
@@ -543,6 +555,14 @@ ai-concurrency-shaper -upstream https://api.openai.com \
 ai-concurrency-shaper -upstream https://generativelanguage.googleapis.com \
   -transcode-responses-gemini
 
+# Interactions client -> Chat upstream, and Responses client -> Interactions upstream
+ai-concurrency-shaper -upstream https://api.example.com \
+  -transcode-route "interactions@/v1beta/interactions=chat-completions@/v1/chat/completions"
+ai-concurrency-shaper -upstream https://generativelanguage.googleapis.com \
+  -auth-mode goog-api-key -auth-source env:GEMINI_API_KEY \
+  -transcode-envelope-key file:/etc/shaper/envelope.key \
+  -transcode-route "responses@/v1/responses=interactions@/v1beta/interactions"
+
 # Native Gemini passthrough (no conversion at all)
 ai-concurrency-shaper -upstream https://generativelanguage.googleapis.com \
   -auth-mode goog-api-key -auth-source env:GEMINI_API_KEY \
@@ -564,9 +584,7 @@ Gemini clients call `POST /v1beta/models/{model}:generateContent` and
 `POST /v1beta/models/{model}:streamGenerateContent`. The **path model is
 authoritative**: both operations are parsed from the path's last colon-split
 segment (never by the route matcher), and one mapping key serves both. The
-supported directions are Gemini → Chat Completions, Gemini → Responses,
-Gemini → Messages, Responses → Gemini, and Messages → Gemini, plus native
-Gemini passthrough. The presets:
+presets:
 
 | Preset | Client route | Upstream |
 |--------|--------------|----------|
@@ -589,9 +607,9 @@ Behavior specifics:
 - **No SSE queue comments on Gemini paths.** The Python SDK raises on
   comment lines, so `-queue-comments` never commits a stream on a Gemini
   operation path.
-- **Client query parameters are never forwarded to a Gemini upstream** (the
-  API rejects unknown parameters); they are dropped observably under the
-  `gemini_client_query` loss. The stream operation requires `alt=sse`
+- **Client query parameters are never forwarded to a Gemini upstream**;
+  allowed parameters are dropped observably under the `gemini_client_query`
+  loss. The configured upstream base query is retained. The stream operation requires `alt=sse`
   upstream — a `:streamGenerateContent` request is rendered as
   `streamGenerateContent?alt=sse`.
 - **Field names use the camelCase JSON spelling.** A snake_case field
@@ -627,50 +645,32 @@ Gemini method except `generateContent`/`streamGenerateContent` (so
 multiple candidates, non-text modalities, audio/video input, `fileData`,
 and Gemini server-side tools.
 
-#### agy conformance
+### Gemini Interactions
 
-Measured with `agy` 1.4.12 (2026-11-01, branch `gemini-support`) against a
-local fake Gemini upstream and a fake Chat Completions upstream, gateway
-configured with a `-catalog-suite /suite=fake-gemini+fake-chat` mount plus
-per-provider mounts `/gemini` (native route, `via=gemini`) and `/chat`
-(`-transcode-gemini-chat`). agy was configured in a throwaway home at
-`~/.gemini/antigravity-cli/settings.json` with `"modelProvider": "gemini"`,
-a dummy `GEMINI_API_KEY` in the agy process environment only, and
-`customModelsConfig.customModels` entries whose `modelName` is
-`gemini-api://<gateway-origin>/models/<alias>`; `GOOGLE_GEMINI_BASE_URL`
-pointed at the mount prefix (`http://127.0.0.1:18099/gemini`) or the suite
-prefix (`http://127.0.0.1:18099/suite`).
+`-transcode-route` maps `interactions@PATH` as a client protocol over Chat,
+Responses, Messages and Gemini upstreams, and as an upstream for Responses,
+Messages and Gemini clients. `-native-route interactions@/v1beta/interactions`
+serves it unconverted. Only the create request is mapped: retrieving, cancelling
+and deleting an interaction pass through.
 
-Observed wire behavior: agy sends
-`POST /v1beta/models/{model}:streamGenerateContent?alt=sse` with header
-`x-goog-api-key` and a camelCase body carrying
-`generationConfig: {maxOutputTokens: 65536, thinkingConfig: {includeThoughts: true, thinkingBudget: -1}}`,
-`systemInstruction`, and `tools[].functionDeclarations`. One 1.4.12 quirk to
-know before publishing an alias: the whole remainder of the `gemini-api://`
-URI lands in the path model, so with base
-`http://127.0.0.1:18099/gemini` and alias `fake-gemini` the fake upstream
-received
-`POST /v1beta/models/http:/127.0.0.1:18099/gemini/models/fake-gemini:streamGenerateContent?alt=sse`.
-Register the surrogate under exactly that string, or accept the
-passthrough fallthrough. (`-model-table` surrogates only allow
-`[A-Za-z0-9._-]`; only wire ids allow `/` and `:`, so a URI-shaped path model
-like this one cannot be registered as a surrogate.)
-
-Through the native `/gemini` mount the gateway forwarded the request with
-the provider's `x-goog-api-key` (the client's dummy key was stripped), no
-`Authorization` header, `alt=sse` preserved, and the body byte-identical;
-agy printed the streamed reply. Through the `/chat` mount with
-`-transcode-gemini-chat`, the fake chat upstream received
-`POST /v1/chat/completions` with `Authorization: Bearer <provider secret>`,
-**no** `x-goog-api-key`, and body
-`{"model":"some-chat-model","stream":true,"n":1,"stream_options":...,"messages":[{"role":"user",...}]}`;
-the response came back to agy as Gemini SSE (`data: {"candidates":...}`)
-with the shaper log recording `usage_cache_read_unknown` /
-`usage_reasoning_unknown` losses and the `missing_stream_sentinel` note (a
-property of the fake, not the gateway). The suite mount answered
-`GET /suite/v1/models` with both surrogates; a suite request whose path model
-was not in the catalog got the dialect-shaped 404, which agy surfaces as
-`model "..." is not available for ...`.
+- **Upstream requests are stateless.** The conversation travels in `input` with
+  `store:false`.
+- **Client query parameters** are dropped under the `gemini_client_query` loss,
+  just as for GenerateContent. The configured upstream base query is retained.
+- **A client's `previous_interaction_id`** resolves against the
+  [continuity store](#conversation-continuity-store--transcode-continuity) when
+  it is enabled, and is otherwise the `previous_response_id` loss. `store:false`
+  retains nothing. `store:true` is a `gemini_request_controls` loss: the proxy
+  has no interaction to retrieve later.
+- **Refused:** agents, background runs, continuation tokens, cached content,
+  webhooks, environments and any output modality but text. Provider-executed
+  tools and their steps are the `gemini_provider_tools` loss (not approved by
+  default).
+- **Early ends.** The API has one status, `incomplete`, for every early end, so a
+  refusal and a length limit read the same.
+- **Thought signatures** of an Interactions upstream return to it only with a
+  reasoning envelope key; without one they are the
+  `gemini_response_thought_signature` loss.
 
 ### Model identities and the global model table
 
@@ -775,7 +775,7 @@ rather than failing the listing. A mount with no entries keeps
   - `provider=name`: filter suite models to a single named provider.
   - `strict=true|false`: when `false` and only one provider is configured, requests for unmapped models fall back to that provider; when `true` (or multiple providers exist), unmapped models return a client-dialect 404/400 error.
 
-Discovery (`GET <prefix>/v1/models`) is answered locally from the catalog, without upstream calls or queueing. The completion routes `POST <prefix>/v1/messages`, `/v1/responses`, and `/v1/chat/completions` read the request's `model` and dispatch only to a provider that serves that model on that route. `POST <prefix>/v1/messages/count_tokens` is routed the same way, so a token-count probe gets an Anthropic-dialect answer rather than a bare 404 page. Any other path answers a dialect-shaped 404 unless a non-strict suite forwards it to its single provider.
+Discovery (`GET <prefix>/v1/models`) is answered locally from the catalog, without upstream calls or queueing. A POST to any path the suite's providers serve reads the request's `model` and dispatches only to a provider that serves that model on that route. The standard completion paths and `/v1/messages/count_tokens` are read the same way when no provider serves them, so the refusal is in the client's dialect. A non-strict suite's fallback receives a model it does not know on every path. Any other path answers a dialect-shaped 404 unless a non-strict suite forwards it to its single provider.
 
 Example:
 ```sh
@@ -900,8 +900,10 @@ loss and a client-authored merge; pass
 `-transcode-chat-capability system_anywhere` to restore positional
 rendering for upstreams that accept it.
 
-Both Messages and Responses upstreams hold system content in a single field
-too, and neither discards a split prompt: every system turn's text is joined in
+With `system_anywhere`, a Responses upstream likewise receives a mid-conversation
+turn in place, as an input item of its own role; the leading turns stay in
+`instructions`. Without it, both Messages and Responses upstreams hold system
+content in a single field too, and neither discards a split prompt: every system turn's text is joined in
 encounter order into that one field, so a request that carries an `instructions`
 string plus a system-role input item (or a top-level `system` plus an inline
 system message) keeps all of its prompt. Each position decision — a
@@ -1086,9 +1088,9 @@ resolves it to its flat name. Every drop is still recorded in the
 per-request report; deny it with
 `-transcode-allow-loss '!namespace_replay_undeclared'`, or withdraw every
 default at once with `-transcode-strict-defaults`, to restore the strict
-refusal. When the bare name is already owned by a surviving tool the exchange
-is refused outright: no policy can approve re-pointing a client-sent call at
-a different tool.
+refusal. When the bare name is already owned by a surviving tool the call is
+forwarded under its qualified name instead (`namespace__name`, numbered if that
+is taken too), so a client-sent call is never re-pointed at a different tool.
 `tool_choice` has no namespaced selector (Codex sends `"auto"`), and a named
 choice addresses the tool the client knows. A plain function that owns the name
 is the target, even when namespace children also carry that bare name — the
@@ -1277,11 +1279,49 @@ error, not a runtime surprise.
 
 By default, request transcoding is stateless: each exchange is converted and forwarded independently. If a Responses client sends a follow-up request referencing `previous_response_id` against a stateless chat upstream (`/v1/chat/completions`), the chat API cannot resolve the historical conversation chain, resulting in an observable `previous_response_id` loss.
 
+The same holds for an Interactions client's `previous_interaction_id`.
+
 `-transcode-continuity` (provider scope) enables an in-memory conversation continuity store for the provider's transcoded routes:
 - When enabled, the proxy stores canonical conversation turns indexed by emitted Responses IDs (`response.id`).
 - When a subsequent client request supplies `previous_response_id`, the store reconstructs the previous conversation chain and prepends it to the upstream chat request.
 - Store bounds are configured via `-transcode-continuity-capacity` (default 1024 chains) and `-transcode-continuity-ttl` (default 30m).
 - If a referenced ID has expired, was evicted, or is unknown, the request does not fail; it degrades to the standard observable loss.
+
+### Reasoning envelopes (-transcode-envelope-key)
+
+Upstreams attach opaque values to their reasoning (Anthropic thinking signatures,
+Responses `encrypted_content`, Gemini and Interactions thought signatures) and
+expect them back on the next turn. Another dialect has no field for them, so by
+default a converted conversation loses them under a named loss.
+
+With a key, the proxy seals each one into the field of the client's dialect that
+clients return unread: a `thinking` signature, `encrypted_content`, or a thought
+signature. When the client replays it, the proxy opens it and the upstream
+receives its own artifact where it put it. Nothing is stored, so
+restarts and replicas work when they share the key and run builds with compatible
+envelope payloads.
+
+- An envelope is authenticated (HMAC-SHA-256), not encrypted: a client that
+  decodes it sees what the upstream sent. It cannot alter it.
+- It is bound to the provider, the upstream model and the credential source. One
+  that belongs elsewhere is the `authenticated_thinking` loss. So is one that
+  arrives with no key configured. One that does not verify is refused with a 400.
+  The binding is a keyed digest; private credential-source configuration, such
+  as helper arguments, is not included in newly issued envelopes.
+- To rotate, put the new key first and keep the old one until conversations that
+  carry it are over.
+- Envelopes never reach an upstream: conversions open or drop them and native
+  routes drop them.
+
+Previously issued envelopes with a plaintext scope remain readable. Replaying
+a newly issued envelope requires a build that supports the private scope
+binding, including on every replica that may receive the next turn.
+
+```sh
+openssl rand -base64 48 > /etc/shaper/envelope.key
+ai-concurrency-shaper -upstream https://api.anthropic.com \
+  -transcode-responses-messages -transcode-envelope-key file:/etc/shaper/envelope.key
+```
 
 ### `count_tokens` against a chat-only upstream
 
@@ -1317,7 +1357,10 @@ ai-concurrency-shaper -upstream https://opencode.ai/zen/go -name zen-go \
   -native-route chat@/v1/chat/completions
 ```
 
-A request is forwarded with only the model identifier rewritten when its
+A native request also has the reasoning the proxy itself owns removed (thinking
+it synthesized and [envelopes](#reasoning-envelopes--transcode-envelope-key) it
+sealed), since the upstream refuses a signature it did not issue.
+Otherwise a request is forwarded with only the model identifier rewritten when its
 model's `via` dialect matches the route protocol; non-streaming responses get
 the client-facing name restored, and streaming responses pass through
 byte-identically. Validation is structural only (duplicate keys, trailing
@@ -1400,20 +1443,10 @@ ai-concurrency-shaper -bind=127.0.0.1:11239 \
     -transcode-messages-chat -transcode-responses-chat
 ```
 
-A mount whose upstream host is not `opencode.ai` logs a startup note when the
-preset is enabled, so the impersonation never happens silently. The pinned
-`User-Agent` follows the released-stable client shape and is overridable with
-`-opencode-user-agent`; re-pin it by reading the installed client's own
-`User-Agent`. Model access on the Zen surfaces is heterogeneous.
-`space-bunny-free` on `opencode.ai/zen` is ungated: it serves inference with
-zero credentials and zero custom headers (observed 2026-10-10), on both
-`/v1/chat/completions` and `/v1/messages`, streaming and non-streaming. Most
-other `*-free` models on the same surface are gated (`403 FreeTierError` even
-with the full first-party header set from Bun's own runtime — the gate
-mechanism is unknown). `opencode.ai/zen/go` requires a valid API key for all
-models (`401 AuthError`). The `-opencode` preset remains useful for session
-pinning and first-party client-shape fidelity on authenticated mounts; it is
-neither necessary nor sufficient for the gated free models.
+The startup log names the upstream host the preset sends its headers to. The
+pinned `User-Agent` follows the released-stable client shape and is overridable
+with `-opencode-user-agent`; re-pin it by reading the installed client's own
+`User-Agent`.
 
 ### Failure taxonomy
 
@@ -1485,19 +1518,13 @@ reaches the rendered client output):
 go test ./internal/transcode/ -run TestFieldCapture
 ```
 
-To teach the transcoder a new provider shape, capture real gateway bytes
-first. Manual recapture targets exist in `project.mk` for this (never run
-against a shared instance; they cost real tokens and need a gateway you
-are authorized to use):
-
-```sh
-make field-recapture          # boot a throwaway shaper (FIELD_UPSTREAM=…)
-make field-recapture-probe    # save raw stream + non-stream bytes
-make field-recapture-stop     # stop it by exact PID
-```
-
-The bearer credential is read from the environment at runtime and fed to
-curl on stdin, so it is never persisted: the environment value is never expanded into make arguments, never shown in process listings (`make -n`, `/proc`), and the proxy never writes the secret to disk or to any captured log; only the reference name (`env:VAR`) appears in startup logs and in `project.mk`.
+To teach the transcoder a new provider shape, capture real gateway bytes first
+(never against a shared instance; this costs real tokens and needs a gateway
+you are authorized to use): start a shaper with the intended upstream/auth
+flags, save the raw stream and non-stream bytes from a test exchange, then stop
+it by exact PID. Keep the bearer credential out of command lines and captured logs — the proxy accepts
+credential references (`env:VAR`/`file:PATH`) so the secret itself never
+appears in process listings or startup logs.
 Refresh the fixtures from the captured bytes, add the extension to
 the wire shadows alongside its siblings, and extend the corpus
 test — the regression harness then holds the shape permanently.

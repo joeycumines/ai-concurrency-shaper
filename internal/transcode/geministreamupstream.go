@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -39,6 +40,9 @@ type geminiResponsesStreamState struct {
 	// echo is the original Responses request, when the client is Responses.
 	echo *ResponsesRequestEcho
 
+	// upstream is whose stream the items come from; Gemini's when empty.
+	upstream UpstreamProtocol
+
 	budget streamBudget
 	report ConversionReport
 
@@ -69,11 +73,10 @@ type geminiResponsesStreamState struct {
 	// prompt or a refusal finishReason); the terminal is then rendered as
 	// incomplete with reason content_filter, the Responses contract's
 	// representation of a filtered response.
-	refused       bool
-	heldTerminal  []ResponsesSSEEvent
-	terminalDone  bool
-	usage         *ResponsesUsage
-	usagePresence usagePresence
+	refused      bool
+	heldTerminal []ResponsesSSEEvent
+	terminalDone bool
+	usage        *ResponsesUsage
 	// usageClampNotes gates the usage-clamp notes to once per stream per
 	// key, like the chat stream state: a long stream may repeat the same
 	// arithmetic inconsistency in several chunks.
@@ -142,7 +145,7 @@ func newGeminiResponsesStreamState(
 }
 
 func (s *geminiResponsesStreamState) wireError(err error) error {
-	return upstreamWireError(UpstreamGemini, http.StatusOK, err)
+	return upstreamWireError(cmp.Or(s.upstream, UpstreamGemini), http.StatusOK, err)
 }
 
 // checkAccumulated bounds the per-buffer and exchange-wide accumulated
