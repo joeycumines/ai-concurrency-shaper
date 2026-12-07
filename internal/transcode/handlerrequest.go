@@ -57,6 +57,9 @@ func (h *TranscodeHandler) convertRequest(
 		if err != nil {
 			return nil, nil, err
 		}
+		if inbound.Value == "" {
+			return nil, nil, fmt.Errorf("%w: no inbound credential was supplied", errAuthInboundCredential)
+		}
 	}
 
 	context := &ExchangeContext{
@@ -139,6 +142,7 @@ func (h *TranscodeHandler) convertRequest(
 				context.UpstreamModel,
 			)
 		}
+		context.GeminiSignatureScope = geminiSignatureExchangeScope(h.cfg.GeminiSignatureScope, context.reasoningScope())
 		return nil
 	}
 

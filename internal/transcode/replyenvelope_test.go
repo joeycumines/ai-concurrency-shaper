@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 )
 
 // The tests below hold a whole conversation: the upstream replies with opaque
@@ -332,7 +334,7 @@ func testReasoningCodec(t testing.TB, keys ...string) *ReasoningCodec {
 	return codec
 }
 
-var envelopeValue = regexp.MustCompile(reasoningEnvelopePrefixV2 + `[A-Za-z0-9+/=]*`)
+var envelopeValue = regexp.MustCompile(reasoningEnvelopePrefix + `[A-Za-z0-9+/=]*`)
 
 func envelopeDirections() (out []modelDirection) {
 	for _, d := range modelDirections() {
@@ -363,7 +365,7 @@ func TestOpaqueReasoningReturnsToItsUpstream(t *testing.T) {
 						if rec.Code != http.StatusOK {
 							t.Fatalf("%s: continuation refused: %s\n%s", r, rec.Body, body)
 						}
-						if strings.Contains(string(received), reasoningEnvelopePrefixV2) || strings.Contains(string(received), SyntheticThinkingSignature) {
+						if strings.Contains(string(received), reasoningEnvelopePrefix) || strings.Contains(string(received), SyntheticThinkingSignature) {
 							t.Fatalf("%s: the upstream received a value this proxy owns\n%s", r, received)
 						}
 						got := readRequest(t, d.upstream.protocol, received)
@@ -420,7 +422,7 @@ func TestForeignReasoningIsLostAndForgedReasoningRefused(t *testing.T) {
 			rec, _ := d.envelopeExchange(t, testReasoningCodec(t, "key"), false, path, body, d.upstream.batch(r), nil)
 			history := d.history(t, rec, false)
 			path, body = d.continuation(history, r)
-			if !strings.Contains(body, reasoningEnvelopePrefixV2) {
+			if !strings.Contains(body, reasoningEnvelopePrefix) {
 				t.Fatalf("the client was given no envelope: %s", body)
 			}
 			for name, edit := range map[string]func(*Mapping){
@@ -432,7 +434,7 @@ func TestForeignReasoningIsLostAndForgedReasoningRefused(t *testing.T) {
 				"the key was removed": func(m *Mapping) { m.ReasoningCodec = nil },
 			} {
 				rec, received := d.envelopeExchange(t, testReasoningCodec(t, "key"), false, path, body, d.upstream.batch(r), edit)
-				if rec.Code != http.StatusOK || strings.Contains(string(received), reasoningEnvelopePrefixV2) || strings.Contains(string(received), r.Blocks[0].Opaque) {
+				if rec.Code != http.StatusOK || strings.Contains(string(received), reasoningEnvelopePrefix) || strings.Contains(string(received), r.Blocks[0].Opaque) {
 					t.Errorf("%s: status %d, upstream received %s", name, rec.Code, received)
 				}
 				strict := func(m *Mapping) { edit(m); delete(m.LossPolicy.Allowed, FeatureAuthenticatedThinking) }
@@ -448,7 +450,7 @@ func TestForeignReasoningIsLostAndForgedReasoningRefused(t *testing.T) {
 			if rec, _ := d.envelopeExchange(t, testReasoningCodec(t, "key"), false, path, respelled, d.upstream.batch(r), nil); rec.Code != http.StatusOK {
 				t.Errorf("a respelled envelope was refused: %s", rec.Body)
 			}
-			at := strings.Index(body, reasoningEnvelopePrefixV2) + len(reasoningEnvelopePrefixV2) + 10
+			at := strings.Index(body, reasoningEnvelopePrefix) + len(reasoningEnvelopePrefix) + 10
 			flipped := "A"
 			if body[at] == 'A' {
 				flipped = "B"
@@ -475,7 +477,7 @@ func TestNoKeyMeansNoEnvelope(t *testing.T) {
 			}
 			path, body := d.client.request(stream)
 			rec, received := d.envelopeExchange(t, nil, stream, path, body, reply, nil)
-			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), reasoningEnvelopePrefixV2) || strings.Contains(string(received), "encrypted_content") {
+			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), reasoningEnvelopePrefix) || strings.Contains(string(received), "encrypted_content") {
 				t.Errorf("%s stream=%v: %d\n%s\n%s", d.name(), stream, rec.Code, received, rec.Body)
 			}
 		}
@@ -509,7 +511,7 @@ func TestEphemeralEnvelopesSurviveSameProcessAndDegradeAcrossRestart(t *testing.
 
 			// Same process and key: lossless replay.
 			rec, received := d.envelopeExchange(t, ephemeral, false, path, body, d.upstream.batch(r), nil)
-			if rec.Code != http.StatusOK || strings.Contains(string(received), reasoningEnvelopePrefixV2) {
+			if rec.Code != http.StatusOK || strings.Contains(string(received), reasoningEnvelopePrefix) {
 				t.Fatalf("same-process replay: %d\n%s", rec.Code, received)
 			}
 			if got, want := readRequest(t, d.upstream.protocol, received), r.Blocks; !sameOpaque(got, want) {
@@ -520,11 +522,13 @@ func TestEphemeralEnvelopesSurviveSameProcessAndDegradeAcrossRestart(t *testing.
 			// and the normal per-request log names the actionable cause.
 			restarted := mustEphemeralCodec(t)
 			var missLog bytes.Buffer
-			prevLog := log.Writer()
-			log.SetOutput(&missLog)
-			rec, received = d.envelopeExchange(t, restarted, false, path, body, d.upstream.batch(r), nil)
-			log.SetOutput(prevLog)
-			if rec.Code != http.StatusOK || strings.Contains(string(received), reasoningEnvelopePrefixV2) || strings.Contains(string(received), r.Blocks[0].Opaque) {
+			func() {
+				prevLog := log.Writer()
+				log.SetOutput(&missLog)
+				defer log.SetOutput(prevLog)
+				rec, received = d.envelopeExchange(t, restarted, false, path, body, d.upstream.batch(r), nil)
+			}()
+			if rec.Code != http.StatusOK || strings.Contains(string(received), reasoningEnvelopePrefix) || strings.Contains(string(received), r.Blocks[0].Opaque) {
 				t.Fatalf("restart: %d\n%s", rec.Code, received)
 			}
 			if !strings.Contains(missLog.String(), "[cause: ephemeral_key_mismatch]") {
@@ -538,7 +542,7 @@ func TestEphemeralEnvelopesSurviveSameProcessAndDegradeAcrossRestart(t *testing.
 
 			// Upgrading to an explicit key degrades too, never 400s.
 			upgraded := testReasoningCodec(t, strings.Repeat("e", 32))
-			if rec, received := d.envelopeExchange(t, upgraded, false, path, body, d.upstream.batch(r), nil); rec.Code != http.StatusOK || strings.Contains(string(received), reasoningEnvelopePrefixV2) {
+			if rec, received := d.envelopeExchange(t, upgraded, false, path, body, d.upstream.batch(r), nil); rec.Code != http.StatusOK || strings.Contains(string(received), reasoningEnvelopePrefix) {
 				t.Fatalf("ephemeral-to-explicit upgrade: %d\n%s", rec.Code, received)
 			}
 		})
@@ -563,7 +567,7 @@ func TestSiblingProviderEnvelopesDegradeRatherThanRefuse(t *testing.T) {
 			history := d.history(t, rec, false)
 			path, body = d.continuation(history, r)
 			rec, received := d.envelopeExchange(t, providerB, false, path, body, d.upstream.batch(r), nil)
-			if rec.Code != http.StatusOK || strings.Contains(string(received), reasoningEnvelopePrefixV2) || strings.Contains(string(received), r.Blocks[0].Opaque) {
+			if rec.Code != http.StatusOK || strings.Contains(string(received), reasoningEnvelopePrefix) || strings.Contains(string(received), r.Blocks[0].Opaque) {
 				t.Fatalf("sibling switch: %d\n%s", rec.Code, received)
 			}
 		})
@@ -642,21 +646,21 @@ func TestInboundCredentialBindingSurvivesKeyRotation(t *testing.T) {
 	rec := first(testReasoningCodec(t, oldKey), "client-a")
 	history := d.history(t, rec, false)
 	_, continuation := d.continuation(history, r)
-	if !strings.Contains(continuation, reasoningEnvelopePrefixV2) {
+	if !strings.Contains(continuation, reasoningEnvelopePrefix) {
 		t.Fatalf("client A received no envelope: %s", continuation)
 	}
 
 	// Client B cannot replay A's envelope: it authenticates as B upstream, but
 	// the artifact is dropped as foreign.
 	code, received, auth := exchange(testReasoningCodec(t, oldKey), "client-b", continuation, d.upstream.batch(r))
-	if code != http.StatusOK || auth != "Bearer client-b" || strings.Contains(received, reasoningEnvelopePrefixV2) || strings.Contains(received, r.Blocks[0].Opaque) {
+	if code != http.StatusOK || auth != "Bearer client-b" || strings.Contains(received, reasoningEnvelopePrefix) || strings.Contains(received, r.Blocks[0].Opaque) {
 		t.Fatalf("client B replay: %d auth=%q\n%s", code, auth, received)
 	}
 
 	// Rotation [new, old] keeps client A's envelope open.
 	rotated := testReasoningCodec(t, newKey, oldKey)
 	code, received, auth = exchange(rotated, "client-a", continuation, d.upstream.batch(r))
-	if code != http.StatusOK || auth != "Bearer client-a" || !strings.Contains(received, r.Blocks[0].Opaque) || strings.Contains(received, reasoningEnvelopePrefixV2) {
+	if code != http.StatusOK || auth != "Bearer client-a" || !strings.Contains(received, r.Blocks[0].Opaque) || strings.Contains(received, reasoningEnvelopePrefix) {
 		t.Fatalf("rotated replay: %d auth=%q\n%s", code, auth, received)
 	}
 
@@ -668,5 +672,112 @@ func TestInboundCredentialBindingSurvivesKeyRotation(t *testing.T) {
 	// Empty inbound credentials fail authentication (and never reach upstream).
 	if code, received, _ := exchange(rotated, "", continuation, d.upstream.batch(r)); code != http.StatusBadRequest || received != "" {
 		t.Fatalf("empty inbound: %d\n%s", code, received)
+	}
+}
+
+// TestInboundAuthMissingCredentialRejectsBeforeEnvelopeOpen proves that an
+// unauthenticated request on an inbound-auth route fails immediately before
+// envelope opening: it exposes no MAC oracle between authentic and tampered
+// envelopes, never increments envelope-miss metrics or logs approved losses,
+// and never masks missing credentials behind a strict authenticated_thinking
+// refusal.
+func TestInboundAuthMissingCredentialRejectsBeforeEnvelopeOpen(t *testing.T) {
+	var d modelDirection
+	for _, candidate := range modelDirections() {
+		if candidate.client.protocol == ClientResponses && candidate.upstream.protocol == UpstreamMessages {
+			d = candidate
+			break
+		}
+	}
+	if d.client.protocol == "" {
+		t.Fatal("no Responses-to-Messages direction")
+	}
+	r := opaqueReplies(d.upstream.protocol)[0]
+	_, firstBody := d.client.request(false)
+
+	codec := testReasoningCodec(t, strings.Repeat("k", 32))
+	newHandler := func(strict bool, met *metrics.Collector, received *string) *TranscodeHandler {
+		mapping := d.mapping()
+		mapping.ReasoningCodec, mapping.ReasoningProvider, mapping.ReasoningAccount = codec, "provider", "account"
+		mapping.Auth = AuthPolicy{Mode: AuthBearer, Inbound: true, AnthropicVersion: "2023-06-01"}
+		if strict {
+			delete(mapping.LossPolicy.Allowed, FeatureAuthenticatedThinking)
+		}
+		var onMiss func(string)
+		if met != nil {
+			onMiss = met.IncReasoningEnvelopeMiss
+		}
+		return NewTranscodeHandler(HandlerConfig{
+			Mapping:      mapping,
+			Upstream:     &url.URL{Scheme: "https", Host: "upstream.example"},
+			EnvelopeMiss: onMiss,
+		}, func(req *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(req.Body)
+			*received = string(raw)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(d.upstream.batch(r))),
+			}, nil
+		}, nil)
+	}
+
+	var firstReceived string
+	req := httptest.NewRequest(http.MethodPost, d.client.path, strings.NewReader(firstBody))
+	req.Header.Set("Authorization", "Bearer client-a")
+	rec := httptest.NewRecorder()
+	newHandler(false, nil, &firstReceived).ServeHTTP(rec, req)
+	history := d.history(t, rec, false)
+	_, authenticContinuation := d.continuation(history, r)
+	if !strings.Contains(authenticContinuation, reasoningEnvelopePrefix) {
+		t.Fatalf("client A received no envelope: %s", authenticContinuation)
+	}
+
+	at := strings.Index(authenticContinuation, reasoningEnvelopePrefix) + len(reasoningEnvelopePrefix) + 10
+	flipped := "A"
+	if authenticContinuation[at] == 'A' {
+		flipped = "B"
+	}
+	tamperedContinuation := authenticContinuation[:at] + flipped + authenticContinuation[at+1:]
+
+	for _, strict := range []bool{false, true} {
+		t.Run(fmt.Sprintf("strict=%v", strict), func(t *testing.T) {
+			var responses [2]string
+			for i, body := range []string{authenticContinuation, tamperedContinuation} {
+				met := metrics.NewCollector()
+				var received string
+				h := newHandler(strict, met, &received)
+				var logBuf bytes.Buffer
+				func() {
+					prev := log.Writer()
+					log.SetOutput(&logBuf)
+					defer log.SetOutput(prev)
+					unauthRec := httptest.NewRecorder()
+					h.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodPost, d.client.path, strings.NewReader(body)))
+					if unauthRec.Code != http.StatusBadRequest {
+						t.Fatalf("case %d: status = %d, want 400: %s", i, unauthRec.Code, unauthRec.Body)
+					}
+					responses[i] = unauthRec.Body.String()
+				}()
+				if received != "" {
+					t.Fatalf("case %d: unauthenticated request reached upstream: %s", i, received)
+				}
+				if !strings.Contains(responses[i], "no inbound credential was supplied") {
+					t.Fatalf("case %d: error = %s, want missing inbound credential", i, responses[i])
+				}
+				if strings.Contains(responses[i], "not authentic") || strings.Contains(responses[i], string(FeatureAuthenticatedThinking)) {
+					t.Fatalf("case %d: error leaked envelope state: %s", i, responses[i])
+				}
+				if snap := met.Snapshot().EnvelopeMisses; len(snap) != 0 {
+					t.Fatalf("case %d: unauthenticated request recorded envelope misses: %+v", i, snap)
+				}
+				if strings.Contains(logBuf.String(), "approved loss") || strings.Contains(logBuf.String(), ReasoningEnvelopeMissForeignScope) {
+					t.Fatalf("case %d: unauthenticated request logged an envelope loss: %s", i, logBuf.String())
+				}
+			}
+			if responses[0] != responses[1] {
+				t.Fatalf("authentic vs tampered unauthenticated responses differ (oracle):\nauthentic: %s\ntampered:  %s", responses[0], responses[1])
+			}
+		})
 	}
 }

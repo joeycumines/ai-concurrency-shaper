@@ -6,14 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Added
 
-- Out-of-the-box reasoning envelopes: a transcode configuration with no `-transcode-envelope-key` source gets one server-scoped 256-bit `crypto/rand` key for the process lifetime (zero disk writes, no environment reads, works with a read-only root filesystem). The new `v2` format is Encrypt-then-MAC (`AES-256-CTR` + `HMAC-SHA-256`, domain-separated subkeys, authenticated flags/key-id/IV, Verify-then-Decrypt-then-Parse); newly issued envelopes are always `v2`, and `v1` authenticated (not encrypted) envelopes remain readable. Tampered or unauthentic envelopes are still a 400; a stale ephemeral envelope, a sibling provider's `v2` key, a foreign scope, or a disabled codec degrades to the `authenticated_thinking` loss. A `v1` envelope has no key id, so distinct explicit provider keys refuse it with a 400 (a shared server key avoids that refusal and drops it only when the scope differs). Native routes scrub both generations without a key.
+- Out-of-the-box reasoning envelopes: a transcode configuration with no `-transcode-envelope-key` source gets one server-scoped 256-bit `crypto/rand` key for the process lifetime (zero disk writes, no environment reads, works with a read-only root filesystem).
 - `-transcode-envelope-key` accepts `none`, newline-separated `file:` keysets (blank lines and `#` comments ignored), and `init-file:PATH`, which creates a `0600` key atomically when absent. Startup logs `ephemeral`, the configured key count, or `disabled` without key material; the aggregated per-request loss line appends the actionable cause (for example `[cause: ephemeral_key_mismatch]`), and `shaper_reasoning_envelope_misses_total{provider,reason}` exposes envelope misses by cause (`ephemeral_key_mismatch`, `foreign_scope`, `keyless`).
-- Inbound-authenticated transcoded requests bind newly issued `v2` reasoning envelopes to the individual client's credential, so one client cannot replay another's sealed reasoning; the binding survives a key rotation because it is derived with the matched candidate key. A `v1` envelope predates the binding and is not client-bound.
+- Inbound-authenticated transcoded requests bind reasoning envelopes to the individual client's credential, so one client cannot replay another's sealed reasoning; the binding survives key rotation because it is derived with the matched candidate key.
 
 ### Changed
 
-- Reasoning envelopes are enabled by default within transcoding. A restart or a replica without the shared key now drops the artifact under `authenticated_thinking` instead of losing it unconditionally; configure a shared `-transcode-envelope-key` for restarts and HA, or `none` to keep transcripts free of proxy envelopes and their payload expansion.
+- **Breaking:** Reasoning envelopes now use a single encrypted Encrypt-then-MAC format (`AES-256-CTR` + `HMAC-SHA-256` with domain-separated subkeys, authenticated flags/key-id/IV, fixed binary inner framing, and Verify-then-Decrypt before decoding). Unencrypted envelopes issued by `0.10.0` are no longer accepted. Tampered, truncated, malformed, or unrecognized non-ephemeral envelopes are refused with a 400; stale ephemeral envelopes, same-process sibling-provider envelopes, foreign-scope envelopes, or disabled codecs degrade to the `authenticated_thinking` loss. Native routes scrub envelopes without a key.
+- Reasoning envelopes are enabled by default within transcoding. A restart or a replica without a shared key drops the artifact under `authenticated_thinking` instead of failing the turn; configure a shared `-transcode-envelope-key` for restarts and HA, or `none` to keep transcripts free of proxy envelopes and their payload expansion.
 - `-transcode-envelope-key` is server scope with a per-provider override (previously provider scope only); the flat invocation still configures the single implicit provider by inheritance.
+
+### Fixed
+
+- Transcoded routes using `-transcode-auth-source inbound` reject requests missing an inbound credential before decoding bodies or opening reasoning envelopes, preventing unauthenticated envelope verification or loss logging.
+- Gemini function-call thought signatures retained in the bounded signature store are now scoped by provider, upstream model, credential source, and forwarded inbound credential (hashed), preventing cross-client or cross-model signature replay when envelopes are omitted or rejected.
+- Per-request conversion loss logs sanitize HTTP method and path values and preserve distinct loss causes sharing the same feature and path.
 
 ## [0.10.0] - 2026-12-06
 

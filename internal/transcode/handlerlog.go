@@ -54,14 +54,25 @@ func (h *TranscodeHandler) logConversionReport(report ConversionReport, r *http.
 	if len(report.Losses) == 0 {
 		return
 	}
-	seen := make(map[string]struct{}, len(report.Losses))
+	type reportEntryKey struct {
+		feature Feature
+		path    string
+		cause   string
+	}
+	seen := make(map[reportEntryKey]struct{}, len(report.Losses))
 	var entries []string
 	anyNote := false
 	for _, loss := range report.Losses {
-		// Dedupe on the raw identity, but render sanitized fields: a path or
-		// Note detail can carry client-influenced text, and one request must
-		// never forge a second "transcode:" log line.
-		rawKey := fmt.Sprintf("%s at %s", loss.Feature, loss.Path)
+		// Dedupe on the raw feature/path/cause identity (preserving distinct
+		// causes at one path while keeping the feature@path dedup contract
+		// across Loss/Note), then render sanitized fields: a path or Note
+		// detail can carry client-influenced text, and one request must never
+		// forge a second "transcode:" log line.
+		rawKey := reportEntryKey{
+			feature: loss.Feature,
+			path:    loss.Path,
+			cause:   loss.Cause,
+		}
 		if _, dup := seen[rawKey]; dup {
 			continue
 		}
@@ -97,8 +108,8 @@ func (h *TranscodeHandler) logConversionReport(report ConversionReport, r *http.
 	}
 	log.Printf(
 		"transcode: %s %s: %s %s: %s",
-		r.Method,
-		r.URL.Path,
+		logSafeText(r.Method),
+		logSafeText(r.URL.Path),
 		stage,
 		header,
 		strings.Join(entries, ", "),

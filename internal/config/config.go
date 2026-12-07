@@ -392,10 +392,6 @@ type Provider struct {
 	// provider's Gemini-upstream mappings. Nil when no mapping targets
 	// gemini.
 	geminiSignatureStore *transcode.GeminiSignatureStore
-	// reasoningEnvelope is this provider's effective envelope-key
-	// configuration, resolved from the provider's own sources or inherited
-	// from the server scope.
-	reasoningEnvelope envelopeKeySpec
 }
 
 // TranscodeMappings returns the resolved transcode route mappings for this provider,
@@ -592,7 +588,6 @@ func (c *Config) Close() {
 		// reached resolveRC must not leave them behind on the provider.
 		p.rcToken = ""
 		p.resetDerivedResolveState()
-		p.reasoningEnvelope = envelopeKeySpec{}
 		for i := range p.transcodeMappings {
 			p.transcodeMappings[i].Mapping.ReasoningCodec = nil
 		}

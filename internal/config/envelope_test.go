@@ -3,7 +3,9 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +17,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
 
@@ -66,9 +70,27 @@ func TestTranscodeEnvelopeKey(t *testing.T) {
 	if _, codec, err := envelopeFixture(t, "-transcode-envelope-key", "file:"+good, "-transcode-envelope-key", "file:"+keyset); err != nil || codec == nil || codec.Ephemeral() || codec.KeyCount() != 3 {
 		t.Fatalf("file keyset: %v, %+v", err, codec)
 	}
-	for _, bad := range []string{"file:" + short, "file:" + filepath.Join(t.TempDir(), "absent"), "literal-key", "env:", "exec:[\"x\"]", "init-file:"} {
-		if _, _, err := envelopeFixture(t, "-transcode-envelope-key", bad); err == nil || strings.Contains(err.Error(), strings.Repeat("k", 32)) {
-			t.Errorf("%s: %v", bad, err)
+	t.Setenv("TEST_SHORT_ENVELOPE_KEY", "short-env-secret")
+	oversized := writeEnvelopeFile(t, "oversized", strings.Repeat("z", maxSecretFileBytes+1))
+	for _, bad := range []string{
+		"file:" + short,
+		"file:" + oversized,
+		"file:" + filepath.Join(t.TempDir(), "absent"),
+		"env:TEST_SHORT_ENVELOPE_KEY",
+		"literal-key",
+		"env:",
+		"exec:[\"x\"]",
+		"init-file:",
+	} {
+		_, _, err := envelopeFixture(t, "-transcode-envelope-key", bad)
+		if err == nil {
+			t.Errorf("%s: nil error, want rejection", bad)
+			continue
+		}
+		for _, leaked := range []string{"secret", "short-env-secret", "literal-key"} {
+			if strings.Contains(err.Error(), leaked) {
+				t.Errorf("%s: error leaked %q: %v", bad, leaked, err)
+			}
 		}
 	}
 }
@@ -254,7 +276,7 @@ func TestConfigCloseClearsResolvedEnvelopeState(t *testing.T) {
 // key) degrades to the authenticated_thinking loss rather than a 400. Strict
 // mode still refuses the miss.
 func TestEphemeralEnvelopeAutoWiringAcrossTurns(t *testing.T) {
-	const prefixV2 = "YWNzLXJlYXNvbmluZy0y"
+	const envelopePrefix = "YWNzLXJlYXNvbmluZy0y"
 	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
 
 	resolve := func(extra ...string) *Config {
@@ -312,12 +334,12 @@ func TestEphemeralEnvelopeAutoWiringAcrossTurns(t *testing.T) {
 	}
 	var token string
 	for _, item := range response.Output {
-		if strings.HasPrefix(item.EncryptedContent, prefixV2) {
+		if strings.HasPrefix(item.EncryptedContent, envelopePrefix) {
 			token = item.EncryptedContent
 		}
 	}
 	if token == "" {
-		t.Fatalf("first turn returned no v2 envelope: %s", rec.Body)
+		t.Fatalf("first turn returned no reasoning envelope: %s", rec.Body)
 	}
 	continuation := `{"model":"m","max_output_tokens":64,"input":[{"type":"reasoning","encrypted_content":` + strconv.Quote(token) + `,"summary":[]},{"type":"message","role":"user","content":"next"}]}`
 
@@ -326,7 +348,7 @@ func TestEphemeralEnvelopeAutoWiringAcrossTurns(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("same-process continuation: %d %s", rec.Code, rec.Body)
 	}
-	if !strings.Contains(received, `"signature":"opaque"`) || strings.Contains(received, prefixV2) {
+	if !strings.Contains(received, `"signature":"opaque"`) || strings.Contains(received, envelopePrefix) {
 		t.Fatalf("same-process continuation lost the artifact: %s", received)
 	}
 
@@ -336,7 +358,7 @@ func TestEphemeralEnvelopeAutoWiringAcrossTurns(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("restart continuation: %d %s", rec.Code, rec.Body)
 	}
-	if strings.Contains(received, "opaque") || strings.Contains(received, prefixV2) {
+	if strings.Contains(received, "opaque") || strings.Contains(received, envelopePrefix) {
 		t.Fatalf("restart forwarded a stale artifact: %s", received)
 	}
 
@@ -393,7 +415,7 @@ func TestReasoningEnvelopeStartupModeLog(t *testing.T) {
 // what the sibling-key hint exists for.
 func TestMultiProviderSiblingKeysDegradeNotRefuse(t *testing.T) {
 	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
-	const prefixV2 = "YWNzLXJlYXNvbmluZy0y"
+	const envelopePrefix = "YWNzLXJlYXNvbmluZy0y"
 	keyA := writeEnvelopeFile(t, "a.key", strings.Repeat("a", 32)+"\n")
 	keyB := writeEnvelopeFile(t, "b.key", strings.Repeat("b", 32)+"\n")
 
@@ -452,7 +474,7 @@ func TestMultiProviderSiblingKeysDegradeNotRefuse(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, item := range response.Output {
-			if strings.HasPrefix(item.EncryptedContent, prefixV2) {
+			if strings.HasPrefix(item.EncryptedContent, envelopePrefix) {
 				return item.EncryptedContent
 			}
 		}
@@ -479,7 +501,7 @@ func TestMultiProviderSiblingKeysDegradeNotRefuse(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			token := sealWith(cfg, 0)
 			code, received := openWith(cfg, 1, continuation(token))
-			if code != http.StatusOK || strings.Contains(received, prefixV2) || strings.Contains(received, "opaque") {
+			if code != http.StatusOK || strings.Contains(received, envelopePrefix) || strings.Contains(received, "opaque") {
 				t.Fatalf("provider switch: %d\n%s", code, received)
 			}
 		})
@@ -504,5 +526,281 @@ func TestSharedEphemeralCodecAcrossProviders(t *testing.T) {
 	}
 	if cfg.ephemeralReasoningCodec != a {
 		t.Fatalf("ephemeral codec is not the config-owned instance: %p vs %p", cfg.ephemeralReasoningCodec, a)
+	}
+}
+
+// TestMixedExplicitAndEphemeralSiblingClassification proves that in one
+// process where one provider sets an explicit -transcode-envelope-key and a
+// sibling inherits the default ephemeral key, moving a conversation in either
+// direction classifies as foreign_scope (not ephemeral_key_mismatch).
+func TestMixedExplicitAndEphemeralSiblingClassification(t *testing.T) {
+	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
+	const envelopePrefix = "YWNzLXJlYXNvbmluZy0y"
+	explicitKey := writeEnvelopeFile(t, "explicit.key", strings.Repeat("e", 32)+"\n")
+
+	cfg, err := Parse([]string{
+		"--provider=explicit", "-upstream", "https://explicit.example", "-prefix", "/explicit",
+		"-transcode-responses-messages", "-transcode-envelope-key", "file:" + explicitKey,
+		"--provider=ephemeral", "-upstream", "https://ephemeral.example", "-prefix", "/ephemeral",
+		"-transcode-responses-messages",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+
+	newHandler := func(index int, met *metrics.Collector, received *string) *transcode.TranscodeHandler {
+		var onMiss func(string)
+		if met != nil {
+			onMiss = met.IncReasoningEnvelopeMiss
+		}
+		return transcode.NewTranscodeHandler(transcode.HandlerConfig{
+			Mapping:      cfg.Providers[index].TranscodeMappings()[0].Mapping,
+			Upstream:     &url.URL{Scheme: "https", Host: "upstream.example"},
+			EnvelopeMiss: onMiss,
+		}, func(r *http.Request) (*http.Response, error) {
+			body, _ := io.ReadAll(r.Body)
+			*received = string(body)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(reply)),
+			}, nil
+		}, nil)
+	}
+	sealFrom := func(index int) string {
+		t.Helper()
+		var received string
+		rec := httptest.NewRecorder()
+		newHandler(index, nil, &received).ServeHTTP(
+			rec, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"m","input":"hi","max_output_tokens":64}`)),
+		)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("seal provider %d: %d %s", index, rec.Code, rec.Body)
+		}
+		var doc struct {
+			Output []struct {
+				EncryptedContent string `json:"encrypted_content"`
+			} `json:"output"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range doc.Output {
+			if strings.HasPrefix(item.EncryptedContent, envelopePrefix) {
+				return item.EncryptedContent
+			}
+		}
+		t.Fatalf("provider %d emitted no envelope: %s", index, rec.Body)
+		return ""
+	}
+
+	for _, tc := range []struct {
+		name      string
+		fromIndex int
+		toIndex   int
+	}{
+		{"explicit to ephemeral", 0, 1},
+		{"ephemeral to explicit", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := sealFrom(tc.fromIndex)
+			continuation := `{"model":"m","max_output_tokens":64,"input":[{"type":"reasoning","encrypted_content":` + strconv.Quote(token) + `,"summary":[]},{"type":"message","role":"user","content":"next"}]}`
+			met := metrics.NewCollector()
+			var received string
+			h := newHandler(tc.toIndex, met, &received)
+			var logBuf bytes.Buffer
+			rec := httptest.NewRecorder()
+			func() {
+				prev := log.Writer()
+				log.SetOutput(&logBuf)
+				defer log.SetOutput(prev)
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(continuation)))
+			}()
+			if rec.Code != http.StatusOK || strings.Contains(received, envelopePrefix) || strings.Contains(received, "opaque") {
+				t.Fatalf("switch failed: code=%d body=%s", rec.Code, received)
+			}
+			misses := met.Snapshot().EnvelopeMisses
+			if misses[transcode.ReasoningEnvelopeMissForeignScope] != 1 || misses[transcode.ReasoningEnvelopeMissEphemeralKeyMismatch] != 0 {
+				t.Fatalf("miss reasons = %+v, want foreign_scope=1 only", misses)
+			}
+			if !strings.Contains(logBuf.String(), "[cause: foreign_scope]") {
+				t.Fatalf("per-request log missing foreign_scope cause: %s", logBuf.String())
+			}
+		})
+	}
+}
+
+// TestEnvelopeInitFileNoPrematureDiskWrites proves that init-file:PATH does
+// not create a key file on disk when validation or read-only key loading fails
+// elsewhere in the same scope, in another provider, or at server scope.
+func TestEnvelopeInitFileNoPrematureDiskWrites(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "missing.key")
+	for name, args := range map[string][]string{
+		"mixed with none in same scope": {
+			"-upstream", "https://api.example.com", "-transcode-responses-messages",
+			"-transcode-envelope-key", "init-file:{{PATH}}",
+			"-transcode-envelope-key", "none",
+		},
+		"later provider has invalid key syntax": {
+			"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a",
+			"-transcode-responses-messages", "-transcode-envelope-key", "init-file:{{PATH}}",
+			"--provider=b", "-upstream", "https://b.example.com", "-prefix", "/b",
+			"-transcode-responses-messages", "-transcode-envelope-key", "bogus",
+		},
+		"server scope has invalid key syntax": {
+			"-transcode-envelope-key", "bogus",
+			"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a",
+			"-transcode-responses-messages", "-transcode-envelope-key", "init-file:{{PATH}}",
+		},
+		"later provider has missing file source": {
+			"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a",
+			"-transcode-responses-messages", "-transcode-envelope-key", "init-file:{{PATH}}",
+			"--provider=b", "-upstream", "https://b.example.com", "-prefix", "/b",
+			"-transcode-responses-messages", "-transcode-envelope-key", "file:" + absent,
+		},
+		"later provider has invalid transcode flag": {
+			"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a",
+			"-transcode-responses-messages", "-transcode-envelope-key", "init-file:{{PATH}}",
+			"--provider=b", "-upstream", "https://b.example.com", "-prefix", "/b",
+			"-transcode-max-request-mb", "-1",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keyPath := filepath.Join(t.TempDir(), "should-not-exist.key")
+			resolvedArgs := make([]string, len(args))
+			for i, a := range args {
+				resolvedArgs[i] = strings.ReplaceAll(a, "{{PATH}}", keyPath)
+			}
+			cfg, err := Parse(resolvedArgs)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if err := cfg.ResolveAndValidate(); err == nil {
+				t.Fatal("ResolveAndValidate succeeded, want validation error")
+			}
+			if _, statErr := os.Stat(keyPath); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Fatalf("init-file created %s prematurely despite validation failure (stat err: %v)", keyPath, statErr)
+			}
+		})
+	}
+
+	// Non-transcoding providers must still validate their -transcode-envelope-key flag.
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.example.com",
+		"-transcode-envelope-key", "bogus",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err == nil {
+		t.Fatal("non-transcoding provider accepted invalid -transcode-envelope-key")
+	}
+}
+
+// TestRepeatedResolveAndValidateWithoutCloseRefreshesEnvelopeState proves that
+// changing key flags and re-resolving without calling Close leaves no stale
+// envelope state behind.
+func TestRepeatedResolveAndValidateWithoutCloseRefreshesEnvelopeState(t *testing.T) {
+	keyFile := writeEnvelopeFile(t, "k", strings.Repeat("k", 32)+"\n")
+	cfg, err := Parse([]string{
+		"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a",
+		"-transcode-responses-messages", "-transcode-envelope-key", "file:" + keyFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if codec := cfg.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec; codec == nil || codec.Ephemeral() {
+		t.Fatalf("initial codec = %+v, want explicit", codec)
+	}
+
+	// Clearing the provider override without Close must fall back cleanly to
+	// the default ephemeral codec, never retaining the old explicit key.
+	cfg.Providers[0].TranscodeEnvelopeKeys = nil
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if codec := cfg.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec; codec == nil || !codec.Ephemeral() {
+		t.Fatalf("after clearing override without Close: codec = %+v, want ephemeral", codec)
+	}
+}
+
+// TestInitEnvelopeKeyFileFallbackConcurrencyAndLinkErrors exercises the
+// non-hardlink O_EXCL fallback path directly: concurrent starters converge on
+// one key, a concurrent reader observing a transiently 0-byte file converges
+// once the writer finishes, and non-unsupported os.Link errors surface directly
+// without falling through into O_EXCL.
+func TestInitEnvelopeKeyFileFallbackConcurrencyAndLinkErrors(t *testing.T) {
+	unsupportedLink := func(_, _ string) error {
+		return errors.ErrUnsupported
+	}
+
+	// Concurrent starters on a non-hardlink filesystem converge on one key.
+	concurrent := filepath.Join(t.TempDir(), "fallback.key")
+	var wg sync.WaitGroup
+	results := make(chan string, 8)
+	for range 8 {
+		wg.Go(func() {
+			keys, err := initEnvelopeKeyFileWithLink(concurrent, unsupportedLink)
+			if err != nil {
+				results <- "error: " + err.Error()
+				return
+			}
+			results <- string(keys[0])
+		})
+	}
+	wg.Wait()
+	close(results)
+	var want string
+	for got := range results {
+		if strings.HasPrefix(got, "error: ") {
+			t.Fatal(got)
+		}
+		if want == "" {
+			want = got
+		} else if got != want {
+			t.Fatal("concurrent fallback starts read different keys")
+		}
+	}
+	if len(want) < minEnvelopeKeyBytes {
+		t.Fatalf("fallback key too short: %d bytes", len(want))
+	}
+
+	// Deterministic 0-byte race window: a reader arriving while the O_EXCL file
+	// is transiently empty retries and converges once the writer populates it.
+	raced := filepath.Join(t.TempDir(), "raced.key")
+	if err := os.WriteFile(raced, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectedKey := strings.Repeat("r", 32)
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		done <- os.WriteFile(raced, []byte(expectedKey+"\n"), 0o600)
+	}()
+	keys, err := initEnvelopeKeyFileWithLink(raced, unsupportedLink)
+	if writeErr := <-done; writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if err != nil || len(keys) != 1 || string(keys[0]) != expectedKey {
+		t.Fatalf("raced fallback read = %v, %v; want %q", keys, err, expectedKey)
+	}
+
+	// Non-unsupported link errors (e.g. permission denied) must fail directly
+	// without falling through into O_EXCL and creating the file.
+	denied := filepath.Join(t.TempDir(), "denied.key")
+	err = createEnvelopeKeyFileWithLink(denied, func(_, _ string) error {
+		return fs.ErrPermission
+	})
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("link error = %v, want fs.ErrPermission", err)
+	}
+	if _, statErr := os.Stat(denied); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Fatalf("non-unsupported link error fell through and created %s (stat=%v)", denied, statErr)
 	}
 }

@@ -1312,31 +1312,29 @@ drops under the named `authenticated_thinking` loss instead of failing the
 turn. Configure an explicit key when conversations must survive restarts or
 span replicas.
 
-The current format (`v2`, base64 prefix `YWNzLXJlYXNvbmluZy0y`) is
-Encrypt-then-MAC: AES-256-CTR with a fresh 128-bit IV, authenticated by
-HMAC-SHA-256 over the fixed header (`magic`, flags, key id, IV) and the
-ciphertext, using domain-separated subkeys derived from the master key. For a
-key this process holds, the MAC is verified before anything is decrypted or
-parsed; an envelope whose key id is unknown is never decrypted. A tampered, truncated, or
-reserved-flag envelope is refused with a 400. The scope is a keyed digest
-inside the ciphertext, so a leaked client transcript reveals neither the
-artifact nor the provider, model, credential source, or per-client inbound
-credential it belongs to. Envelopes issued by earlier builds in the `v1`
-authenticated (not encrypted) format remain readable; newly issued envelopes
-are always `v2`.
+Envelopes (base64 prefix `YWNzLXJlYXNvbmluZy0y`) are Encrypt-then-MAC:
+AES-256-CTR with a fresh 128-bit IV, authenticated by HMAC-SHA-256 over the
+fixed header (`magic`, flags, key id, IV) and the ciphertext, using
+domain-separated subkeys derived from the master key. The decrypted payload uses
+fixed binary framing (`scopeMAC | kind | artifact`) with no JSON header. For a
+key this process holds, the MAC is verified before decryption; an envelope whose
+key id is unknown is never decrypted. A tampered, truncated, oversized,
+malformed-base64, reserved-flag, invalid-kind, or unrecognized-magic envelope is
+refused with a 400. The scope is a keyed digest inside the ciphertext, so a
+leaked client transcript reveals neither the artifact nor the provider, model,
+credential source, or per-client inbound credential it belongs to.
 
-- It is bound to the provider, the upstream model and the credential source.
-  When `-transcode-auth-source inbound` forwards a client's own credential, a
-  newly issued `v2` envelope is additionally bound to that client, so one
-  client cannot replay another's reasoning. A `v1` envelope was issued before
-  that binding existed and is not bound to one client. An envelope that belongs
-  elsewhere is the `authenticated_thinking` loss. So is one that arrives after a
-  restart of the default ephemeral key, from a sibling provider with a
-  different explicit key (`v2` only; see the `v1` note below), or with
-  envelopes disabled. One that does not verify is refused with a 400. Under
-  `-transcode-strict-defaults`, or with the `authenticated_thinking` loss
-  withdrawn, every such loss is refused with a 400 instead — including a
-  restart's ephemeral miss.
+- It is bound to the provider, the upstream model, and the credential source.
+  When `-transcode-auth-source inbound` forwards a client's own credential, the
+  envelope is additionally bound to that client, so one client cannot replay
+  another's reasoning (and requests missing an inbound credential are refused
+  before any envelope is opened). An envelope that belongs elsewhere is the
+  `authenticated_thinking` loss. So is one that arrives after a restart of the
+  default ephemeral key, from a sibling provider in the same process with a
+  different key, or with envelopes disabled. One that does not verify is refused
+  with a 400. Under `-transcode-strict-defaults`, or with the
+  `authenticated_thinking` loss withdrawn, every such loss is refused with a 400
+  instead — including a restart's ephemeral miss.
 - **Sources:** `env:VAR`, `file:PATH`, `init-file:PATH`, or `none`. The flag is
   server scope; a `--provider` section may repeat it to override the server
   keys or disable them with `none`. `none` cannot be mixed with another source
@@ -1362,7 +1360,7 @@ are always `v2`.
   lands on a replica still holding only `old` cannot verify `new` and fails
   with a 400.
 - **Envelopes never reach an upstream:** conversions open or drop them, and
-  native routes scrub both `v1` and `v2` envelopes without needing a key.
+  native routes scrub them without needing a key.
 - **Payload and portability:** sealing adds the base64 envelope to the
   **client** conversation, with up to roughly 1.33 MiB per 1 MiB artifact
   echoed on later turns. That expansion counts against the accepted-request
@@ -1384,14 +1382,6 @@ are always `v2`.
   envelope miss, including a miss refused under a strict policy, by cause
   (`ephemeral_key_mismatch`, `foreign_scope`, `keyless`) so a multi-replica
   deployment without a shared key is visible immediately.
-
-Previously issued envelopes with a plaintext scope remain readable. Replaying
-a newly issued envelope requires a build that supports the private scope
-binding, including on every replica that may receive the next turn. An older
-`v1` envelope carries no key id, so a provider with a different explicit key
-cannot recognise it as a sibling and refuses it with a 400; a server-scoped
-shared key avoids that 400 (the cross-provider artifact drops as a foreign
-scope).
 
 ```sh
 # Out of the box: no envelope flag needed.
