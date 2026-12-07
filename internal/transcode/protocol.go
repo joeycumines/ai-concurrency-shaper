@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Authoritative protocol contracts:
@@ -32,6 +33,9 @@ const (
 	ClientResponses ClientProtocol = "responses"
 	ClientMessages  ClientProtocol = "messages"
 	ClientGemini    ClientProtocol = "gemini"
+
+	// ClientInteractions is the Gemini Interactions API.
+	ClientInteractions ClientProtocol = "interactions"
 )
 
 type UpstreamProtocol string
@@ -41,6 +45,7 @@ const (
 	UpstreamMessages        UpstreamProtocol = "messages"
 	UpstreamChatCompletions UpstreamProtocol = "chat-completions"
 	UpstreamGemini          UpstreamProtocol = "gemini"
+	UpstreamInteractions    UpstreamProtocol = "interactions"
 )
 
 // NativeProtocol names the upstream dialect a model serves without
@@ -55,16 +60,18 @@ const (
 	NativeMessages  NativeProtocol = "messages"
 	NativeChat      NativeProtocol = "chat"
 	NativeGemini    NativeProtocol = "gemini"
+
+	NativeInteractions NativeProtocol = "interactions"
 )
 
 // ParseNativeProtocol resolves the -model-table via fact and -native-route
 // protocol vocabulary to a NativeProtocol.
 func ParseNativeProtocol(value string) (NativeProtocol, error) {
 	switch NativeProtocol(value) {
-	case NativeResponses, NativeMessages, NativeChat, NativeGemini:
+	case NativeResponses, NativeMessages, NativeChat, NativeGemini, NativeInteractions:
 		return NativeProtocol(value), nil
 	default:
-		return "", fmt.Errorf("unknown native protocol %q (want responses, messages, chat, or gemini)", value)
+		return "", fmt.Errorf("unknown native protocol %q (want responses, messages, chat, gemini, or interactions)", value)
 	}
 }
 
@@ -186,8 +193,9 @@ type ChatCapabilities struct {
 	ProviderReasoningThinking bool
 
 	// SystemAnywhere renders system/developer turns positionally exactly as
-	// decoded, for upstreams that accept system messages anywhere (e.g. the
-	// genuine OpenAI chat endpoint). When unset — the default —
+	// decoded, for chat upstreams that accept system messages anywhere (e.g. the
+	// genuine OpenAI chat endpoint), and keeps a mid-conversation turn in
+	// place as an input item of its own role on a Responses upstream. When unset — the default —
 	// system-channel turns consolidate into one leading system message
 	// under the mid_conversation_system loss policy (open-weights
 	// chat templates reject any system message after index 0).
@@ -242,6 +250,19 @@ type Mapping struct {
 	// AllowedClientQuery is the set of client query parameters permitted on
 	// the transcoded route. Unknown client query parameters are rejected.
 	AllowedClientQuery map[string]struct{}
+
+	// ReasoningCodec, when set, carries opaque upstream reasoning through the
+	// client (reasoningenvelope.go). ReasoningProvider and ReasoningAccount
+	// identify the upstream and credential source; the codec keeps their
+	// binding private in the envelope.
+	ReasoningCodec    *ReasoningCodec
+	ReasoningProvider string
+	ReasoningAccount  string
+
+	// AnthropicPingInterval, when positive on a ClientMessages route, emits
+	// `event: ping` at that interval between message_start and the terminal
+	// event.
+	AnthropicPingInterval time.Duration
 }
 
 // Validate checks the whole immutable route configuration so a misconfigured
@@ -267,31 +288,30 @@ func (m Mapping) Validate() error {
 	case m.ClientProtocol == ClientResponses &&
 		m.UpstreamProtocol == UpstreamChatCompletions:
 
+	case m.ClientProtocol == ClientResponses &&
+		m.UpstreamProtocol == UpstreamMessages:
+
 	case m.ClientProtocol == ClientGemini &&
 		m.UpstreamProtocol == UpstreamChatCompletions:
 
 	case m.ClientProtocol == ClientGemini &&
 		m.UpstreamProtocol == UpstreamMessages:
 
-	case (m.ClientProtocol == ClientMessages || m.ClientProtocol == ClientGemini) &&
+	case (m.ClientProtocol == ClientMessages || m.ClientProtocol == ClientGemini || m.ClientProtocol == ClientInteractions) &&
 		m.UpstreamProtocol == UpstreamResponses:
-		// A Messages-to-Responses mapping cannot preserve tool strictness
+		// These mappings cannot preserve tool strictness
 		// unless the tool_schema_strictness loss is explicitly approved:
-		// Messages tools carry no strictness semantic, the Responses
+		// their tools carry no strictness semantic, the Responses
 		// function-tool contract requires explicit strict, and emitting
 		// strict:false is that loss — rejected on every tool request
 		// otherwise. The configuration cannot possibly
 		// serve tool traffic, so it fails at startup instead. The check is
 		// feature-specific rather than "empty policy" so the CLI's sensible
 		// default loss set cannot accidentally silence it.
-		if !m.LossPolicy.Allows(FeatureToolSchemaStrictness) && m.ClientProtocol == ClientGemini {
-			return fmt.Errorf(
-				"gemini-to-responses tool mapping cannot preserve tool strictness; allow the tool_schema_strictness loss (e.g. -transcode-allow-loss tool_schema_strictness)",
-			)
-		}
 		if !m.LossPolicy.Allows(FeatureToolSchemaStrictness) {
 			return fmt.Errorf(
-				"messages-to-responses tool mapping cannot preserve tool strictness; allow the tool_schema_strictness loss (e.g. -transcode-allow-loss tool_schema_strictness)",
+				"%s-to-responses tool mapping cannot preserve tool strictness; allow the tool_schema_strictness loss (e.g. -transcode-allow-loss tool_schema_strictness)",
+				m.ClientProtocol,
 			)
 		}
 
@@ -303,6 +323,12 @@ func (m Mapping) Validate() error {
 
 	case m.ClientProtocol == ClientMessages &&
 		m.UpstreamProtocol == UpstreamGemini:
+
+	case (m.ClientProtocol == ClientResponses || m.ClientProtocol == ClientMessages || m.ClientProtocol == ClientGemini) &&
+		m.UpstreamProtocol == UpstreamInteractions:
+
+	case m.ClientProtocol == ClientInteractions &&
+		(m.UpstreamProtocol == UpstreamChatCompletions || m.UpstreamProtocol == UpstreamMessages || m.UpstreamProtocol == UpstreamGemini):
 
 	default:
 		return fmt.Errorf(

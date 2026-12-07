@@ -240,24 +240,13 @@ func continuityNote(report *ConversionReport, depth int, responseID string) erro
 	)
 }
 
-// responseItemsToTurns rebuilds the canonical request turns a response
-// continues: the assistant turns the response rendered. Message items become
-// assistant turns carrying their parts; function-call items fold into the
-// adjacent assistant turn exactly the way request decode folds replayed
-// calls (appendFunctionCallTurn); function-result items are conversation
-// state for the NEXT request, not model output, and are skipped; reasoning
-// items are provider artifacts, skipped the same way
-// RequirePortableArtifacts treats them at render. Thinking parts are
-// provider plaintext reasoning synthesized under the marker signature:
-// replayed history must not carry them back upstream (the request path
-// scrubs marker blocks, but only for Messages-sourced thinking). Model-
-// generated thinking is ephemeral reasoning, not conversation content: drop
-// it here so the retained chain renders on every target. A message left
-// with no portable parts is skipped. A response with no portable turns
-// yields nil.
-// It also reports how many tool calls had to be omitted because their
-// arguments were not a JSON object and therefore cannot be replayed.
-func responseItemsToTurns(response CanonicalResponse) ([]CanonicalTurn, int) {
+// responseItemsToTurns rebuilds the assistant turns a delivered reply
+// continues. Messages retain their boundaries; calls and opaque reasoning
+// join the preceding assistant turn. Synthetic plaintext thinking and
+// non-object tool arguments cannot be replayed and are omitted. Reasoning
+// artifacts are retained only as authenticated envelopes, so the next request
+// must verify their provider, model and credential scope before using them.
+func responseItemsToTurns(response CanonicalResponse, context *ExchangeContext) ([]CanonicalTurn, int) {
 	var turns []CanonicalTurn
 	omitted := 0
 	for _, item := range response.Items {
@@ -278,6 +267,10 @@ func responseItemsToTurns(response CanonicalResponse) ([]CanonicalTurn, int) {
 				parts = append(parts, part)
 			}
 			if len(parts) == 0 {
+				continue
+			}
+			if len(turns) > 0 && endsInReasoning(turns) {
+				turns[len(turns)-1].Parts = append(turns[len(turns)-1].Parts, parts...)
 				continue
 			}
 			turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: parts})
@@ -302,15 +295,17 @@ func responseItemsToTurns(response CanonicalResponse) ([]CanonicalTurn, int) {
 				Namespace: value.Namespace,
 				Arguments: value.Arguments.Object,
 			}
-			if len(turns) > 0 && turns[len(turns)-1].Role == CanonicalAssistant {
-				turns[len(turns)-1].Parts = append(turns[len(turns)-1].Parts, part)
-			} else {
-				turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: []CanonicalPart{part}})
-			}
+			turns = appendAssistantPart(turns, part)
 		case *CanonicalFunctionResultItem:
 			continue
 		case *CanonicalReasoningItem:
-			continue
+			item, err := decodeReasoningItem(value)
+			if err != nil {
+				continue
+			}
+			if token, ok := context.reasoningItemToken(item); ok {
+				turns = appendAssistantPart(turns, CanonicalReasoning{Token: token})
+			}
 		default:
 			continue
 		}
@@ -340,7 +335,7 @@ func (h *TranscodeHandler) recordContinuityFromEnvelope(r *http.Request, context
 	}
 	turns := make([]CanonicalTurn, 0, len(context.RequestTurns)+2)
 	turns = append(turns, context.RequestTurns...)
-	responseTurns, omitted := responseItemsToTurns(response)
+	responseTurns, omitted := responseItemsToTurns(response, context)
 	if omitted > 0 {
 		h.logRequestError(r, fmt.Errorf(
 			"[%s] continuity retained history omitted %d tool call(s) whose arguments are not a JSON object; a follow-up previous_response_id replays without them",
@@ -351,10 +346,8 @@ func (h *TranscodeHandler) recordContinuityFromEnvelope(r *http.Request, context
 	if len(turns) == 0 {
 		return
 	}
-	storeFalse := false
-	if echo := context.OriginalResponsesRequest; echo != nil && echo.Store != nil {
-		storeFalse = !*echo.Store
-	}
+	preference := context.storagePreference()
+	storeFalse := preference != nil && !*preference
 	if dropped := store.RecordEvicted(h.cfg.ContinuityKey, envelope.ID, turns, context.RequestDepth, storeFalse); dropped > 0 {
 		h.logRequestError(r, fmt.Errorf("[local_response_conversion_error] continuity store evicted %d chain(s) at capacity/TTL bound", dropped))
 	}

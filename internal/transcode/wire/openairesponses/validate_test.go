@@ -346,8 +346,8 @@ func TestInputItemValidateBranches(t *testing.T) {
 	}
 	if err := (&FunctionCallInput{
 		Type: "function_call", CallID: "c", Name: "f", Arguments: `not json`,
-	}).Validate(); err == nil {
-		t.Fatal("invalid arguments accepted")
+	}).Validate(); err != nil {
+		t.Fatalf("arguments are the model's text, JSON or not: %v", err)
 	}
 
 	if err := (&FunctionCallOutputInput{
@@ -368,8 +368,8 @@ func TestInputItemValidateBranches(t *testing.T) {
 	}
 	if err := (&ReasoningInput{
 		Type: "reasoning", Summary: []ReasoningSummary{},
-	}).Validate(); err == nil {
-		t.Fatal("id-less reasoning accepted")
+	}).Validate(); err != nil {
+		t.Fatalf("id-less reasoning, as Codex replays it: %v", err)
 	}
 	if err := (&ReasoningInput{
 		ID: "rs_1", Type: "reasoning",

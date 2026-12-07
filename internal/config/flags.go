@@ -224,6 +224,7 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	// Transcoding (provider scope).
 	r.stringListVar(&p.TranscodeRoutes, "transcode-route", "repeatable route mapping: clientProtocol@clientPath=upstreamProtocol@upstreamPath")
 	r.boolVar(&p.TranscodeResponsesChat, "transcode-responses-chat", false, "preset: map POST /v1/responses to upstream /v1/chat/completions")
+	r.boolVar(&p.TranscodeResponsesMessages, "transcode-responses-messages", false, "preset: map POST /v1/responses to upstream /v1/messages")
 	r.boolVar(&p.TranscodeMessagesChat, "transcode-messages-chat", false, "preset: map POST /v1/messages to upstream /v1/chat/completions")
 	r.boolVar(&p.TranscodeMessagesResponses, "transcode-messages-responses", false, "preset: map POST /v1/messages to upstream /v1/responses")
 	r.boolVar(&p.TranscodeGeminiChat, "transcode-gemini-chat", false, "preset: map POST /v1beta/models/{model}:generateContent to upstream /v1/chat/completions")
@@ -231,7 +232,7 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.boolVar(&p.TranscodeGeminiMessages, "transcode-gemini-messages", false, "preset: map POST /v1beta/models/{model}:generateContent to upstream /v1/messages")
 	r.boolVar(&p.TranscodeResponsesGemini, "transcode-responses-gemini", false, "preset: map POST /v1/responses to upstream gemini /v1beta")
 	r.boolVar(&p.TranscodeMessagesGemini, "transcode-messages-gemini", false, "preset: map POST /v1/messages to upstream gemini /v1beta")
-	r.stringListVar(&p.NativeRouteFlags, "native-route", "repeatable natively served route: protocol@path with protocol responses|messages|chat|gemini (model identifier rewritten, body otherwise forwarded verbatim; gemini paths take the form <prefix>/models/{model}:generateContent)")
+	r.stringListVar(&p.NativeRouteFlags, "native-route", "repeatable natively served route: protocol@path with protocol responses|messages|chat|gemini|interactions (model identifier rewritten, body otherwise forwarded verbatim; gemini paths take the form <prefix>/models/{model}:generateContent)")
 	r.boolVar(&p.Opencode, "opencode", false, "emit the first-party opencode request shape upstream (User-Agent, session affinity, client attribution)")
 	r.stringVar(&p.OpencodeUserAgent, "opencode-user-agent", transcode.DefaultOpencodeUserAgent, "User-Agent the -opencode preset asserts upstream (the impersonation value)")
 	r.stringVar(&p.OpencodeClient, "opencode-client", transcode.DefaultOpencodeClient, "x-opencode-client the -opencode preset asserts upstream")
@@ -253,6 +254,8 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.stringVar(&p.TranscodeAuthSource, "transcode-auth-source", "", "upstream auth secret source for transcode: inbound | env:VAR | file:PATH | provider")
 	r.stringVar(&p.TranscodeAuthHeader, "transcode-auth-header", "", "custom upstream auth header name for transcode")
 	r.stringVar(&p.TranscodeAnthropicVersion, "transcode-anthropic-version", defaultAnthropicVersionValue, "anthropic-version header value for transcode x-api-key")
+	r.stringListVar(&p.TranscodeEnvelopeKeys, "transcode-envelope-key", "repeatable secret source (env:VAR or file:PATH) of a key that carries opaque upstream reasoning through clients in authenticated envelopes; the first seals, every one verifies (default: off)")
+	r.durationVar(&p.TranscodeAnthropicPing, "transcode-anthropic-ping-interval", 0, "emit Anthropic SSE ping keepalives at this interval on converted Messages streams, between message_start and the terminal event (0 disables)")
 
 	// Upstream transport and Sesame endpoint options.
 	r.stringVar(&p.Transport, "transport", "", "upstream transport mode: direct | sesame (default: direct unless an RC dial target, -rc-server or -sesame-endpoint, is configured)")

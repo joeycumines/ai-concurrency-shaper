@@ -1,6 +1,12 @@
 package transcode
 
-import "github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
+import (
+	"fmt"
+	"math"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/anthropicmessages"
+)
 
 // validateMessagesUsagePresence checks required totals before the value-based
 // Usage wire struct can make an omitted count look like a measured zero. A
@@ -38,4 +44,70 @@ func validateMessagesUsagePresence(envelope []byte, path string, requireInput bo
 		}
 	}
 	return nil
+}
+
+// mergeMessagesUsage applies cumulative updates by presence, never by max or
+// addition. A present zero is a correction; an absent value leaves the latest
+// count intact, including one learned from an earlier message_delta.
+func mergeMessagesUsage(usage *anthropicmessages.Usage, delta *anthropicmessages.MessageDeltaUsage) {
+	if delta.InputTokens != nil {
+		usage.InputTokens = *delta.InputTokens
+	}
+	if delta.CacheReadInputTokens != nil {
+		usage.CacheReadInputTokens = *delta.CacheReadInputTokens
+	}
+	if delta.CacheCreationInputTokens != nil {
+		usage.CacheCreationInputTokens = *delta.CacheCreationInputTokens
+	}
+	usage.OutputTokens = delta.OutputTokens
+	if delta.OutputTokensDetails != nil {
+		usage.OutputTokensDetails = delta.OutputTokensDetails
+	}
+}
+
+// messagesUsage converts disjoint Messages input counts into canonical totals.
+// Clamp the components before adding them: a negative cached count must not
+// subtract real input, and an overflowing sum must not wrap into a small total.
+// Both the batch response and the streaming terminal use this boundary.
+func messagesUsage(usage *anthropicmessages.Usage, report *ConversionReport) (CanonicalUsage, error) {
+	if usage == nil {
+		return CanonicalUsage{}, nil
+	}
+	negative := false
+	input := clampNegative(int64(usage.InputTokens), &negative)
+	out := CanonicalUsage{
+		CacheReadTokens:  clampNegative(int64(usage.CacheReadInputTokens), &negative),
+		CacheWriteTokens: clampNegative(int64(usage.CacheCreationInputTokens), &negative),
+		OutputTokens:     clampNegative(int64(usage.OutputTokens), &negative),
+		InputKnown:       true, CacheReadKnown: true, CacheWriteKnown: true, OutputKnown: true,
+	}
+	if usage.OutputTokensDetails != nil {
+		out.ReasoningTokens = clampNegative(int64(usage.OutputTokensDetails.ThinkingTokens), &negative)
+		out.ReasoningKnown = true
+	}
+	if negative {
+		reasoning := "absent"
+		if usage.OutputTokensDetails != nil {
+			reasoning = fmt.Sprint(usage.OutputTokensDetails.ThinkingTokens)
+		}
+		if err := report.Note(FeatureUsageNegativeCounts, "usage", fmt.Sprintf(
+			"the source Messages usage reported negative counts (uncached input %d, cache-read %d, cache-creation %d, output %d, reasoning %s); each negative count is clamped to zero",
+			usage.InputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens, usage.OutputTokens, reasoning,
+		)); err != nil {
+			return CanonicalUsage{}, err
+		}
+	}
+	withRead, readOK := checkedUsageSum(input, out.CacheReadTokens)
+	withWrite, writeOK := checkedUsageSum(withRead, out.CacheWriteTokens)
+	out.InputTokens = withWrite
+	if !readOK || !writeOK {
+		out.InputTokens = math.MaxInt64
+		if err := report.Note(FeatureUsageTotalMismatch, "usage", fmt.Sprintf(
+			"the Messages input total (uncached %d + cache-read %d + cache-creation %d) exceeds the representable range; input is saturated to %d",
+			input, out.CacheReadTokens, out.CacheWriteTokens, int64(math.MaxInt64),
+		)); err != nil {
+			return CanonicalUsage{}, err
+		}
+	}
+	return out, nil
 }

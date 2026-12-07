@@ -113,6 +113,16 @@ func (s *chatResponsesStreamState) absorbPhase2Accounting(chunk ChatStreamRespon
 			s.chunkModel,
 		))
 	}
+	if chunk.MissingObject && !s.chunkObjectNoted {
+		if err := s.report.Note(
+			FeatureChatStreamObject,
+			"object",
+			"the upstream omitted the chunk's object discriminator",
+		); err != nil {
+			return err
+		}
+		s.chunkObjectNoted = true
+	}
 	if chunk.ServiceTier != nil {
 		if err := s.loseServiceTierOnce(); err != nil {
 			return err

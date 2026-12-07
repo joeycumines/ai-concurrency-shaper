@@ -21,6 +21,8 @@ type pendingToolCall struct {
 	// complete accumulates every fragment for the final .done arguments.
 	complete strings.Builder
 	started  bool
+
+	argumentsScan toolArgumentScan
 }
 
 // convertToolCall buffers or emits one Chat tool-call fragment. Fragments are
@@ -30,6 +32,9 @@ func (s *chatResponsesStreamState) convertToolCall(
 	call ChatToolCallDelta,
 ) ([]ResponsesSSEEvent, error) {
 	var events []ResponsesSSEEvent
+	if call.Index != nil && *call.Index < 0 {
+		return nil, s.wireError(fmt.Errorf("chat tool call fragment has negative index %d", *call.Index))
+	}
 
 	// Legacy function_call fragments carry a synthesized id derived from
 	// the chunk id: record the synthesis once per stream as an ungated
@@ -45,21 +50,19 @@ func (s *chatResponsesStreamState) convertToolCall(
 		s.legacyFunctionCallNoted = true
 	}
 
-	// A fragment carrying the id of a call that was already sealed inline
-	// cannot merge back: the sealed call's block closed on the wire, so any
-	// resolution would fork a duplicate call id into the terminal envelope
-	// (either by creating a new pending entry or by an unstarted pending
-	// call adopting the id through its fragment index). Reject it as corrupt
-	// upstream wire.
-	if call.ID != nil && *call.ID != "" {
-		for _, sealed := range s.closedCalls {
-			if sealed.callID == *call.ID {
-				return nil, s.wireError(fmt.Errorf(
-					"chat tool call fragment reuses the id %q of a sealed call",
-					*call.ID,
-				))
-			}
+	if call.Index == nil && !s.toolIndexNoted {
+		if err := s.report.Note(
+			FeatureChatStreamToolIndex,
+			"choices[].delta.tool_calls[].index",
+			"the upstream omitted the fragment index; fragments were attributed by call id, or to the only open call",
+		); err != nil {
+			return nil, err
 		}
+		s.toolIndexNoted = true
+	}
+
+	if ignore, err := s.continuesSealedCall(call); ignore || err != nil {
+		return nil, err
 	}
 
 	// Resolve the pending call: by id alias first (an id makes the fragment
@@ -87,7 +90,7 @@ func (s *chatResponsesStreamState) convertToolCall(
 			))
 		}
 	}
-	if !ok && call.Index == nil && call.ID == nil {
+	if !ok && call.Index == nil && derefStr(call.ID) == "" {
 		// An index-less, id-less continuation fragment is attributable only
 		// when exactly one pending call exists; with several, the fragment
 		// is ambiguous and must not merge into an unrelated call.
@@ -127,10 +130,7 @@ func (s *chatResponsesStreamState) convertToolCall(
 				index--
 			}
 		}
-		pending = &pendingToolCall{
-			outputIndex: s.itemIndex,
-		}
-		s.itemIndex++
+		pending = &pendingToolCall{}
 		s.pendingCalls[index] = pending
 	} else if call.Index != nil {
 		// The fragment resolved by id (or the single-pending fallback) but
@@ -144,6 +144,20 @@ func (s *chatResponsesStreamState) convertToolCall(
 				derefStr(call.ID),
 				pending.callID,
 			))
+		}
+		// An index learned through an id-addressed fragment replaces the
+		// temporary key. There is one entry per call: later index-only
+		// fragments find it, and closure cannot emit it twice.
+		for index, existing := range s.pendingCalls {
+			if existing != pending || index == *call.Index {
+				continue
+			}
+			if index >= 0 {
+				return nil, s.wireError(fmt.Errorf("chat tool call %q changed index from %d to %d", pending.callID, index, *call.Index))
+			}
+			delete(s.pendingCalls, index)
+			s.pendingCalls[*call.Index] = pending
+			break
 		}
 	}
 
@@ -212,6 +226,11 @@ func (s *chatResponsesStreamState) convertToolCall(
 		events = append(events, closed...)
 		pending.itemID = s.ctx.IDs.New("fc_")
 		pending.started = true
+		// The position belongs to the announcement: content may arrive while
+		// the identity is incomplete, and clients append items in the order
+		// they are announced.
+		pending.outputIndex = s.itemIndex
+		s.itemIndex++
 		callName, callNamespace := s.ctx.ToolNames.clientCallName(pending.name)
 		events = append(events, s.builder.OutputItemAdded(
 			pending.outputIndex,
@@ -308,6 +327,9 @@ func (s *chatResponsesStreamState) closePendingToolCalls() []ResponsesSSEEvent {
 		}
 		events = append(events, s.toolCallClosure(pending)...)
 		s.closedCalls = append(s.closedCalls, pending)
+		if index >= 0 {
+			s.sealedIndexes[index] = pending
+		}
 		delete(s.pendingCalls, index)
 	}
 	return events

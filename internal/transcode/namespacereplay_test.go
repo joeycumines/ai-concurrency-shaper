@@ -235,7 +235,7 @@ func TestCompactionRequestReplaysNamespacedCallsAsBareNames(t *testing.T) {
 		}
 	})
 
-	t.Run("owned bare name is still refused", func(t *testing.T) {
+	t.Run("owned bare name is qualified", func(t *testing.T) {
 		body := strings.Replace(compactionRequestBody,
 			`"tools": [],`,
 			`"tools": [{"type": "function", "name": "spawn_agent", "description": "plain", "strict": false,`+
@@ -248,12 +248,13 @@ func TestCompactionRequestReplaysNamespacedCallsAsBareNames(t *testing.T) {
 		context.LossPolicy = compactionLossPolicy()
 		context.OriginalResponsesRequest = echo
 		context.ToolNames = result.ToolNames
-		_, _, err = RenderChatRequest(result.Request, context, ChatCapabilities{})
-		if err == nil {
-			t.Fatal("want a refusal: the bare name belongs to a surviving tool, so the replay would be re-pointed")
+		raw, report, err := RenderChatRequest(result.Request, context, ChatCapabilities{})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !strings.Contains(err.Error(), "already used by another declared tool") {
-			t.Fatalf("error = %q, want it to name the collision", err)
+		assertReplayNotAttributed(t, raw, "spawn_agent")
+		if !reportHasFeature(report, FeatureNamespaceReplayUndeclared) {
+			t.Fatalf("no loss in %v", report.Losses)
 		}
 	})
 
@@ -527,5 +528,37 @@ func TestContinuityRetainedNamespacedReplayRendersForEachExchange(t *testing.T) 
 				t.Fatalf("retained call namespace = %q after the tool-less follow-up, want it unmutated", call.Namespace)
 			}
 		}
+	}
+}
+
+// assertReplayNotAttributed proves every replayed call names no declared tool
+// and still carries the name the client called.
+func assertReplayNotAttributed(t *testing.T, raw []byte, called string) {
+	t.Helper()
+	var request struct {
+		Tools    []struct{ Function struct{ Name string } }
+		Messages []struct {
+			ToolCalls []struct{ Function struct{ Name string } } `json:"tool_calls"`
+		}
+	}
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	for _, message := range request.Messages {
+		for _, call := range message.ToolCalls {
+			calls++
+			for _, tool := range request.Tools {
+				if tool.Function.Name == call.Function.Name {
+					t.Errorf("the replayed call was attributed to the declared tool %q", tool.Function.Name)
+				}
+			}
+			if !strings.Contains(call.Function.Name, called) {
+				t.Errorf("the replayed call became %q, want it to keep %q", call.Function.Name, called)
+			}
+		}
+	}
+	if calls == 0 {
+		t.Error("no replayed call was rendered")
 	}
 }

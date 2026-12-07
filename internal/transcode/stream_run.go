@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/joeycumines/sesame/stream"
 )
@@ -80,7 +81,19 @@ type streamObservation struct {
 	// the upstream body source (a raw non-EOF read failure) rather than
 	// from the converter.
 	UpstreamBodyError bool
+
+	// ReaderFailedBeforeClose records a failure published before the handler
+	// closed the upstream body. A later downstream cancellation cannot turn
+	// that existing failure into a consequence of shutdown.
+	ReaderFailedBeforeClose bool
+
+	// DownstreamCanceled means a failed keepalive stopped the copy. Closing
+	// its upstream body may produce a read error, but that shutdown error
+	// is not an independent upstream failure.
+	DownstreamCanceled bool
 }
+
+var errDownstreamStreamCanceled = errors.New("transcode stream canceled after downstream write failure")
 
 // runTranslatedStream runs the mandated stream.Proxy copy boundary exactly
 // once and then performs the handler-owned shutdown sequence: atomically stop
@@ -92,11 +105,35 @@ func runTranslatedStream(
 	dst http.ResponseWriter,
 	upstreamBody io.ReadCloser,
 	convertedReader *convertingReader,
+	pingInterval time.Duration,
 ) streamObservation {
-	copyCtx, cancel := context.WithCancel(parent)
-	defer cancel()
+	copyCtx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
 
 	writer := newSealedSSEWriter(dst)
+
+	if pingInterval > 0 {
+		// Ends with copyCtx; a ping that loses the race with the end of the
+		// stream is stopped by the sealed writer.
+		go func() {
+			ticker := time.NewTicker(pingInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-copyCtx.Done():
+					return
+				case <-ticker.C:
+					if writer.WritePing() != nil {
+						// A ResponseWriter need not cancel the request when it
+						// fails. Stop a silent upstream here and retain the cause
+						// so the resulting body closure is classified correctly.
+						cancel(errDownstreamStreamCanceled)
+						return
+					}
+				}
+			}
+		}()
+	}
 
 	local := &streamLocal{
 		requestEOF: http.NoBody,
@@ -112,21 +149,24 @@ func runTranslatedStream(
 	// First prevent any new downstream operation, then terminate upstream work,
 	// then wait for an operation already inside Write/Flush to leave.
 	writer.StopAccepting()
-	cancel()
+	cancel(nil)
+	readerFailedBeforeClose := convertedReader.failureObserved.Load()
 	closeErr := upstreamBody.Close()
 	sealErr := writer.Seal()
 
 	return streamObservation{
-		ReaderErr:             convertedReader.Err(),
-		WriterErr:             writer.firstErr,
-		CopyErr:               copyErr,
-		SealErr:               sealErr,
-		CloseErr:              closeErr,
-		ClientContextErr:      parent.Err(),
-		SawTerminal:           convertedReader.SawTerminal(),
-		SawErrorEvent:         convertedReader.SawErrorEvent(),
-		SawUpstreamErrorFrame: convertedReader.SawUpstreamErrorFrame(),
-		UpstreamBodyError:     convertedReader.UpstreamBodyError(),
+		ReaderErr:               convertedReader.Err(),
+		WriterErr:               writer.firstErr,
+		CopyErr:                 copyErr,
+		SealErr:                 sealErr,
+		CloseErr:                closeErr,
+		ClientContextErr:        parent.Err(),
+		SawTerminal:             convertedReader.SawTerminal(),
+		SawErrorEvent:           convertedReader.SawErrorEvent(),
+		SawUpstreamErrorFrame:   convertedReader.SawUpstreamErrorFrame(),
+		UpstreamBodyError:       convertedReader.UpstreamBodyError(),
+		ReaderFailedBeforeClose: readerFailedBeforeClose,
+		DownstreamCanceled:      errors.Is(context.Cause(copyCtx), errDownstreamStreamCanceled),
 	}
 }
 
@@ -184,6 +224,12 @@ func classifyStreamObservation(o streamObservation) streamOutcome {
 	// cancellation.
 	if o.SawUpstreamErrorFrame {
 		return streamOutcomeUpstreamFailure
+	}
+	if o.DownstreamCanceled && !o.ReaderFailedBeforeClose {
+		if o.ClientContextErr != nil {
+			return streamOutcomeClientAbort
+		}
+		return streamOutcomeDownstreamFailure
 	}
 	// A locally generated error event is a truncation (the upstream stopped
 	// sending — an upstream body failure), a raw upstream body read failure

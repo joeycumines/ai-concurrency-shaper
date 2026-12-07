@@ -62,10 +62,19 @@ func (s *anthropicResponsesStreamState) incomplete(
 // gateTerminalEnvelope verifies a terminal envelope (completed or
 // incomplete): the response identity must match the created envelope, the
 // terminal may only follow response.created, every opened item, content
-// part, and tool block must have been closed by its done events — an open
-// block at the terminal is corrupt upstream wire, never a synthesized
-// content_block_stop — and the envelope's output
-// items must match the incrementally observed output.
+// part, tool block, and thinking block must have been closed by its done
+// events — an open block at the terminal is corrupt upstream wire, never a
+// synthesized content_block_stop — and the envelope's output items must
+// match the incrementally observed output.
+//
+// A thinking block is open exactly when reasoningBlockIndex is non-nil:
+// reasoningPartAdded sets it and only reasoningPartDone clears it. Checking
+// it here is required because a reasoning item's output_item.done is accepted
+// by the FSM even when its reasoning_summary_part.done never arrived (the FSM
+// guards open content parts and calls, not the reasoning phase). Without this
+// check the completed terminal would emit message_stop while the thinking
+// block is unclosed, with no signature_delta/content_block_stop — a final
+// message whose thinking block is rejected on the next tool-use replay.
 func (s *anthropicResponsesStreamState) gateTerminalEnvelope(
 	envelope ResponseEnvelope,
 ) error {
@@ -77,11 +86,16 @@ func (s *anthropicResponsesStreamState) gateTerminalEnvelope(
 	if err := s.checkEnvelopeIdentity(envelope); err != nil {
 		return err
 	}
-	if len(s.partBlocks) > 0 || len(s.pendingToolStart) > 0 {
+	openThinking := 0
+	if s.reasoningBlockIndex != nil {
+		openThinking = 1
+	}
+	if len(s.partBlocks) > 0 || len(s.pendingToolStart) > 0 || openThinking > 0 {
 		return s.wireError(fmt.Errorf(
-			"responses stream terminal with %d open content part(s) and %d open tool block(s); missing done events",
+			"responses stream terminal with %d open content part(s), %d open tool block(s) and %d open thinking block(s); missing done events",
 			len(s.partBlocks),
 			len(s.pendingToolStart),
+			openThinking,
 		))
 	}
 	// Every observed output item must have been closed by its
@@ -273,7 +287,13 @@ func (s *anthropicResponsesStreamState) terminalEvents(
 			Delta: &AnthropicStreamDelta{
 				StopReason: new(stopReasonToAnthropic(stop)),
 			},
-			Usage: s.usage,
+			Usage: &AnthropicMessageDeltaUsage{
+				InputTokens:              new(s.usage.InputTokens),
+				CacheCreationInputTokens: new(s.usage.CacheCreationInputTokens),
+				CacheReadInputTokens:     new(s.usage.CacheReadInputTokens),
+				OutputTokens:             s.usage.OutputTokens,
+				OutputTokensDetails:      s.usage.OutputTokensDetails,
+			},
 		},
 		{Type: AnthropicStreamEventTypeMessageStop},
 	}, nil

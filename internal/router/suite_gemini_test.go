@@ -87,8 +87,7 @@ func TestCatalogSuite_GeminiRouting(t *testing.T) {
 			// plain-model's provider does not.
 			{Model: "plain-model", Provider: "provB", Handler: target, SupportedRoutes: allSuiteRoutes()},
 		},
-		Fallback:       fallback,
-		FallbackRoutes: allSuiteRoutes(),
+		Fallback: fallback,
 	})
 
 	post := func(path, body string) (*httptest.ResponseRecorder, *http.Request) {

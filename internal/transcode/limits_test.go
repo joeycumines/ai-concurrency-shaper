@@ -216,10 +216,10 @@ func TestMinimumOutputBoundsFit(t *testing.T) {
 		Delta: &AnthropicStreamDelta{
 			StopReason: new(AnthropicStopReason("end_turn")),
 		},
-		Usage: &AnthropicUsage{
-			InputTokens:              0,
-			CacheCreationInputTokens: 0,
-			CacheReadInputTokens:     0,
+		Usage: &AnthropicMessageDeltaUsage{
+			InputTokens:              new(0),
+			CacheCreationInputTokens: new(0),
+			CacheReadInputTokens:     new(0),
 			OutputTokens:             0,
 			OutputTokensDetails:      &AnthropicOutputTokensDetails{ThinkingTokens: 0},
 		},

@@ -24,7 +24,7 @@ func TestAnthropicRequestModernClientFields(t *testing.T) {
 		"model":"m",
 		"max_tokens":100,
 		"context_management":{"edits":[{"type":"clear_thinking_20251015","keep":"all"}]},
-		"output_config":{"budget_tokens":32000},
+		"output_config":{"effort":"high"},
 		"thinking":{"type":"adaptive","display":"omitted"},
 		"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral"}}],
 		"tools":[{"name":"t","description":"d","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral"}}],
@@ -84,7 +84,7 @@ func TestAnthropicRequestModernClientFields(t *testing.T) {
 		}
 		paths[loss.Path] = true
 	}
-	if !paths["context_management"] || !paths["output_config"] {
+	if !paths["context_management"] || !paths["output_config.effort"] {
 		t.Fatalf("report = %+v, want observable losses for both controls", result.Report.Losses)
 	}
 }
@@ -99,7 +99,7 @@ func TestAnthropicRequestControlsIndependent(t *testing.T) {
 		report []string
 	}{
 		{"context_management_only", `"context_management":{"edits":[]},`, []string{"context_management"}},
-		{"output_config_only", `"output_config":{"budget_tokens":32000},`, []string{"output_config"}},
+		{"output_config_only", `"output_config":{"effort":"high"},`, []string{"output_config.effort"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

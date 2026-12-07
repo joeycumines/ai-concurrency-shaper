@@ -193,7 +193,12 @@ func TestHandlerMessagesToChatClampsInconsistentUsageStream(t *testing.T) {
 			if delta == nil || delta.Usage == nil {
 				t.Fatalf("message_delta usage missing: %s", rec.Body.String())
 			}
-			assertClampedAnthropicUsage(t, delta.Usage, shape.inputTokens, shape.cacheRead)
+			assertClampedAnthropicUsage(t, &AnthropicUsage{
+				InputTokens:              derefInt(delta.Usage.InputTokens),
+				CacheReadInputTokens:     derefInt(delta.Usage.CacheReadInputTokens),
+				CacheCreationInputTokens: derefInt(delta.Usage.CacheCreationInputTokens),
+				OutputTokens:             delta.Usage.OutputTokens,
+			}, shape.inputTokens, shape.cacheRead)
 			if !strings.Contains(logged.String(), "note: "+string(shape.note)) {
 				t.Fatalf("per-request log missing the %s note: %q", shape.note, logged.String())
 			}

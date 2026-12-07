@@ -1,12 +1,12 @@
 // Package transcode implements HTTP request/response transcoding between the
 // OpenAI Responses API, the OpenAI Chat Completions API, the Anthropic
-// Messages API, and the Gemini GenerateContent API (v1beta generateContent
-// and streamGenerateContent).
+// Messages API, the Gemini GenerateContent API (v1beta generateContent and
+// streamGenerateContent), and the Gemini Interactions API.
 //
 // The transcoder is native-first and strict:
 //
-//   - Client-facing protocols are OpenAI Responses, Anthropic Messages, and
-//     Gemini GenerateContent. Chat Completions exists only as an upstream
+//   - Client-facing protocols are OpenAI Responses, Anthropic Messages, Gemini
+//     GenerateContent, and Gemini Interactions. Chat Completions exists only as an upstream
 //     compatibility target for providers that expose no preferable API.
 //   - Every source payload decodes exactly once into a small canonical IR and
 //     every target renders directly from that IR. Wire serializers are never
@@ -20,8 +20,11 @@
 //     that caused live field regressions, replayed by the field-capture
 //     corpus (testcorpus/testdata/field/).
 //   - Anthropic thinking blocks are preserved byte-for-byte only for the same
-//     protocol; they are never synthesized, and OpenAI reasoning is never
-//     relabeled as authenticated thinking.
+//     protocol. They are synthesized only under the provider_reasoning_thinking
+//     capability, only with the marker signature (SyntheticThinkingSignature),
+//     and marker-signature blocks are scrubbed from replayed history before any
+//     upstream rendering; OpenAI reasoning is never relabeled as authenticated
+//     thinking.
 //   - The Responses stream uses event-specific SSE types that emit every
 //     required field with the SSE event name equal to the JSON type.
 //   - Cross-provider credentials are stripped before the target

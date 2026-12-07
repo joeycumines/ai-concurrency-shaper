@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 )
 
 // Required copy primitive and lifecycle contract:
@@ -100,6 +101,12 @@ type frameConverter interface {
 type convertingReader struct {
 	mu sync.Mutex
 
+	// failureObserved publishes a failed read or conversion without taking mu,
+	// which Read holds while waiting for upstream bytes. The shutdown path
+	// uses it before closing the body to distinguish a failure already seen
+	// from one caused by that closure.
+	failureObserved atomic.Bool
+
 	source *SSEReader
 	conv   frameConverter
 	buf    bytes.Buffer
@@ -184,8 +191,8 @@ func (r *convertingReader) Read(p []byte) (int, error) {
 			if frameErr := r.appendErrorEvent(err); frameErr != nil {
 				err = frameErr
 			}
-			r.err = err
 			r.upstreamBodyError = true
+			r.err = err
 			// Drain the appended error frame before surfacing the error.
 			continue
 		}
@@ -256,6 +263,9 @@ func (r *convertingReader) Read(p []byte) (int, error) {
 // the exchange is a definitive upstream outcome, never a local conversion
 // failure.
 func (r *convertingReader) appendErrorEvent(err error) error {
+	// Publish the failure before formatting its client event: shutdown must
+	// preserve an observed failure even while that formatting is in progress.
+	r.failureObserved.Store(true)
 	// The configured error-message bound applies before the frame renders
 	// (the converter's own package-default bound remains as defense).
 	if r.errorMessageMax > 0 {

@@ -10,8 +10,9 @@ package transcode
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openairesponses"
 	"testing"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openairesponses"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/testcorpus"
 )

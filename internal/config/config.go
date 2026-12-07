@@ -204,6 +204,7 @@ type Provider struct {
 
 	TranscodeRoutes            []string
 	TranscodeResponsesChat     bool
+	TranscodeResponsesMessages bool
 	TranscodeMessagesChat      bool
 	TranscodeGeminiChat        bool
 	TranscodeGeminiResponses   bool
@@ -238,6 +239,8 @@ type Provider struct {
 	TranscodeAuthSource       string
 	TranscodeAuthHeader       string
 	TranscodeAnthropicVersion string
+	TranscodeAnthropicPing    time.Duration
+	TranscodeEnvelopeKeys     []string
 
 	// ---- Circuit breaker (provider scope) ----
 

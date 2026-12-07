@@ -234,9 +234,6 @@ func TestEventValidateBranchCoverage(t *testing.T) {
 	}
 
 	// Error event requires both code and message.
-	if err := builder.Error("", "m", "p").Validate(); err == nil {
-		t.Fatal("code-less error event accepted")
-	}
 	if err := builder.Error("c", "", "p").Validate(); err == nil {
 		t.Fatal("message-less error event accepted")
 	}
@@ -420,5 +417,33 @@ func TestEventValidateRemainingBranches(t *testing.T) {
 	}
 	if err := part.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestErrorEventNullability(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"type":"error","sequence_number":1,"code":null,"message":"boom","param":null}`: "",
+		`{"type":"error","sequence_number":1,"code":"x","message":"boom","param":null}`:  "x",
+		`{"type":"error","sequence_number":1,"code":"x","message":"boom"}`:               "x",
+		`{"type":"error","sequence_number":1,"code":"x","message":"boom","param":"a.b"}`: "x",
+	} {
+		event, err := DecodeEvent([]byte(data))
+		if err != nil {
+			t.Errorf("%s: %v", data, err)
+			continue
+		}
+		if got := event.(*ErrorEvent); got.Code != want || got.Message != "boom" {
+			t.Errorf("%s: %+v", data, got)
+		}
+	}
+	for _, data := range []string{
+		`{"type":"error","sequence_number":1,"message":"boom"}`,
+		`{"type":"error","sequence_number":1,"code":"x","message":null}`,
+		`{"type":"error","sequence_number":1,"code":7,"message":"boom"}`,
+		`{"type":"error","sequence_number":1,"code":"x","message":""}`,
+	} {
+		if _, err := DecodeEvent([]byte(data)); err == nil {
+			t.Errorf("accepted %s", data)
+		}
 	}
 }

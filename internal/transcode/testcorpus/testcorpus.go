@@ -55,9 +55,9 @@ var anthropicMessagesStreamSSE []byte
 // regression tests: the production tolerant upstream decode must accept each
 // modeled extension and never leak it to the rendered client output.
 //
-// Re-capture tooling: `make field-recapture` (credentials-gated, excluded
-// from the default CI graph, and documented to never run against another
-// user's proxy instance). The committed bytes are sanitized of secrets.
+// Capture from a gateway you are authorized to use, never from another user's
+// proxy instance. The committed bytes are
+// sanitized of secrets.
 var (
 	//go:embed testdata/field/qwen_stream_field.sse
 	qwenStreamFieldSSE []byte
@@ -155,8 +155,7 @@ func FieldCamelReasoningFormatJSON() []byte { return camelReasoningFormatFieldJS
 
 // FieldClaudeServerToolDefinitionJSON returns a minimized isolation vector
 // for the Claude Code web-search server-tool shape: the tools array and
-// tool_choice are byte-faithful to the live capture
-// (scratch/flowlogs/000059-39619-POST-v1_messages.json), while the envelope
+// tool_choice are byte-faithful to the live capture, while the envelope
 // is minimized (model id kept as the live wire value, max_tokens reduced,
 // the text message flattened to a string, session keys dropped) so the test
 // asserts exactly the tools disposition and nothing else. A full-session

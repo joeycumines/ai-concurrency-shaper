@@ -201,7 +201,17 @@ func chatStreamChunkFromSSE(frame SSEEvent) (ChatStreamResponse, error) {
 			fmt.Errorf("chat stream chunk: %w", err),
 		)
 	}
-	if shadow.Object == nil || *shadow.Object != "chat.completion.chunk" {
+	// A frame without a discriminator is a chunk if it has a chunk's content;
+	// anything else is whatever the gateway had to say.
+	missingObject := derefStr(shadow.Object) == ""
+	if missingObject && len(shadow.Choices) == 0 && shadow.Usage == nil {
+		return ChatStreamResponse{}, &StreamConversionError{
+			Cause:      fmt.Errorf("chat stream frame is not a chunk: %s", firstNonEmpty(flatErrorMessage(data), "no object, choices or usage")),
+			Provenance: ProvenanceUpstreamBodyError,
+			Status:     http.StatusOK,
+		}
+	}
+	if !missingObject && *shadow.Object != "chat.completion.chunk" {
 		return ChatStreamResponse{}, upstreamWireError(
 			UpstreamChatCompletions,
 			http.StatusOK,
@@ -296,17 +306,11 @@ func chatStreamChunkFromSSE(frame SSEEvent) (ChatStreamResponse, error) {
 				),
 			)
 		}
-		// The pinned streaming tool-call fragment requires an explicit
-		// index; a present type must be function (the pinned contract marks
-		// type optional, so an absent type is accepted).
+		// A present type must be function (the pinned contract marks type
+		// optional, so an absent type is accepted). The pinned fragment also
+		// requires an index, but upstreams omit it; convertToolCall attributes
+		// such a fragment or refuses it when it is ambiguous.
 		for callIndex, call := range choice.Delta.ToolCalls {
-			if call.Index == nil {
-				return ChatStreamResponse{}, upstreamWireError(
-					UpstreamChatCompletions,
-					http.StatusOK,
-					fmt.Errorf("chat stream chunk tool call %d has no index", callIndex),
-				)
-			}
 			if call.Type != nil && *call.Type != "function" {
 				return ChatStreamResponse{}, upstreamWireError(
 					UpstreamChatCompletions,
@@ -419,6 +423,7 @@ func chatStreamChunkFromSSE(frame SSEEvent) (ChatStreamResponse, error) {
 	// re-decodes the wire bytes and cannot see a derived value): the stream
 	// state records one note per exchange when it absorbs the usage.
 	chunk.DerivedUsageTotal = shadow.derivedTotal
+	chunk.MissingObject = missingObject
 	if shadow.derivedTotal != "" && shadow.Usage != nil {
 		// The wire re-decode left the derived component absent; write the
 		// derived values back so downstream sees a complete usage object.

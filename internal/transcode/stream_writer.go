@@ -25,6 +25,8 @@ type sealedSSEWriter struct {
 	stopping atomic.Bool
 
 	mu       sync.Mutex
+	pingable bool // an event was delivered and none was terminal
+	terminal bool
 	dst      http.ResponseWriter
 	pending  bytes.Buffer
 	firstErr error
@@ -73,9 +75,34 @@ func (w *sealedSSEWriter) Write(p []byte) (int, error) {
 			w.firstErr = err
 			return len(p), err
 		}
+		w.terminal = w.terminal || bytes.HasPrefix(frame, anthropicStopPrefix) || bytes.HasPrefix(frame, anthropicErrorPrefix)
+		w.pingable = !w.terminal
 	}
 
 	return len(p), nil
+}
+
+var (
+	anthropicPingFrame   = []byte("event: ping\ndata: {\"type\":\"ping\"}\n\n")
+	anthropicStopPrefix  = []byte("event: message_stop\n")
+	anthropicErrorPrefix = []byte("event: error\n")
+)
+
+// WritePing writes an Anthropic ping between the first event and the terminal
+// one, and nothing at any other time.
+func (w *sealedSSEWriter) WritePing() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopping.Load() || !w.pingable || w.pending.Len() != 0 {
+		return nil
+	}
+	if w.firstErr != nil {
+		return w.firstErr
+	}
+	if w.firstErr = writeAll(w.dst, anthropicPingFrame); w.firstErr == nil {
+		w.firstErr = flushResponse(w.dst)
+	}
+	return w.firstErr
 }
 
 // StopAccepting is non-blocking and prevents every Write that has not already

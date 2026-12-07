@@ -30,9 +30,9 @@ func TestCLIValidOpencodePreset(t *testing.T) {
 	}
 }
 
-// TestCLIOpencodePresetWarnsOffHost proves the preset warns when the mount
-// points away from opencode.ai instead of silently impersonating there.
-func TestCLIOpencodePresetWarnsOffHost(t *testing.T) {
+// TestCLIOpencodePresetNamesItsHost proves the startup log says where the
+// preset sends its headers, wherever that is.
+func TestCLIOpencodePresetNamesItsHost(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
 	}
@@ -47,8 +47,8 @@ func TestCLIOpencodePresetWarnsOffHost(t *testing.T) {
 	if err == nil {
 		t.Fatalf("want bind failure, got success: %s", out)
 	}
-	if !strings.Contains(out, "is not opencode.ai") {
-		t.Fatalf("output missing off-host note: %s", out)
+	if !strings.Contains(out, `to upstream host "127.0.0.1"`) {
+		t.Fatalf("output missing the host: %s", out)
 	}
 }
 

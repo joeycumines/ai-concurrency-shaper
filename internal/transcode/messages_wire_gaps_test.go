@@ -125,7 +125,6 @@ func TestStructuredOutputLossNamesTheCanonicalPath(t *testing.T) {
 	context := testExchangeContext()
 	context.LossPolicy = LossPolicy{Allowed: map[Feature]struct{}{FeatureStructuredOutput: {}}}
 	for name, render := range map[string]func(CanonicalRequest, *ExchangeContext) ([]byte, ConversionReport, error){
-		"messages": RenderMessagesRequest,
 		"chat": func(r CanonicalRequest, c *ExchangeContext) ([]byte, ConversionReport, error) {
 			return RenderChatRequest(r, c, ChatCapabilities{})
 		},
