@@ -292,3 +292,57 @@ func TestStartupLossProfileSummary(t *testing.T) {
 		t.Fatalf("strict route summary missing 'none (strict)': %q", out2)
 	}
 }
+
+// TestLogConversionReportIncludesEnvelopeMissCause proves the normal
+// per-request aggregated line carries the actionable envelope-miss cause, not
+// only the feature and path. The flow record and metric carry the same reason;
+// this is the operator-facing log surface.
+func TestLogConversionReportIncludesEnvelopeMissCause(t *testing.T) {
+	h := &TranscodeHandler{}
+	report := ConversionReport{Losses: []ConversionLoss{{
+		Feature: FeatureAuthenticatedThinking,
+		Path:    "turns[0].parts[0]",
+		Detail:  "the reasoning belongs to another upstream",
+		Cause:   ReasoningEnvelopeMissEphemeralKeyMismatch,
+		Kind:    LossRecord,
+	}}}
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	h.logConversionReport(report, httptest.NewRequest(http.MethodPost, "/v1/messages", nil), "request")
+	out := buf.String()
+	if !strings.Contains(out, "authenticated_thinking at turns[0].parts[0] [cause: ephemeral_key_mismatch]") {
+		t.Fatalf("envelope miss cause missing from the per-request log: %q", out)
+	}
+	if got := strings.Count(out, "\n"); got != 1 {
+		t.Fatalf("expected exactly 1 log line, got %d: %q", got, out)
+	}
+}
+
+// TestLogConversionReportSanitizesClientInfluencedText proves the aggregated
+// line stays one line even when a report path or Note detail embeds control
+// characters from client-influenced text.
+func TestLogConversionReportSanitizesClientInfluencedText(t *testing.T) {
+	h := &TranscodeHandler{}
+	report := ConversionReport{Losses: []ConversionLoss{{
+		Feature: FeatureProviderReasoningText,
+		Path:    "x\nforged",
+		Detail:  "detail\r\nforged",
+		Kind:    NoteRecord,
+	}}}
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	h.logConversionReport(report, httptest.NewRequest(http.MethodPost, "/v1/messages", nil), "request")
+	out := buf.String()
+	if got := strings.Count(out, "\n"); got != 1 {
+		t.Fatalf("control characters forged extra log lines (%d): %q", got, out)
+	}
+	for _, want := range []string{`x\nforged`, `detail\r\nforged`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("sanitized text %q missing: %q", want, out)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -95,5 +96,26 @@ func TestReasoningEnvelopeOpensPreviouslyIssuedPlaintextScopes(t *testing.T) {
 	}
 	if _, _, err := testReasoningCodec(t, "new key").open(scope, token); !errors.Is(err, errInvalidReasoning) {
 		t.Fatalf("previously issued token accepted without its key: %v", err)
+	}
+}
+
+func TestReasoningEnvelopeOpensFrozenPrivateScopeToken(t *testing.T) {
+	// The immediately preceding build issued this exact private-scope v1
+	// token under key strings.Repeat("p", 32). Keeping the bytes fixed proves
+	// the v1 scope-MAC bytes and framing did not change when v2 was added.
+	const token = "YWNzLXJlYXNvbmluZy0xHfJRKZ2wSC0R17UOpBNkbP18Et9Ubtsc0RSlKw7h97h7ImgiOiJZS2dKa1FvZjJ3RVVzQkF4aU93UU5qdG9ES25CdFk2WS81NWV3Ym5vU1BFPSIsImsiOiJhbnRocm9waWNfYmxvY2sifQp7InR5cGUiOiJ0aGlua2luZyIsInRoaW5raW5nIjoia2VwdCIsInNpZ25hdHVyZSI6Im9wYXF1ZSJ9"
+	scope := ReasoningScope{Provider: "provider", Model: "model", Account: "account"}
+	codec := testReasoningCodec(t, strings.Repeat("p", 32))
+	kind, data, err := codec.open(scope, token)
+	if err != nil || kind != reasoningAnthropicBlock || string(data) != `{"type":"thinking","thinking":"kept","signature":"opaque"}` {
+		t.Fatalf("frozen private-scope token = %q, %q, %v", kind, data, err)
+	}
+	foreign := scope
+	foreign.Account = "other"
+	if _, _, err := codec.open(foreign, token); !errors.Is(err, errForeignReasoning) {
+		t.Fatalf("frozen private-scope token accepted by another scope: %v", err)
+	}
+	if _, _, err := testReasoningCodec(t, strings.Repeat("q", 32)).open(scope, token); !errors.Is(err, errInvalidReasoning) {
+		t.Fatalf("frozen private-scope token accepted under another key: %v", err)
 	}
 }

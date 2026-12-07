@@ -222,6 +222,7 @@ func New(opts ...Option) (*Proxy, error) {
 				ContinuityKey:        m.ContinuityKey,
 				GeminiSignatures:     m.GeminiSignatures,
 				GeminiSignatureScope: m.GeminiSignatureScope,
+				EnvelopeMiss:         p.m.IncReasoningEnvelopeMiss,
 			},
 			p.RoundTrip,
 			nil,

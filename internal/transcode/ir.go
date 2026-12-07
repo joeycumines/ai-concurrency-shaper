@@ -362,6 +362,14 @@ type ExchangeContext struct {
 	ReasoningCodec    *ReasoningCodec
 	ReasoningProvider string
 	ReasoningAccount  string
+
+	// inboundCredential is the client credential the target request forwards
+	// when inbound authentication is configured. It binds the envelope to
+	// that client and is never serialized or logged.
+	inboundCredential Credential
+	// envelopeMiss, when set, is notified with the cause of each dropped
+	// reasoning envelope (see ReasoningEnvelopeMiss* constants).
+	envelopeMiss func(reason string)
 }
 
 // lossPolicy returns the exchange loss policy, or the strictest policy when

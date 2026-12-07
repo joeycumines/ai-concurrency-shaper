@@ -51,55 +51,59 @@ func TestScrubNativeReasoning(t *testing.T) {
 }
 
 func TestScrubNativeEnvelopes(t *testing.T) {
-	env := reasoningEnvelopePrefix + "payload"
-	for name, tc := range map[string]struct {
-		protocol NativeProtocol
-		in, want string
-	}{
-		"messages": {
-			NativeMessages,
-			`{"messages":[{"content":[{"type":"thinking","thinking":"","signature":"` + env + `"},{"type":"tool_use","input":{"z":1,"a":2}}]}]}`,
-			`{"messages":[{"content":[{"type":"tool_use","input":{"z":1,"a":2}}]}]}`,
-		},
-		"responses": {
-			NativeResponses,
-			`{"input":[{"type":"reasoning","summary":[],"encrypted_content":"` + env + `"}, {"type":"reasoning","encrypted_content":"real"}]}`,
-			`{"input":[{"type":"reasoning","encrypted_content":"real"}]}`,
-		},
-		"gemini thought": {
-			NativeGemini,
-			`{"contents":[{"role":"model","parts":[{"thought":true,"text":"","thoughtSignature":"` + env + `"}]},{"role":"user","parts":[{"text":"x"}]}]}`,
-			`{"contents":[{"role":"user","parts":[{"text":"x"}]}]}`,
-		},
-		"gemini call keeps itself": {
-			NativeGemini,
-			`{"contents":[{"parts":[ { "thoughtSignature" : "` + env + `" , "functionCall":{"args":{"b":1,"a":2}} }, {"functionCall":{},"thoughtSignature":"` + env + `"},{"thoughtSignature":"` + env + `"}]}]}`,
-			`{"contents":[{"parts":[ { "functionCall":{"args":{"b":1,"a":2}} }, {"functionCall":{}}]}]}`,
-		},
-		"another spelling of a name does not hide one": {
-			NativeMessages,
-			`{"messages":[{"content":[{"type":"thinking","signature":"` + env + `","Signature":"x"},{"type":"thinking","Type":7,"signature":"` + env + `"},{"type":"redacted_thinking","data":"` + env + `"},1]}]}`,
-			`{"messages":[{"content":[1]}]}`,
-		},
-		"nor does one in responses": {
-			NativeResponses,
-			`{"input":[{"type":"reasoning","encrypted_content":"` + env + `","ENCRYPTED_CONTENT":"x"},{"type":"compaction","encrypted_content":"` + env + `"},1]}`,
-			`{"input":[1]}`,
-		},
-		"gemini reads two spellings": {
-			NativeGemini,
-			`{"contents":[{"parts":[{"thought":true,"thought_signature":"` + env + `"},{"text":"a","Thought":"no","thoughtSignature":"` + env + `"}]}]}`,
-			`{"contents":[{"parts":[{"text":"a","Thought":"no"}]}]}`,
-		},
-		"interactions": {
-			NativeInteractions,
-			`{"input":[{"type":"thought","signature":"` + env + `"}, {"type":"thought","signature":"c2ln"},{"type":"user_input","content":"x"}]}`,
-			`{"input":[{"type":"thought","signature":"c2ln"},{"type":"user_input","content":"x"}]}`,
-		},
-		"chat carries none": {NativeChat, `{"messages":[{"content":"` + env + `"}]}`, `{"messages":[{"content":"` + env + `"}]}`},
-	} {
-		if got := string(ScrubNativeReasoning(tc.protocol, []byte(tc.in))); got != tc.want {
-			t.Errorf("%s\ngot  %s\nwant %s", name, got, tc.want)
+	// Both envelope generations are proxy-owned, so native scrubbing must
+	// recognise either without holding a key.
+	for _, prefix := range []string{reasoningEnvelopePrefixV1, reasoningEnvelopePrefixV2} {
+		env := prefix + "payload"
+		for name, tc := range map[string]struct {
+			protocol NativeProtocol
+			in, want string
+		}{
+			"messages": {
+				NativeMessages,
+				`{"messages":[{"content":[{"type":"thinking","thinking":"","signature":"` + env + `"},{"type":"tool_use","input":{"z":1,"a":2}}]}]}`,
+				`{"messages":[{"content":[{"type":"tool_use","input":{"z":1,"a":2}}]}]}`,
+			},
+			"responses": {
+				NativeResponses,
+				`{"input":[{"type":"reasoning","summary":[],"encrypted_content":"` + env + `"}, {"type":"reasoning","encrypted_content":"real"}]}`,
+				`{"input":[{"type":"reasoning","encrypted_content":"real"}]}`,
+			},
+			"gemini thought": {
+				NativeGemini,
+				`{"contents":[{"role":"model","parts":[{"thought":true,"text":"","thoughtSignature":"` + env + `"}]},{"role":"user","parts":[{"text":"x"}]}]}`,
+				`{"contents":[{"role":"user","parts":[{"text":"x"}]}]}`,
+			},
+			"gemini call keeps itself": {
+				NativeGemini,
+				`{"contents":[{"parts":[ { "thoughtSignature" : "` + env + `" , "functionCall":{"args":{"b":1,"a":2}} }, {"functionCall":{},"thoughtSignature":"` + env + `"},{"thoughtSignature":"` + env + `"}]}]}`,
+				`{"contents":[{"parts":[ { "functionCall":{"args":{"b":1,"a":2}} }, {"functionCall":{}}]}]}`,
+			},
+			"another spelling of a name does not hide one": {
+				NativeMessages,
+				`{"messages":[{"content":[{"type":"thinking","signature":"` + env + `","Signature":"x"},{"type":"thinking","Type":7,"signature":"` + env + `"},{"type":"redacted_thinking","data":"` + env + `"},1]}]}`,
+				`{"messages":[{"content":[1]}]}`,
+			},
+			"nor does one in responses": {
+				NativeResponses,
+				`{"input":[{"type":"reasoning","encrypted_content":"` + env + `","ENCRYPTED_CONTENT":"x"},{"type":"compaction","encrypted_content":"` + env + `"},1]}`,
+				`{"input":[1]}`,
+			},
+			"gemini reads two spellings": {
+				NativeGemini,
+				`{"contents":[{"parts":[{"thought":true,"thought_signature":"` + env + `"},{"text":"a","Thought":"no","thoughtSignature":"` + env + `"}]}]}`,
+				`{"contents":[{"parts":[{"text":"a","Thought":"no"}]}]}`,
+			},
+			"interactions": {
+				NativeInteractions,
+				`{"input":[{"type":"thought","signature":"` + env + `"}, {"type":"thought","signature":"c2ln"},{"type":"user_input","content":"x"}]}`,
+				`{"input":[{"type":"thought","signature":"c2ln"},{"type":"user_input","content":"x"}]}`,
+			},
+			"chat carries none": {NativeChat, `{"messages":[{"content":"` + env + `"}]}`, `{"messages":[{"content":"` + env + `"}]}`},
+		} {
+			if got := string(ScrubNativeReasoning(tc.protocol, []byte(tc.in))); got != tc.want {
+				t.Errorf("%s\ngot  %s\nwant %s", name, got, tc.want)
+			}
 		}
 	}
 }

@@ -47,6 +47,18 @@ func (h *TranscodeHandler) convertRequest(
 	policy := h.cfg.Mapping.LossPolicy
 	mapping := h.cfg.Mapping
 
+	// Extract the client credential once, before conversion: the same value
+	// authenticates the target request and binds reasoning envelopes to the
+	// client that supplied it. The value is held only on the exchange.
+	var inbound Credential
+	if mapping.Auth.forwardsInbound() {
+		var err error
+		inbound, err = ExtractInboundCredential(r.Header)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
 	context := &ExchangeContext{
 		IDs:          NewExchangeIDs(),
 		LossPolicy:   policy,
@@ -63,6 +75,8 @@ func (h *TranscodeHandler) convertRequest(
 		ReasoningCodec:       mapping.ReasoningCodec,
 		ReasoningProvider:    mapping.ReasoningProvider + "/" + string(mapping.UpstreamProtocol),
 		ReasoningAccount:     mapping.ReasoningAccount,
+		inboundCredential:    inbound,
+		envelopeMiss:         h.cfg.EnvelopeMiss,
 	}
 
 	// Resolve the client model through the mapping once the decoded request
@@ -527,22 +541,15 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 		return nil, err
 	}
 
-	// Extract the inbound credential from the CLIENT's original headers when
-	// the policy requires inbound credentials, then strip and re-apply per policy.
-	var inbound Credential
-	if h.cfg.Mapping.Auth.Inbound && h.cfg.Mapping.Auth.Mode != AuthNone {
-		var err error
-		inbound, err = ExtractInboundCredential(r.Header)
-		if err != nil {
-			return nil, err
-		}
-	}
+	// The inbound credential was extracted once, before conversion, so the
+	// reasoning scope binding and the target request authenticate the same
+	// bytes. ApplyTargetAuthentication strips and re-applies per policy.
 	if err := ApplyTargetAuthentication(
 		r.Context(),
 		outReq,
 		h.cfg.Mapping.UpstreamProtocol,
 		h.cfg.Mapping.Auth,
-		inbound,
+		context.inboundCredential,
 	); err != nil {
 		return nil, err
 	}

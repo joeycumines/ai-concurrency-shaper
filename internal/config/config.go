@@ -88,6 +88,10 @@ type Config struct {
 	modelTableByProvider map[string][]modelTableEntry
 	// catalogSuites holds the validated -catalog-suite mounts.
 	catalogSuites []CatalogSuiteConfig
+	// ephemeralReasoningCodec is the process-scoped codec shared by every
+	// provider that transcodes without a configured envelope key. It is
+	// rebuilt by ResolveAndValidate and cleared by Close.
+	ephemeralReasoningCodec *transcode.ReasoningCodec
 }
 
 // Server holds the server/global section settings (legacy -bind/-tui/-version).
@@ -104,6 +108,11 @@ type Server struct {
 	ModelTable []string
 	// CatalogSuites holds the raw -catalog-suite entries mounting virtual catalog suites.
 	CatalogSuites []string
+	// TranscodeEnvelopeKeys holds the raw server-scope
+	// -transcode-envelope-key sources. A provider section may override them
+	// with its own; an empty server list and an empty provider list enable
+	// the ephemeral process key on providers that transcode.
+	TranscodeEnvelopeKeys []string
 	// Help is set by -h/-help at server scope (or legacy top level): the
 	// caller prints usage and exits 0 instead of running the proxy.
 	Help bool
@@ -383,6 +392,10 @@ type Provider struct {
 	// provider's Gemini-upstream mappings. Nil when no mapping targets
 	// gemini.
 	geminiSignatureStore *transcode.GeminiSignatureStore
+	// reasoningEnvelope is this provider's effective envelope-key
+	// configuration, resolved from the provider's own sources or inherited
+	// from the server scope.
+	reasoningEnvelope envelopeKeySpec
 }
 
 // TranscodeMappings returns the resolved transcode route mappings for this provider,
@@ -569,6 +582,7 @@ func (c *Config) ResolveAndValidate() error {
 // idempotent and safe to call on a partially resolved Config.
 func (c *Config) Close() {
 	c.Server.rcServerConfig = nil
+	c.ephemeralReasoningCodec = nil
 	for _, p := range c.Providers {
 		p.closeRCDialer()
 		// The channel credential belongs to the dialer: a failed resolve
@@ -578,6 +592,10 @@ func (c *Config) Close() {
 		// reached resolveRC must not leave them behind on the provider.
 		p.rcToken = ""
 		p.resetDerivedResolveState()
+		p.reasoningEnvelope = envelopeKeySpec{}
+		for i := range p.transcodeMappings {
+			p.transcodeMappings[i].Mapping.ReasoningCodec = nil
+		}
 	}
 }
 
@@ -597,6 +615,8 @@ func (c *Config) resolveAndValidate() error {
 	if len(c.Providers) == 0 && len(c.Server.CatalogSuites) == 0 {
 		return errors.New("no providers configured")
 	}
+
+	c.ephemeralReasoningCodec = nil
 
 	multi := len(c.Providers) > 1
 
@@ -638,7 +658,11 @@ func (c *Config) resolveAndValidate() error {
 			return err
 		}
 	}
-	return nil
+
+	// Envelope codecs are assigned after every provider resolves: a provider
+	// with an explicit key must recognise another provider's key identifier as
+	// a sibling, which is only knowable once every key list has been loaded.
+	return c.resolveReasoningEnvelopes()
 }
 
 // EffectiveName is the provider name the global model table references: the

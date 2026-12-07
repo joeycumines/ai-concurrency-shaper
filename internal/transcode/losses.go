@@ -615,7 +615,12 @@ type ConversionLoss struct {
 	Feature Feature
 	Path    string
 	Detail  string
-	Kind    LossKind
+	// Cause is an optional actionable classification of an approved loss,
+	// logged per request alongside feature at path (for example an
+	// envelope-miss reason). It is distinct from Detail, which may carry the
+	// full rationale for the flow record.
+	Cause string
+	Kind  LossKind
 }
 
 // ConversionReport accumulates approved losses for one conversion. When the
@@ -703,6 +708,28 @@ func (r *ConversionReport) Lose(
 	path string,
 	detail string,
 ) error {
+	return r.lose(policy, feature, path, detail, "")
+}
+
+// loseWithCause is Lose with an actionable cause classification recorded for
+// the per-request log and the flow record.
+func (r *ConversionReport) loseWithCause(
+	policy LossPolicy,
+	feature Feature,
+	path string,
+	detail string,
+	cause string,
+) error {
+	return r.lose(policy, feature, path, detail, cause)
+}
+
+func (r *ConversionReport) lose(
+	policy LossPolicy,
+	feature Feature,
+	path string,
+	detail string,
+	cause string,
+) error {
 	if err := policy.refusal(feature, path); err != nil {
 		return err
 	}
@@ -716,6 +743,7 @@ func (r *ConversionReport) Lose(
 		Feature: feature,
 		Path:    path,
 		Detail:  detail,
+		Cause:   cause,
 		Kind:    LossRecord,
 	})
 	return nil

@@ -27,6 +27,7 @@ package metrics
 
 import (
 	"cmp"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -108,6 +109,11 @@ type Collector struct {
 	// Per-route stats.
 	mu     sync.RWMutex
 	routes map[string]*routeStats
+
+	// Reasoning-envelope drops by cause. Bounded by the small closed reason
+	// set the transcoder reports.
+	envelopeMu     sync.Mutex
+	envelopeMisses map[string]int64
 
 	// Ring buffer of completed requests.
 	logMu    sync.Mutex
@@ -194,6 +200,21 @@ func (c *Collector) IncCircuitRejected() { c.totalCircuitReject.Add(1) }
 // Like circuit rejections, these are immediate pre-queue rejections: the
 // request never waited for a slot.
 func (c *Collector) IncQueueRejected() { c.totalQueueReject.Add(1) }
+
+// IncReasoningEnvelopeMiss increments the counter for a dropped
+// reasoning-envelope part, keyed by its operational cause (see the
+// transcode.ReasoningEnvelopeMiss* constants).
+func (c *Collector) IncReasoningEnvelopeMiss(reason string) {
+	if reason == "" {
+		return
+	}
+	c.envelopeMu.Lock()
+	if c.envelopeMisses == nil {
+		c.envelopeMisses = make(map[string]int64)
+	}
+	c.envelopeMisses[reason]++
+	c.envelopeMu.Unlock()
+}
 
 // RecordStatus records an HTTP status code.
 // A code of 0 is ignored (it indicates the response was never written to).
@@ -531,6 +552,9 @@ func (c *Collector) Reset() {
 	c.mu.Lock()
 	c.routes = make(map[string]*routeStats)
 	c.mu.Unlock()
+	c.envelopeMu.Lock()
+	c.envelopeMisses = nil
+	c.envelopeMu.Unlock()
 	c.logMu.Lock()
 	c.logHead = 0
 	c.logCount = 0
@@ -585,6 +609,13 @@ func (c *Collector) Snapshot() Snapshot {
 	s.InFlightLimited = limited
 	s.InFlightPassthrough = passthrough
 	s.RetriesInFlight = c.retriesInFlight.Load()
+
+	c.envelopeMu.Lock()
+	if len(c.envelopeMisses) > 0 {
+		s.EnvelopeMisses = make(map[string]int64, len(c.envelopeMisses))
+		maps.Copy(s.EnvelopeMisses, c.envelopeMisses)
+	}
+	c.envelopeMu.Unlock()
 
 	// Calculate oldest queued age from in-flight snapshot.
 	var oldestQueue time.Duration
@@ -652,6 +683,9 @@ type Snapshot struct {
 	QueuedByRoute          map[string]int64
 	OldestQueuedAgeByRoute map[string]time.Duration
 	CircuitBreaker         *CBStats
+	// EnvelopeMisses counts dropped reasoning-envelope parts by cause, e.g.
+	// ephemeral_key_mismatch or foreign_scope.
+	EnvelopeMisses map[string]int64
 }
 
 // CBStats is a snapshot of circuit breaker state for the TUI.

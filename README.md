@@ -110,7 +110,7 @@ The circuit breaker treats 5xx, 429, transport errors, and rate-limit-signaled 4
 
 #### Metrics Export
 
-Pass `-metrics-bind 127.0.0.1:2112` to expose a Prometheus text-format `/metrics` endpoint on a dedicated listener — it never shares the proxy port, so a bare-root provider keeps every path and scraping is never mistaken for proxied traffic. Every series carries a `provider` label (an unnamed single provider exports as `provider="default"`): `shaper_active`, `shaper_queued`, `shaper_oldest_queued_seconds` (age of the oldest limited request waiting on either limiter — per-route or global — `0.000` when no limited request is waiting; passthrough requests blocked in the global limiter count toward `shaper_queued` but carry no queue age), `shaper_retries_in_flight`, `shaper_clean_proxied_total`, `shaper_clean_passthrough_total`, `shaper_aborted_total`, `shaper_circuit_rejected_total`, `shaper_queue_rejected_total` (requests rejected by a `-queue-depth` bound with `429`), `shaper_requests_total{status="1xx"…"5xx"}`, and `shaper_breaker_state` (0 closed / 1 half-open / 2 open; omitted when the provider's breaker is disabled). While requests are waiting in a provider's per-route queues, two further families appear with `method` and `path` labels: `shaper_route_queued` (waiters per route) and `shaper_route_oldest_queued_seconds` (oldest waiter age per route). The `path` label is the **concrete in-flight path** (so a Gemini waiter exports e.g. `path="/v1beta/models/gemini-2.5-flash:generateContent"`), not a template; the TUI route-stats view aggregates by the configured route key instead. Routes with no waiters export no series, and a route whose `method` or `path` label value is not valid UTF-8 exports no series either — the text parser rejects the whole document on an invalid label value, so the series is skipped (fail-closed), never sanitized, because sanitizing could collide two distinct routes into duplicate series. Series are grouped by metric name — each family forms one contiguous block across all providers — as the exposition format's grouping rule requires. The endpoint is off by default and binds after the proxy listener — a bad `-metrics-bind` address fails at startup after the proxy listener is released, and a proxy bind failure never leaves a metrics listener behind. Bind it to loopback unless you know what you are exposing.
+Pass `-metrics-bind 127.0.0.1:2112` to expose a Prometheus text-format `/metrics` endpoint on a dedicated listener — it never shares the proxy port, so a bare-root provider keeps every path and scraping is never mistaken for proxied traffic. Every series carries a `provider` label (an unnamed single provider exports as `provider="default"`): `shaper_active`, `shaper_queued`, `shaper_oldest_queued_seconds` (age of the oldest limited request waiting on either limiter — per-route or global — `0.000` when no limited request is waiting; passthrough requests blocked in the global limiter count toward `shaper_queued` but carry no queue age), `shaper_retries_in_flight`, `shaper_clean_proxied_total`, `shaper_clean_passthrough_total`, `shaper_aborted_total`, `shaper_circuit_rejected_total`, `shaper_queue_rejected_total` (requests rejected by a `-queue-depth` bound with `429`), `shaper_requests_total{status="1xx"…"5xx"}`, `shaper_breaker_state` (0 closed / 1 half-open / 2 open; omitted when the provider's breaker is disabled), and `shaper_reasoning_envelope_misses_total{provider,reason}` (dropped reasoning envelopes by cause: `ephemeral_key_mismatch`, `foreign_scope`, or `keyless`; only non-zero causes appear). While requests are waiting in a provider's per-route queues, two further families appear with `method` and `path` labels: `shaper_route_queued` (waiters per route) and `shaper_route_oldest_queued_seconds` (oldest waiter age per route). The `path` label is the **concrete in-flight path** (so a Gemini waiter exports e.g. `path="/v1beta/models/gemini-2.5-flash:generateContent"`), not a template; the TUI route-stats view aggregates by the configured route key instead. Routes with no waiters export no series, and a route whose `method` or `path` label value is not valid UTF-8 exports no series either — the text parser rejects the whole document on an invalid label value, so the series is skipped (fail-closed), never sanitized, because sanitizing could collide two distinct routes into duplicate series. Series are grouped by metric name — each family forms one contiguous block across all providers — as the exposition format's grouping rule requires. The endpoint is off by default and binds after the proxy listener — a bad `-metrics-bind` address fails at startup after the proxy listener is released, and a proxy bind failure never leaves a metrics listener behind. Bind it to loopback unless you know what you are exposing.
 
 #### Observability Semantics
 
@@ -488,7 +488,11 @@ Transcoding is **off by default** — no mapping, no interception.
 
 ### Transcoding Flags
 
-All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), each flag configures that specific provider's transcode mappings.
+All transcoding flags are **provider-scope** except
+`-transcode-envelope-key`, which is server scope with an optional per-provider
+override. In sectioned mode (`--provider`), a provider flag configures that
+provider's transcode mappings; the envelope key may also appear before the
+first marker to set the server default.
 
 | Flag | Scope | Default | Description |
 |------|-------|---------|-------------|
@@ -504,7 +508,7 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 | `-transcode-messages-gemini` | provider | `false` | Preset: Messages client (`POST /v1/messages`) → Gemini upstream (`/v1beta`) |
 | `-transcode-gemini-signature-capacity` | provider | `4096` | Max retained Gemini function-call thought signatures (0 = default 4096) |
 | `-transcode-gemini-signature-ttl` | provider | `1h` | Max age of a retained Gemini thought signature (0 = default 1h) |
-| `-transcode-envelope-key` | provider | _(repeatable)_ | Secret source (`env:VAR` or `file:PATH`, at least 32 bytes) of a key that carries opaque upstream reasoning through clients. The first seals, every one verifies (see [Reasoning envelopes](#reasoning-envelopes--transcode-envelope-key)) |
+| `-transcode-envelope-key` | server (provider override) | _(repeatable; default: ephemeral)_ | Reasoning-envelope source: `env:VAR`, `file:PATH` (single key or newline-separated keyset), `init-file:PATH` (create once with mode `0600`), or `none`. The first key seals, every key verifies. With no source, one server-scoped ephemeral `crypto/rand` key carries reasoning for the process lifetime; a provider section may override or disable it (see [Reasoning envelopes](#reasoning-envelopes--transcode-envelope-key)) |
 | `-transcode-chat-capability` | provider | _(repeatable)_ | Enable or withdraw (`!name`) an optional chat upstream capability |
 | `-transcode-allow-client-query` | provider | _(repeatable)_ | Forward client query parameter (`name` or withdraw `!name`) |
 | `-transcode-allow-loss` | provider | _(repeatable)_ | Approve non-portable semantic loss by granular key (or withdraw `!key`) |
@@ -668,9 +672,11 @@ and deleting an interaction pass through.
   default).
 - **Early ends.** The API has one status, `incomplete`, for every early end, so a
   refusal and a length limit read the same.
-- **Thought signatures** of an Interactions upstream return to it only with a
-  reasoning envelope key; without one they are the
-  `gemini_response_thought_signature` loss.
+- **Thought signatures** of an Interactions upstream return to it through the
+  default ephemeral reasoning envelope (or a configured explicit key). With
+  envelopes disabled or an artifact too large to seal they are the
+  `gemini_response_thought_signature` loss; a replay after a restart or from
+  another ephemeral process is the `authenticated_thinking` loss instead.
 
 ### Model identities and the global model table
 
@@ -1291,36 +1297,114 @@ The same holds for an Interactions client's `previous_interaction_id`.
 
 Upstreams attach opaque values to their reasoning (Anthropic thinking signatures,
 Responses `encrypted_content`, Gemini and Interactions thought signatures) and
-expect them back on the next turn. Another dialect has no field for them, so by
-default a converted conversation loses them under a named loss.
+expect them back on the next turn. Another dialect has no field for them, so the
+proxy carries them in the field of the client's dialect that clients return
+unread: a `thinking` signature, `encrypted_content`, or a thought signature.
 
-With a key, the proxy seals each one into the field of the client's dialect that
-clients return unread: a `thinking` signature, `encrypted_content`, or a thought
-signature. When the client replays it, the proxy opens it and the upstream
-receives its own artifact where it put it. Nothing is stored, so
-restarts and replicas work when they share the key and run builds with compatible
-envelope payloads.
+Envelopes are **on by default** whenever a transcode mapping is configured.
+With no key flag the proxy generates one server-scoped 256-bit `crypto/rand`
+key at startup, shared by every transcoding provider that has no key of its
+own. The envelope default writes nothing to disk and reads no environment
+variable, so it works on a workstation, under `-tui`, in a read-only container,
+and in a hardened Kubernetes pod. The key lives only in the process: after a
+restart, or on another replica, its envelopes cannot be opened and the artifact
+drops under the named `authenticated_thinking` loss instead of failing the
+turn. Configure an explicit key when conversations must survive restarts or
+span replicas.
 
-- An envelope is authenticated (HMAC-SHA-256), not encrypted: a client that
-  decodes it sees what the upstream sent. It cannot alter it.
-- It is bound to the provider, the upstream model and the credential source. One
-  that belongs elsewhere is the `authenticated_thinking` loss. So is one that
-  arrives with no key configured. One that does not verify is refused with a 400.
-  The binding is a keyed digest; private credential-source configuration, such
-  as helper arguments, is not included in newly issued envelopes.
-- To rotate, put the new key first and keep the old one until conversations that
-  carry it are over.
-- Envelopes never reach an upstream: conversions open or drop them and native
-  routes drop them.
+The current format (`v2`, base64 prefix `YWNzLXJlYXNvbmluZy0y`) is
+Encrypt-then-MAC: AES-256-CTR with a fresh 128-bit IV, authenticated by
+HMAC-SHA-256 over the fixed header (`magic`, flags, key id, IV) and the
+ciphertext, using domain-separated subkeys derived from the master key. For a
+key this process holds, the MAC is verified before anything is decrypted or
+parsed; an envelope whose key id is unknown is never decrypted. A tampered, truncated, or
+reserved-flag envelope is refused with a 400. The scope is a keyed digest
+inside the ciphertext, so a leaked client transcript reveals neither the
+artifact nor the provider, model, credential source, or per-client inbound
+credential it belongs to. Envelopes issued by earlier builds in the `v1`
+authenticated (not encrypted) format remain readable; newly issued envelopes
+are always `v2`.
+
+- It is bound to the provider, the upstream model and the credential source.
+  When `-transcode-auth-source inbound` forwards a client's own credential, a
+  newly issued `v2` envelope is additionally bound to that client, so one
+  client cannot replay another's reasoning. A `v1` envelope was issued before
+  that binding existed and is not bound to one client. An envelope that belongs
+  elsewhere is the `authenticated_thinking` loss. So is one that arrives after a
+  restart of the default ephemeral key, from a sibling provider with a
+  different explicit key (`v2` only; see the `v1` note below), or with
+  envelopes disabled. One that does not verify is refused with a 400. Under
+  `-transcode-strict-defaults`, or with the `authenticated_thinking` loss
+  withdrawn, every such loss is refused with a 400 instead — including a
+  restart's ephemeral miss.
+- **Sources:** `env:VAR`, `file:PATH`, `init-file:PATH`, or `none`. The flag is
+  server scope; a `--provider` section may repeat it to override the server
+  keys or disable them with `none`. `none` cannot be mixed with another source
+  in the same scope. Keys must be at least 32 bytes.
+- **Keysets:** a `file:` may hold one key or a newline-separated set. Blank
+  lines and lines starting with `#` are ignored. The first key seals; every key
+  verifies, so an old key keeps opening its conversations while a new one seals.
+- **Creation:** `init-file:PATH` reads the named file, or creates it atomically
+  with mode `0600` and a fresh 256-bit key, base64-encoded into the file, when
+  it does not exist. Concurrent starts converge on whichever process linked the
+  file first. On Unix a wider existing mode only warns; on Windows protect the
+  file with an ACL.
+- **Rotation on one instance:** deploy `[new, old]`, then `[new]` after the
+  longest conversation lifetime.
+- **Rotation across replicas (zero downtime):**
+  1. Deploy `[old, new]` everywhere: `old` still seals, and every replica
+     learns to verify `new`.
+  2. Deploy `[new, old]`: every replica already verifies `new`, so sealing with
+     it succeeds wherever the next turn lands.
+  3. After the longest conversation lifetime, deploy `[new]`.
+
+  Going straight from `[old]` to `[new, old]` is the outage case: a turn that
+  lands on a replica still holding only `old` cannot verify `new` and fails
+  with a 400.
+- **Envelopes never reach an upstream:** conversions open or drop them, and
+  native routes scrub both `v1` and `v2` envelopes without needing a key.
+- **Payload and portability:** sealing adds the base64 envelope to the
+  **client** conversation, with up to roughly 1.33 MiB per 1 MiB artifact
+  echoed on later turns. That expansion counts against the accepted-request
+  bound (32 MiB by default) and against a client's own token estimation and
+  compaction heuristics. Once opened, the upstream request and retry body carry
+  the artifact itself, so `-transcode-max-request-mb` (decoded request, default
+  10 MiB) and `-retry-max-body-mb` (retry replay, default 5 MiB) are driven by
+  the raw artifacts and the rest of the conversation, not by the base64
+  envelope. A transcript carrying envelopes is only portable through a proxy
+  that can open them; replaying it directly against the vendor is not supported
+  — the vendor did not issue that value, so it may refuse the turn or lose the
+  reasoning. Use `-transcode-envelope-key none` to keep client transcripts free
+  of proxy envelopes and avoid the expansion.
+- **Observability:** startup logs the active mode (`ephemeral`, the configured
+  key count, or `disabled`) without any key material. The aggregated
+  per-request loss line appends the actionable cause — for example
+  `authenticated_thinking at turns[0].parts[0] [cause: ephemeral_key_mismatch]`
+  — and `shaper_reasoning_envelope_misses_total{provider,reason}` counts every
+  envelope miss, including a miss refused under a strict policy, by cause
+  (`ephemeral_key_mismatch`, `foreign_scope`, `keyless`) so a multi-replica
+  deployment without a shared key is visible immediately.
 
 Previously issued envelopes with a plaintext scope remain readable. Replaying
 a newly issued envelope requires a build that supports the private scope
-binding, including on every replica that may receive the next turn.
+binding, including on every replica that may receive the next turn. An older
+`v1` envelope carries no key id, so a provider with a different explicit key
+cannot recognise it as a sibling and refuses it with a 400; a server-scoped
+shared key avoids that 400 (the cross-provider artifact drops as a foreign
+scope).
 
 ```sh
+# Out of the box: no envelope flag needed.
+ai-concurrency-shaper -upstream https://api.anthropic.com -transcode-responses-messages
+
+# Persistent key on one host, or shared through a Kubernetes Secret volume.
 openssl rand -base64 48 > /etc/shaper/envelope.key
 ai-concurrency-shaper -upstream https://api.anthropic.com \
   -transcode-responses-messages -transcode-envelope-key file:/etc/shaper/envelope.key
+
+# Or let the proxy create the operator-named key once.
+ai-concurrency-shaper -upstream https://api.anthropic.com \
+  -transcode-responses-messages -transcode-envelope-key init-file:/var/lib/shaper/envelope.key
 ```
 
 ### `count_tokens` against a chat-only upstream

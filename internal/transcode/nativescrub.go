@@ -14,7 +14,9 @@ import (
 // another shape is returned unchanged for the upstream to judge.
 func ScrubNativeReasoning(protocol NativeProtocol, body []byte) []byte {
 	if !bytes.Contains(body, []byte(SyntheticThinkingSignature)) &&
-		!bytes.Contains(body, []byte(reasoningEnvelopePrefix)) && !bytes.Contains(body, []byte(`\u`)) {
+		!bytes.Contains(body, []byte(reasoningEnvelopePrefixV1)) &&
+		!bytes.Contains(body, []byte(reasoningEnvelopePrefixV2)) &&
+		!bytes.Contains(body, []byte(`\u`)) {
 		return body
 	}
 	switch protocol {

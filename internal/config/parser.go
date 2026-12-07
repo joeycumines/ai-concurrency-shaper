@@ -119,7 +119,8 @@ func Parse(args []string) (*Config, error) {
 	// Mixed mode is forbidden: a provider-scoped flag at server scope when
 	// --provider sections are used.
 	for _, lex := range serverSec.lex {
-		if flagMetadata()[flagTokenName(lex)].scope == scopeProvider {
+		m := flagMetadata()[flagTokenName(lex)]
+		if m.scope == scopeProvider && !m.dual {
 			return nil, fmt.Errorf("%w: provider options are not allowed at server scope when --provider sections are used", ErrUsage)
 		}
 	}
@@ -147,7 +148,7 @@ func Parse(args []string) (*Config, error) {
 				if !ok {
 					continue
 				}
-				if m.scope == scopeServer && !m.isHelp {
+				if m.scope == scopeServer && !m.dual && !m.isHelp {
 					return nil, fmt.Errorf("%w: server options are not allowed in provider sections: %q", ErrUsage, "-"+flagTokenName(tok))
 				}
 				if !strings.Contains(tok, "=") && !m.isBool {

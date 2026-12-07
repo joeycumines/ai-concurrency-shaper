@@ -472,3 +472,38 @@ func TestWritePrometheusRouteQueueCardinality(t *testing.T) {
 		}
 	}
 }
+
+func TestWritePrometheusReasoningEnvelopeMisses(t *testing.T) {
+	a := Snapshot{EnvelopeMisses: map[string]int64{
+		"foreign_scope":          1,
+		"ephemeral_key_mismatch": 3,
+		"keyless":                0, // zero causes are not diagnosis
+	}}
+	b := Snapshot{}
+
+	var buf bytes.Buffer
+	if err := WritePrometheusFleet(&buf, []ProviderSnapshot{
+		{Name: "a", Snapshot: a},
+		{Name: "b", Snapshot: b},
+	}); err != nil {
+		t.Fatalf("WritePrometheusFleet: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`shaper_reasoning_envelope_misses_total{provider="a",reason="ephemeral_key_mismatch"} 3`,
+		`shaper_reasoning_envelope_misses_total{provider="a",reason="foreign_scope"} 1`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `reason="keyless"`) {
+		t.Errorf("zero-valued reason exported:\n%s", out)
+	}
+	if strings.Contains(out, `provider="b",reason=`) {
+		t.Errorf("provider without misses exported a reason series:\n%s", out)
+	}
+	if runs := familyRunCounts(t, out); runs["shaper_reasoning_envelope_misses_total"] != 1 {
+		t.Errorf("miss family forms %d blocks, want 1:\n%s", runs["shaper_reasoning_envelope_misses_total"], out)
+	}
+}

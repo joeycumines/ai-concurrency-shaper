@@ -150,6 +150,35 @@ func WritePrometheusFleet(w io.Writer, providers []ProviderSnapshot) error {
 				labels[i], statusBucketNames[b], providers[i].Snapshot.StatusCounts[b]), true
 		}))
 	}
+
+	// Reasoning-envelope misses, one series per cause. Only non-zero causes
+	// are exported: a provider that has never missed reasoning should not
+	// publish a row of zeroes pretending to be a diagnosis.
+	var envelopeMissLines []string
+	for i, p := range providers {
+		snap := &p.Snapshot
+		if len(snap.EnvelopeMisses) == 0 {
+			continue
+		}
+		reasons := make([]string, 0, len(snap.EnvelopeMisses))
+		for reason := range snap.EnvelopeMisses {
+			reasons = append(reasons, reason)
+		}
+		sort.Strings(reasons)
+		for _, reason := range reasons {
+			count := snap.EnvelopeMisses[reason]
+			if count == 0 || !validLabelValues(labels[i], reason) {
+				continue
+			}
+			envelopeMissLines = append(envelopeMissLines, fmt.Sprintf(
+				"shaper_reasoning_envelope_misses_total{%s,reason=\"%s\"} %d\n",
+				labels[i], escapeLabelValue(reason), count,
+			))
+		}
+	}
+	if len(envelopeMissLines) > 0 {
+		families = append(families, envelopeMissLines)
+	}
 	// Breaker state exports as ONE stable series per provider with the state
 	// encoded in the value alone (closed=0, half_open=1, open=2): a mutating
 	// state label would churn time series on every transition while

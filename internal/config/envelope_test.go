@@ -1,48 +1,508 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
 
+// envelopeFixture builds a single-provider configuration with one transcode
+// mapping and returns the effective mapping codec.
+func envelopeFixture(t *testing.T, args ...string) (*Config, *transcode.ReasoningCodec, error) {
+	t.Helper()
+	cfg, err := Parse(append([]string{"-upstream", "https://api.example.com", "-transcode-responses-messages"}, args...))
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		return cfg, nil, err
+	}
+	m := cfg.Providers[0].TranscodeMappings()
+	if len(m) != 1 {
+		t.Fatalf("mappings = %+v", m)
+	}
+	return cfg, m[0].Mapping.ReasoningCodec, nil
+}
+
+func writeEnvelopeFile(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestTranscodeEnvelopeKey(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, content string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
+	good := writeEnvelopeFile(t, "good", strings.Repeat("k", 32)+"\n")
+	keyset := writeEnvelopeFile(t, "keyset", "# rotated keys, first seals\n"+strings.Repeat("a", 32)+"\n\n"+strings.Repeat("b", 32)+"\n")
+	short := writeEnvelopeFile(t, "short", "secret")
+
+	if _, codec, err := envelopeFixture(t); err != nil || codec == nil || !codec.Ephemeral() || codec.KeyCount() != 1 {
+		t.Fatalf("no key: %v, %+v", err, codec)
 	}
-	good, short := write("good", strings.Repeat("k", 32)+"\n"), write("short", "secret")
-	resolve := func(args ...string) ([]string, *transcode.ReasoningCodec, error) {
-		cfg, err := Parse(append([]string{"-upstream", "https://api.example.com", "-transcode-responses-messages"}, args...))
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := cfg.ResolveAndValidate(); err != nil {
-			return nil, nil, err
-		}
-		m := cfg.Providers[0].TranscodeMappings()
-		if len(m) != 1 || m[0].ClientProtocol != transcode.ClientResponses || m[0].UpstreamProtocol != transcode.UpstreamMessages {
-			t.Fatalf("mappings = %+v", m)
-		}
-		return []string{m[0].Mapping.ReasoningProvider, m[0].Mapping.ReasoningAccount}, m[0].Mapping.ReasoningCodec, nil
+	if _, codec, err := envelopeFixture(t, "-transcode-envelope-key", "none"); err != nil || codec != nil {
+		t.Fatalf("none: %v, %+v", err, codec)
 	}
-	if _, codec, err := resolve(); err != nil || codec != nil {
-		t.Fatalf("no key: %v, %v", codec, err)
+	if _, _, err := envelopeFixture(t, "-transcode-envelope-key", "none", "-transcode-envelope-key", "env:TEST_KEY"); err == nil {
+		t.Fatal("none mixed with another source was accepted")
 	}
-	if _, codec, err := resolve("-transcode-envelope-key", "file:"+good, "-transcode-envelope-key", "file:"+good); err != nil || codec == nil {
-		t.Fatalf("file key: %v, %v", codec, err)
+	if _, codec, err := envelopeFixture(t, "-transcode-envelope-key", "file:"+good); err != nil || codec == nil || codec.Ephemeral() || codec.KeyCount() != 1 {
+		t.Fatalf("single file key: %v, %+v", err, codec)
 	}
-	for _, bad := range []string{"file:" + short, "file:" + filepath.Join(dir, "absent"), "literal-key", "env:", "exec:[\"x\"]"} {
-		_, _, err := resolve("-transcode-envelope-key", bad)
-		if err == nil || strings.Contains(err.Error(), "secret\"") {
+	if _, codec, err := envelopeFixture(t, "-transcode-envelope-key", "file:"+good, "-transcode-envelope-key", "file:"+keyset); err != nil || codec == nil || codec.Ephemeral() || codec.KeyCount() != 3 {
+		t.Fatalf("file keyset: %v, %+v", err, codec)
+	}
+	for _, bad := range []string{"file:" + short, "file:" + filepath.Join(t.TempDir(), "absent"), "literal-key", "env:", "exec:[\"x\"]", "init-file:"} {
+		if _, _, err := envelopeFixture(t, "-transcode-envelope-key", bad); err == nil || strings.Contains(err.Error(), strings.Repeat("k", 32)) {
 			t.Errorf("%s: %v", bad, err)
 		}
+	}
+}
+
+func TestTranscodeEnvelopeKeyScopes(t *testing.T) {
+	serverKey := writeEnvelopeFile(t, "server", strings.Repeat("s", 32)+"\n")
+	providerKey := writeEnvelopeFile(t, "provider", strings.Repeat("p", 32)+"\n")
+
+	// Legacy flat mode: the flag is server scope and every provider inherits.
+	flat, err := Parse([]string{
+		"-upstream", "https://api.example.com", "-transcode-responses-messages",
+		"-transcode-envelope-key", "file:" + serverKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(flat.Server.TranscodeEnvelopeKeys) != 1 || len(flat.Providers[0].TranscodeEnvelopeKeys) != 0 {
+		t.Fatalf("flat binding: server=%v provider=%v", flat.Server.TranscodeEnvelopeKeys, flat.Providers[0].TranscodeEnvelopeKeys)
+	}
+	if err := flat.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if codec := flat.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec; codec == nil || codec.Ephemeral() || codec.KeyCount() != 1 {
+		t.Fatalf("flat inherited codec = %+v", codec)
+	}
+
+	// Sectioned mode: server scope before the marker, provider override after.
+	sectioned, err := Parse([]string{
+		"-transcode-envelope-key", "file:" + serverKey,
+		"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a", "-transcode-responses-messages",
+		"-transcode-envelope-key", "file:" + providerKey,
+		"--provider=b", "-upstream", "https://b.example.com", "-prefix", "/b", "-transcode-responses-messages",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sectioned.Server.TranscodeEnvelopeKeys) != 1 {
+		t.Fatalf("sectioned server keys = %v", sectioned.Server.TranscodeEnvelopeKeys)
+	}
+	if err := sectioned.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	a := sectioned.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec
+	b := sectioned.Providers[1].TranscodeMappings()[0].Mapping.ReasoningCodec
+	if a == nil || a.Ephemeral() || a.KeyCount() != 1 {
+		t.Fatalf("provider a codec = %+v", a)
+	}
+	if b == nil || b.Ephemeral() || b.KeyCount() != 1 {
+		t.Fatalf("provider b inherited server codec = %+v", b)
+	}
+
+	// A provider can disable envelopes while the server keeps a key.
+	disabled, err := Parse([]string{
+		"-transcode-envelope-key", "file:" + serverKey,
+		"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a", "-transcode-responses-messages",
+		"-transcode-envelope-key", "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := disabled.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if codec := disabled.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec; codec != nil {
+		t.Fatalf("provider none override codec = %+v", codec)
+	}
+
+	// The reverse override: a provider key wins over a server-scope none.
+	enabled, err := Parse([]string{
+		"-transcode-envelope-key", "none",
+		"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a", "-transcode-responses-messages",
+		"-transcode-envelope-key", "file:" + providerKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := enabled.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if codec := enabled.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec; codec == nil || codec.Ephemeral() || codec.KeyCount() != 1 {
+		t.Fatalf("provider key over server none codec = %+v", codec)
+	}
+}
+
+func TestInitEnvelopeKeyFileCreatesOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "envelope.key")
+	first, err := initEnvelopeKeyFile(path)
+	if err != nil || len(first) != 1 || len(first[0]) < minEnvelopeKeyBytes {
+		t.Fatalf("init = %v, %v", first, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %04o, want 0600", info.Mode().Perm())
+	}
+	second, err := initEnvelopeKeyFile(path)
+	if err != nil || len(second) != 1 || string(second[0]) != string(first[0]) {
+		t.Fatalf("re-read = %v, %v", second, err)
+	}
+
+	// Concurrent creates converge on the single file the winner linked.
+	concurrent := filepath.Join(t.TempDir(), "envelope.key")
+	var wg sync.WaitGroup
+	results := make(chan string, 8)
+	for range 8 {
+		wg.Go(func() {
+			keys, err := initEnvelopeKeyFile(concurrent)
+			if err != nil {
+				results <- "error: " + err.Error()
+				return
+			}
+			results <- string(keys[0])
+		})
+	}
+	wg.Wait()
+	close(results)
+	var want string
+	for got := range results {
+		if strings.HasPrefix(got, "error: ") {
+			t.Fatal(got)
+		}
+		if want == "" {
+			want = got
+		} else if got != want {
+			t.Fatal("concurrent starts read different keys")
+		}
+	}
+	if want == "" {
+		t.Fatal("no key read")
+	}
+
+	// An operator-managed file with wider permissions still opens; startup
+	// warns rather than refusing to run.
+	permissive := writeEnvelopeFile(t, "permissive", strings.Repeat("z", 32)+"\n")
+	if err := os.Chmod(permissive, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := initEnvelopeKeyFile(permissive); err != nil || string(keys[0]) != strings.Repeat("z", 32) {
+		t.Fatalf("permissive = %v, %v", keys, err)
+	}
+	if runtime.GOOS != "windows" {
+		var warning bytes.Buffer
+		old := log.Writer()
+		log.SetOutput(&warning)
+		defer log.SetOutput(old)
+		if _, err := initEnvelopeKeyFile(permissive); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(warning.String(), "permissions 0644") {
+			t.Fatalf("no permission warning: %s", warning.String())
+		}
+	}
+}
+
+func TestConfigCloseClearsResolvedEnvelopeState(t *testing.T) {
+	cfg, codec, err := envelopeFixture(t)
+	if err != nil || codec == nil {
+		t.Fatalf("resolve: %v, %+v", err, codec)
+	}
+	cfg.Close()
+	if cfg.ephemeralReasoningCodec != nil {
+		t.Fatal("Close retained the ephemeral codec")
+	}
+	for i := range cfg.Providers[0].transcodeMappings {
+		if cfg.Providers[0].transcodeMappings[i].Mapping.ReasoningCodec != nil {
+			t.Fatal("Close retained a mapping codec")
+		}
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatalf("re-resolve: %v", err)
+	}
+	again := cfg.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec
+	if again == nil || again == codec {
+		t.Fatal("re-resolve did not rebuild the codec")
+	}
+}
+
+// TestEphemeralEnvelopeAutoWiringAcrossTurns proves the out-of-the-box path:
+// a transcode configuration with no key flag gets one server-scoped codec, a
+// same-process replay is lossless, and a fresh process (a different ephemeral
+// key) degrades to the authenticated_thinking loss rather than a 400. Strict
+// mode still refuses the miss.
+func TestEphemeralEnvelopeAutoWiringAcrossTurns(t *testing.T) {
+	const prefixV2 = "YWNzLXJlYXNvbmluZy0y"
+	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
+
+	resolve := func(extra ...string) *Config {
+		t.Helper()
+		cfg, err := Parse(append([]string{
+			"-upstream", "https://upstream.example", "-transcode-responses-messages",
+		}, extra...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.ResolveAndValidate(); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	handler := func(cfg *Config, received *string) *transcode.TranscodeHandler {
+		t.Helper()
+		mapping := cfg.Providers[0].TranscodeMappings()[0].Mapping
+		if mapping.ReasoningCodec == nil {
+			t.Fatal("a transcoding configuration without a key has no ephemeral codec")
+		}
+		return transcode.NewTranscodeHandler(transcode.HandlerConfig{
+			Mapping:  mapping,
+			Upstream: &url.URL{Scheme: "https", Host: "upstream.example"},
+		}, func(r *http.Request) (*http.Response, error) {
+			body, _ := io.ReadAll(r.Body)
+			*received = string(body)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(reply)),
+			}, nil
+		}, nil)
+	}
+	exchange := func(h *transcode.TranscodeHandler, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body)))
+		return rec
+	}
+
+	first := resolve()
+	var received string
+	rec := exchange(handler(first, &received), `{"model":"m","input":"hi","max_output_tokens":64}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first turn: %d %s", rec.Code, rec.Body)
+	}
+	var response struct {
+		Output []struct {
+			EncryptedContent string `json:"encrypted_content"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	var token string
+	for _, item := range response.Output {
+		if strings.HasPrefix(item.EncryptedContent, prefixV2) {
+			token = item.EncryptedContent
+		}
+	}
+	if token == "" {
+		t.Fatalf("first turn returned no v2 envelope: %s", rec.Body)
+	}
+	continuation := `{"model":"m","max_output_tokens":64,"input":[{"type":"reasoning","encrypted_content":` + strconv.Quote(token) + `,"summary":[]},{"type":"message","role":"user","content":"next"}]}`
+
+	// Same process and codec: the upstream gets its own artifact back.
+	rec = exchange(handler(first, &received), continuation)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("same-process continuation: %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(received, `"signature":"opaque"`) || strings.Contains(received, prefixV2) {
+		t.Fatalf("same-process continuation lost the artifact: %s", received)
+	}
+
+	// A restart has a different ephemeral key: the observable loss, not a 400.
+	restarted := resolve()
+	rec = exchange(handler(restarted, &received), continuation)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restart continuation: %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(received, "opaque") || strings.Contains(received, prefixV2) {
+		t.Fatalf("restart forwarded a stale artifact: %s", received)
+	}
+
+	// Strict mode keeps the fail-closed refusal for the same miss.
+	strict := resolve("-transcode-strict-defaults")
+	if rec := exchange(handler(strict, &received), continuation); rec.Code != http.StatusBadRequest {
+		t.Fatalf("strict restart: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestReasoningEnvelopeStartupModeLog(t *testing.T) {
+	key := strings.Repeat("s", 32)
+	keyFile := writeEnvelopeFile(t, "log-key", key+"\n")
+
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+
+	resolve := func(args ...string) {
+		t.Helper()
+		cfg, err := Parse(append([]string{"-upstream", "https://api.example.com", "-transcode-responses-messages"}, args...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.ResolveAndValidate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buf.Reset()
+	resolve()
+	if !strings.Contains(buf.String(), "ephemeral process key") {
+		t.Fatalf("ephemeral mode not logged: %s", buf.String())
+	}
+	buf.Reset()
+	resolve("-transcode-envelope-key", "file:"+keyFile)
+	if !strings.Contains(buf.String(), "1 configured key(s)") {
+		t.Fatalf("explicit mode not logged: %s", buf.String())
+	}
+	if strings.Contains(buf.String(), key) {
+		t.Fatal("startup log leaked key material")
+	}
+	buf.Reset()
+	resolve("-transcode-envelope-key", "none")
+	if !strings.Contains(buf.String(), "reasoning envelopes disabled") {
+		t.Fatalf("disabled mode not logged: %s", buf.String())
+	}
+}
+
+// TestMultiProviderSiblingKeysDegradeNotRefuse proves the config-level key
+// wiring for a session that moves between providers: a server-scoped shared
+// key and distinct provider keys both degrade a foreign provider's envelope to
+// the authenticated_thinking loss, never a hard 400. The distinct-key case is
+// what the sibling-key hint exists for.
+func TestMultiProviderSiblingKeysDegradeNotRefuse(t *testing.T) {
+	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
+	const prefixV2 = "YWNzLXJlYXNvbmluZy0y"
+	keyA := writeEnvelopeFile(t, "a.key", strings.Repeat("a", 32)+"\n")
+	keyB := writeEnvelopeFile(t, "b.key", strings.Repeat("b", 32)+"\n")
+
+	resolve := func(serverKeys []string, providerKeys map[string]string) *Config {
+		t.Helper()
+		args := append([]string{}, serverKeys...)
+		for _, name := range []string{"a", "b"} {
+			args = append(args,
+				"--provider="+name, "-upstream", "https://upstream.example",
+				"-prefix", "/"+name, "-transcode-responses-messages",
+			)
+			if key := providerKeys[name]; key != "" {
+				args = append(args, "-transcode-envelope-key", "file:"+key)
+			}
+		}
+		cfg, err := Parse(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.ResolveAndValidate(); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	handler := func(cfg *Config, index int, received *string) *transcode.TranscodeHandler {
+		t.Helper()
+		mapping := cfg.Providers[index].TranscodeMappings()[0].Mapping
+		return transcode.NewTranscodeHandler(transcode.HandlerConfig{
+			Mapping:  mapping,
+			Upstream: &url.URL{Scheme: "https", Host: "upstream.example"},
+		}, func(r *http.Request) (*http.Response, error) {
+			body, _ := io.ReadAll(r.Body)
+			*received = string(body)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(reply)),
+			}, nil
+		}, nil)
+	}
+	sealWith := func(cfg *Config, index int) string {
+		t.Helper()
+		var received string
+		rec := httptest.NewRecorder()
+		handler(cfg, index, &received).ServeHTTP(
+			rec, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"m","input":"hi","max_output_tokens":64}`)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("seal turn: %d %s", rec.Code, rec.Body)
+		}
+		var response struct {
+			Output []struct {
+				EncryptedContent string `json:"encrypted_content"`
+			} `json:"output"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range response.Output {
+			if strings.HasPrefix(item.EncryptedContent, prefixV2) {
+				return item.EncryptedContent
+			}
+		}
+		t.Fatalf("no envelope in %s", rec.Body)
+		return ""
+	}
+	continuation := func(token string) string {
+		return `{"model":"m","max_output_tokens":64,"input":[{"type":"reasoning","encrypted_content":` + strconv.Quote(token) + `,"summary":[]},{"type":"message","role":"user","content":"next"}]}`
+	}
+	openWith := func(cfg *Config, index int, body string) (int, string) {
+		t.Helper()
+		var received string
+		rec := httptest.NewRecorder()
+		handler(cfg, index, &received).ServeHTTP(
+			rec, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body)))
+		return rec.Code, received
+	}
+
+	for name, cfg := range map[string]*Config{
+		"shared server key": resolve(
+			[]string{"-transcode-envelope-key", "file:" + keyA}, nil),
+		"distinct provider keys": resolve(nil, map[string]string{"a": keyA, "b": keyB}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := sealWith(cfg, 0)
+			code, received := openWith(cfg, 1, continuation(token))
+			if code != http.StatusOK || strings.Contains(received, prefixV2) || strings.Contains(received, "opaque") {
+				t.Fatalf("provider switch: %d\n%s", code, received)
+			}
+		})
+	}
+}
+
+func TestSharedEphemeralCodecAcrossProviders(t *testing.T) {
+	cfg, err := Parse([]string{
+		"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a", "-transcode-responses-messages",
+		"--provider=b", "-upstream", "https://b.example.com", "-prefix", "/b", "-transcode-responses-messages",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec
+	b := cfg.Providers[1].TranscodeMappings()[0].Mapping.ReasoningCodec
+	if a == nil || !a.Ephemeral() || a != b {
+		t.Fatalf("providers do not share one ephemeral codec: a=%p b=%p", a, b)
+	}
+	if cfg.ephemeralReasoningCodec != a {
+		t.Fatalf("ephemeral codec is not the config-owned instance: %p vs %p", cfg.ephemeralReasoningCodec, a)
 	}
 }

@@ -77,6 +77,7 @@ type flowLoss struct {
 	Feature string `json:"feature"`
 	Path    string `json:"path"`
 	Detail  string `json:"detail"`
+	Cause   string `json:"cause,omitempty"`
 }
 
 func flowLosses(report ConversionReport) []flowLoss {
@@ -91,6 +92,7 @@ func flowLosses(report ConversionReport) []flowLoss {
 			Feature: string(l.Feature),
 			Path:    l.Path,
 			Detail:  l.Detail,
+			Cause:   l.Cause,
 		})
 	}
 	return out

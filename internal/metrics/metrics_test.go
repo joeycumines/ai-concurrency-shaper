@@ -752,3 +752,25 @@ func TestCollector_RouteTimeoutTracking(t *testing.T) {
 		t.Errorf("chat Timeouts: got %d, want 1", chatStats.Timeouts)
 	}
 }
+
+func TestCollectorReasoningEnvelopeMisses(t *testing.T) {
+	c := NewCollector()
+	c.IncReasoningEnvelopeMiss("ephemeral_key_mismatch")
+	c.IncReasoningEnvelopeMiss("ephemeral_key_mismatch")
+	c.IncReasoningEnvelopeMiss("foreign_scope")
+	c.IncReasoningEnvelopeMiss("") // ignored
+
+	snap := c.Snapshot()
+	if snap.EnvelopeMisses["ephemeral_key_mismatch"] != 2 || snap.EnvelopeMisses["foreign_scope"] != 1 {
+		t.Fatalf("snapshot misses = %+v", snap.EnvelopeMisses)
+	}
+	// A snapshot is a copy: mutating it must not change the collector.
+	snap.EnvelopeMisses["ephemeral_key_mismatch"] = 99
+	if got := c.Snapshot().EnvelopeMisses["ephemeral_key_mismatch"]; got != 2 {
+		t.Fatalf("collector was mutated through a snapshot: %d", got)
+	}
+	c.Reset()
+	if got := c.Snapshot().EnvelopeMisses; got != nil {
+		t.Fatalf("reset retained misses = %+v", got)
+	}
+}

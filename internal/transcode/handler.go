@@ -544,6 +544,12 @@ type HandlerConfig struct {
 	// records are unredacted: treat the directory as secret-bearing.
 	FlowLogDir string
 
+	// EnvelopeMiss, when non-nil, is called once for each reasoning envelope
+	// the exchange drops, with one of the ReasoningEnvelopeMiss* reasons. It
+	// backs the per-provider miss counter; the loss itself is still recorded
+	// per request under authenticated_thinking.
+	EnvelopeMiss func(reason string)
+
 	// Continuity, when non-nil, is the opt-in bounded per-conversation
 	// store behind the statefulness decision (OFF by default: nil means no
 	// retention, and previous_response_id keeps its existing observable

@@ -34,6 +34,10 @@ type flagMeta struct {
 	// isHelp marks the -h/-help pair so Parse can short-circuit a help
 	// request before any validation runs.
 	isHelp bool
+	// dual marks a flag that is legal at server and provider scope. The
+	// canonical scope is where a legacy (flat) invocation binds it; sectioned
+	// invocations may also use it in the other scope.
+	dual bool
 }
 
 // registrar owns a flag.FlagSet plus the shared metadata map. Every flag
@@ -125,6 +129,10 @@ const (
 	defaultTranscodeMaxResponseMB = 10
 )
 
+// transcodeEnvelopeKeyUsage documents the dual-scope envelope key flag. The
+// same text is registered at server and provider scope so usage never drifts.
+const transcodeEnvelopeKeyUsage = "repeatable reasoning-envelope key source (env:VAR | file:PATH | init-file:PATH | none): carries opaque upstream reasoning through clients in authenticated, encrypted envelopes; the first seals, every one verifies; none disables; default: a server-scoped ephemeral process key (server scope, overridable per provider)"
+
 // registerServerFlags registers the server/global-section flags (legacy
 // -bind/-tui/-version) bounded to s.
 func registerServerFlags(r *registrar, s *Server) {
@@ -135,6 +143,8 @@ func registerServerFlags(r *registrar, s *Server) {
 	r.stringVar(&s.MetricsBind, "metrics-bind", "", "dedicated listen address for the Prometheus /metrics endpoint (empty = disabled; server scope)")
 	r.stringListVar(&s.ModelTable, "model-table", "global model table entry: surrogate@provider=wire[;facts] (repeatable; server scope)")
 	r.stringListVar(&s.CatalogSuites, "catalog-suite", "repeatable catalog suite mount: [name@]prefix[=models][;options] (repeatable; server scope)")
+	r.stringListVar(&s.TranscodeEnvelopeKeys, "transcode-envelope-key", transcodeEnvelopeKeyUsage)
+	r.meta["transcode-envelope-key"] = flagMeta{scope: scopeServer, dual: true}
 
 	// Embedded RC server (server scope).
 	r.stringVar(&s.RCBind, "rc-server-bind", "", "listen address for the embedded RemoteControl.NetConn gRPC server (empty = disabled)")
@@ -254,7 +264,14 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.stringVar(&p.TranscodeAuthSource, "transcode-auth-source", "", "upstream auth secret source for transcode: inbound | env:VAR | file:PATH | provider")
 	r.stringVar(&p.TranscodeAuthHeader, "transcode-auth-header", "", "custom upstream auth header name for transcode")
 	r.stringVar(&p.TranscodeAnthropicVersion, "transcode-anthropic-version", defaultAnthropicVersionValue, "anthropic-version header value for transcode x-api-key")
-	r.stringListVar(&p.TranscodeEnvelopeKeys, "transcode-envelope-key", "repeatable secret source (env:VAR or file:PATH) of a key that carries opaque upstream reasoning through clients in authenticated envelopes; the first seals, every one verifies (default: off)")
+	// The envelope key is server scope with a provider override. In a legacy
+	// flat invocation the server registration already owns the name in the
+	// shared FlagSet, so the value binds to the Server and every provider
+	// inherits it; sectioned provider sections bind their own.
+	if r.fs.Lookup("transcode-envelope-key") == nil {
+		r.stringListVar(&p.TranscodeEnvelopeKeys, "transcode-envelope-key", transcodeEnvelopeKeyUsage)
+		r.meta["transcode-envelope-key"] = flagMeta{scope: scopeProvider, dual: true}
+	}
 	r.durationVar(&p.TranscodeAnthropicPing, "transcode-anthropic-ping-interval", 0, "emit Anthropic SSE ping keepalives at this interval on converted Messages streams, between message_start and the terminal event (0 disables)")
 
 	// Upstream transport and Sesame endpoint options.
