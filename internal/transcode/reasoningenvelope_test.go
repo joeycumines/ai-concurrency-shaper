@@ -314,6 +314,88 @@ func TestReasoningEnvelopeEphemeralDegrades(t *testing.T) {
 	}
 }
 
+// TestReasoningEnvelopeKnownKeyFailuresNeverBecomeLosses proves that when the
+// key identifier names a key the codec holds, a failing MAC is always refused —
+// even with an ephemeral codec or the incoming ephemeral flag set — and never
+// falls through to an approved loss or returns any artifact.
+func TestReasoningEnvelopeKnownKeyFailuresNeverBecomeLosses(t *testing.T) {
+	scope := ReasoningScope{Provider: "p", Model: "m", Account: "a"}
+	sibling := testReasoningCodec(t, strings.Repeat("s", 32))
+	for name, codec := range map[string]*ReasoningCodec{
+		"explicit":  testReasoningCodec(t, strings.Repeat("k", 32)).WithSiblingCodecs(sibling),
+		"ephemeral": mustEphemeralCodec(t).WithSiblingCodecs(sibling),
+	} {
+		t.Run(name, func(t *testing.T) {
+			token, _ := testEnvelopeToken(t, codec, scope, reasoningAnthropicBlock, []byte("private artifact"))
+			for name, mutate := range map[string]func([]byte){
+				"mac": func(raw []byte) { raw[reasoningEnvelopeMACOffset] ^= 1 },
+				"ephemeral flag": func(raw []byte) {
+					raw[reasoningEnvelopeFlagsOffset] ^= reasoningEnvelopeFlagEphemeral
+				},
+			} {
+				t.Run(name, func(t *testing.T) {
+					bad := mutateEnvelope(t, token, mutate)
+					kind, data, err := codec.open(scope, bad)
+					if !errors.Is(err, errInvalidReasoning) || kind != "" || data != nil {
+						t.Fatalf("known-key authentication failure returned %q, %q, %v", kind, data, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestReasoningEnvelopeUnknownKeyHintsDoNotAuthenticate proves that an unknown
+// key identifier never causes decryption or restoration: the public hints
+// (sibling key id, ephemeral flag, ephemeral codec) only select a loss
+// category, and every such case returns no artifact.
+func TestReasoningEnvelopeUnknownKeyHintsDoNotAuthenticate(t *testing.T) {
+	scope := ReasoningScope{Provider: "p", Model: "m", Account: "a"}
+	explicit := testReasoningCodec(t, strings.Repeat("k", 32))
+	ephemeral := mustEphemeralCodec(t)
+	sibling := testReasoningCodec(t, strings.Repeat("s", 32))
+	unknown := testReasoningCodec(t, strings.Repeat("u", 32))
+	explicitToken, _ := testEnvelopeToken(t, explicit, scope, reasoningAnthropicBlock, []byte("private artifact"))
+	ephemeralToken, _ := testEnvelopeToken(t, ephemeral, scope, reasoningAnthropicBlock, []byte("private artifact"))
+	siblingToken, _ := testEnvelopeToken(t, sibling, scope, reasoningAnthropicBlock, []byte("private artifact"))
+	unknownToken, _ := testEnvelopeToken(t, unknown, scope, reasoningAnthropicBlock, []byte("private artifact"))
+
+	// Unknown key identifiers cannot establish authenticity or provenance.
+	// Public hints may permit discarding the value, but never return its data.
+	for _, tc := range []struct {
+		name  string
+		codec *ReasoningCodec
+		token string
+		want  error
+	}{
+		{"unknown explicit key", explicit, unknownToken, errInvalidReasoning},
+		{"unknown explicit key at ephemeral receiver", ephemeral, unknownToken, errEphemeralReasoning},
+		{"ephemeral key identifier altered", ephemeral, mutateEnvelope(t, ephemeralToken, func(raw []byte) {
+			raw[reasoningEnvelopeKeyIDOffset] ^= 1
+		}), errEphemeralReasoning},
+		{"unverified ephemeral flag", explicit, mutateEnvelope(t, explicitToken, func(raw []byte) {
+			raw[reasoningEnvelopeFlagsOffset] |= reasoningEnvelopeFlagEphemeral
+			copy(raw[reasoningEnvelopeKeyIDOffset:], unknown.keys[0].kid[:])
+		}), errEphemeralReasoning},
+		{"unverified sibling identifier", explicit.WithSiblingCodecs(sibling), mutateEnvelope(t, explicitToken, func(raw []byte) {
+			copy(raw[reasoningEnvelopeKeyIDOffset:], sibling.keys[0].kid[:])
+		}), errForeignReasoning},
+		{"sibling hint before ephemeral fallback", ephemeral.WithSiblingCodecs(sibling), mutateEnvelope(t, siblingToken, func(raw []byte) {
+			raw[reasoningEnvelopeMACOffset] ^= 1
+		}), errForeignReasoning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kind, data, err := tc.codec.open(scope, tc.token)
+			if !errors.Is(err, tc.want) || kind != "" || data != nil {
+				t.Fatalf("unknown key returned %q, %q, %v; want no artifact and %v", kind, data, err, tc.want)
+			}
+			if tc.want == errForeignReasoning && errors.Is(err, errEphemeralReasoning) {
+				t.Fatalf("sibling hint was misclassified as an ephemeral mismatch: %v", err)
+			}
+		})
+	}
+}
+
 func TestReasoningEnvelopeSiblingKeyDegrades(t *testing.T) {
 	scope := ReasoningScope{Provider: "p", Model: "m", Account: "a"}
 	keyA, keyB := []byte(strings.Repeat("a", 32)), []byte(strings.Repeat("b", 32))

@@ -41,9 +41,10 @@ const maxReasoningArtifactBytes = 1 << 20
 //
 //	magic (15) | flags (1) | kid (8) | iv (16) | mac (32) | ciphertext
 //
-// The MAC covers magic, flags, kid, iv, and ciphertext, so none of them can be
-// altered without detection. flags bit 0 says the sealing process used an
-// ephemeral key; every other bit is reserved and must be zero.
+// The MAC covers magic, flags, kid, iv, and ciphertext, so changes to any of
+// them cannot pass authentication. flags bit 0 marks an ephemeral sealing
+// key; until the MAC verifies, it is only a hint for choosing an unknown-key
+// loss. Every other bit is reserved and must be zero.
 //
 // The decrypted plaintext uses fixed binary framing (no JSON in the envelope
 // header):
@@ -145,16 +146,15 @@ type ReasoningScope struct {
 }
 
 var (
-	errForeignReasoning = errors.New("the reasoning belongs to another upstream")
+	errForeignReasoning = errors.New("the reasoning cannot be replayed in this upstream scope")
 	errInvalidReasoning = errors.New("the reasoning envelope is not authentic")
 
 	// errEphemeralReasoning wraps errForeignReasoning so the loss policy still
-	// treats it as a foreign artifact, while logging and metrics can name the
-	// operational cause: an ephemeral process key prevented verification (such
-	// as after a restart, on another replica, or when switching between
-	// ephemeral and explicit keys).
+	// treats it as a foreign artifact. The classification describes the loss
+	// policy selected for an unavailable key, not an authenticated origin: the
+	// active codec may be ephemeral, or an unverified flag may claim it was.
 	errEphemeralReasoning = fmt.Errorf(
-		"%w: the envelope does not match the active key because an ephemeral process key was used (for example after a restart, on another replica, or when switching between ephemeral and explicit -transcode-envelope-key); configure a shared -transcode-envelope-key to preserve reasoning across restarts and replicas",
+		"%w: the envelope's key identifier is unavailable; the active codec or unverified envelope flag selects ephemeral-key loss, so authenticity was not checked (possible causes include a restart, another replica, switching between ephemeral and explicit keys, or an altered envelope); configure a shared -transcode-envelope-key to preserve reasoning across restarts and replicas",
 		errForeignReasoning,
 	)
 
@@ -218,17 +218,17 @@ func newReasoningKey(master []byte) reasoningKey {
 type ReasoningCodec struct {
 	keys []reasoningKey
 	// ephemeral marks a process-scoped key that is not shared with any other
-	// process. An envelope this process cannot identify under an ephemeral
-	// codec is stale, not hostile, so it degrades instead of refusing.
+	// process. Unknown key identifiers select an observable loss so a restart
+	// need not fail the turn. This cannot distinguish stale from altered input.
 	ephemeral bool
 	// siblingKids are the identifiers of other providers' configured keys in
-	// the same process. A non-ephemeral envelope from such a key belongs to a
-	// different provider, not to a misconfigured cluster, so it degrades.
+	// the same process. An envelope naming one selects a foreign-scope loss.
+	// The identifier alone does not authenticate the envelope or its origin.
 	siblingKids map[[8]byte]struct{}
 }
 
 // Ephemeral reports whether the codec seals with a process-scoped ephemeral
-// key. It is used for startup observability, never to weaken verification.
+// key. Restoring an artifact still requires MAC and scope verification.
 func (c *ReasoningCodec) Ephemeral() bool { return c != nil && c.ephemeral }
 
 // KeyCount returns the number of keys in the codec.
@@ -262,9 +262,9 @@ func NewEphemeralReasoningCodec(siblingKeys ...[]byte) (*ReasoningCodec, error) 
 }
 
 // NewReasoningCodecWithSiblingKeys returns a codec over keys that treats an
-// envelope sealed by a sibling key as foreign rather than invalid. The sibling
-// keys are only used for their identifiers; the codec holds no material that
-// can open them.
+// envelope naming a sibling key as a foreign-scope loss rather than invalid.
+// The sibling keys are only used for their identifiers; the codec holds no
+// material that can authenticate or open those envelopes.
 func NewReasoningCodecWithSiblingKeys(siblingKeys [][]byte, keys ...[]byte) (*ReasoningCodec, error) {
 	if len(siblingKeys) == 0 {
 		return NewReasoningCodec(keys...)
@@ -440,17 +440,17 @@ func (c *ReasoningCodec) open(scope ReasoningScope, token string) (reasoningKind
 	}
 	if matchedKid {
 		// The key identifier names a key we hold, but the MAC does not
-		// verify: this envelope was altered.
+		// verify. A loss hint must not override this authentication failure.
 		return "", nil, errInvalidReasoning
 	}
 
 	// The key identifier names no key we hold. Check same-process sibling
 	// providers before ephemeral fallback so moving a conversation between an
 	// explicit-key provider and an ephemeral sibling reports foreign_scope
-	// rather than ephemeral_key_mismatch. Any remaining ephemeral mismatch is
-	// stale (restart, other replica, or key-mode change) rather than hostile,
-	// while an unknown explicit key names a cluster misconfiguration and fails
-	// loudly.
+	// rather than ephemeral_key_mismatch. These public hints select only the
+	// loss category: without a matching key, stale and altered envelopes cannot
+	// be distinguished. Neither path authenticates or decrypts the artifact.
+	// An explicit codec refuses an unknown key without either loss hint.
 	if _, ok := c.siblingKids[kid]; ok {
 		return "", nil, errForeignReasoning
 	}
@@ -615,7 +615,8 @@ type geminiSignature struct {
 // resolveReasoning opens the envelopes of a request for the upstream that is
 // about to receive it. An artifact another upstream issued, or one a client
 // replays after the key was removed, is lost by name: the conversation goes on
-// without it. One that does not authenticate is refused.
+// without it. Known-key authentication failures are refused; unavailable keys
+// follow the codec's loss classification without restoring any artifact.
 func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, report *ConversionReport) error {
 	retained := request.RetainedTurns
 	turns := make([]CanonicalTurn, 0, len(request.Turns))

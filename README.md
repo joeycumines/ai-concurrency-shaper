@@ -508,7 +508,7 @@ first marker to set the server default.
 | `-transcode-messages-gemini` | provider | `false` | Preset: Messages client (`POST /v1/messages`) → Gemini upstream (`/v1beta`) |
 | `-transcode-gemini-signature-capacity` | provider | `4096` | Max retained Gemini function-call thought signatures (0 = default 4096) |
 | `-transcode-gemini-signature-ttl` | provider | `1h` | Max age of a retained Gemini thought signature (0 = default 1h) |
-| `-transcode-envelope-key` | server (provider override) | _(repeatable; default: ephemeral)_ | Reasoning-envelope source: `env:VAR`, `file:PATH` (single key or newline-separated keyset), `init-file:PATH` (create once with mode `0600`), or `none`. The first key seals, every key verifies. With no source, one server-scoped ephemeral `crypto/rand` key carries reasoning for the process lifetime; a provider section may override or disable it (see [Reasoning envelopes](#reasoning-envelopes--transcode-envelope-key)) |
+| `-transcode-envelope-key` | server (provider override) | _(repeatable; default: ephemeral)_ | Reasoning-envelope source: `env:VAR`, `file:PATH` (single key or newline-separated keyset), `init-file:PATH` (create once with mode `0600`; creation requires hard links), or `none`. The first key seals, every key verifies. With no source, one server-scoped ephemeral `crypto/rand` key carries reasoning for the process lifetime; a provider section may override or disable it (see [Reasoning envelopes](#reasoning-envelopes--transcode-envelope-key)) |
 | `-transcode-chat-capability` | provider | _(repeatable)_ | Enable or withdraw (`!name`) an optional chat upstream capability |
 | `-transcode-allow-client-query` | provider | _(repeatable)_ | Forward client query parameter (`name` or withdraw `!name`) |
 | `-transcode-allow-loss` | provider | _(repeatable)_ | Approve non-portable semantic loss by granular key (or withdraw `!key`) |
@@ -1316,25 +1316,41 @@ Envelopes (base64 prefix `YWNzLXJlYXNvbmluZy0y`) are Encrypt-then-MAC:
 AES-256-CTR with a fresh 128-bit IV, authenticated by HMAC-SHA-256 over the
 fixed header (`magic`, flags, key id, IV) and the ciphertext, using
 domain-separated subkeys derived from the master key. The decrypted payload uses
-fixed binary framing (`scopeMAC | kind | artifact`) with no JSON header. For a
-key this process holds, the MAC is verified before decryption; an envelope whose
-key id is unknown is never decrypted. A tampered, truncated, oversized,
-malformed-base64, reserved-flag, invalid-kind, or unrecognized-magic envelope is
-refused with a 400. The scope is a keyed digest inside the ciphertext, so a
+fixed binary framing (`scopeMAC | kind | artifact`) with no JSON header. For an
+active verification key on this provider, the MAC is verified before
+decryption; an envelope whose key id is unknown is never decrypted. Only an
+authenticated artifact whose scope matches the request can be restored
+upstream. The scope is a keyed digest inside the ciphertext, so a
 leaked client transcript reveals neither the artifact nor the provider, model,
 credential source, or per-client inbound credential it belongs to.
+
+On converted requests, recognized envelope values follow these rules:
+
+| Condition | Outcome |
+|-----------|---------|
+| Envelopes disabled with `none` | Drop under `authenticated_thinking`, without inspecting the envelope. |
+| Codec enabled; below the minimum framing length, oversized, malformed-base64 or invalid outer framing, including reserved flags | Refuse with 400 before key classification. |
+| Key id matches an active verification key, but no matching key verifies the MAC | Refuse with 400, including on an ephemeral codec. |
+| MAC verifies, but the decrypted kind is invalid | Refuse with 400. |
+| MAC verifies, but the scope differs | Drop under `authenticated_thinking` (`foreign_scope`). |
+| Unknown key id matches a configured sibling provider's key-id hint | Drop under `authenticated_thinking` (`foreign_scope`). |
+| Other unknown key id, with either an ephemeral codec or the incoming ephemeral flag | Drop under `authenticated_thinking` (`ephemeral_key_mismatch`). |
+| Other unknown key id under an explicit codec | Refuse with 400. |
+
+The unknown-key cases are a compatibility policy, not authentication: the
+proxy cannot distinguish a genuine artifact from a fabricated or altered
+token when its verification key is unavailable. Changing a token's
+key id can therefore select a loss instead of a 400, but cannot cause
+unverified content to be decrypted or restored. The incoming ephemeral flag
+and sibling key-id hints classify a loss; they do not establish who issued
+the token. Under `-transcode-strict-defaults`, or with
+`authenticated_thinking` withdrawn, every listed loss is refused with a 400.
 
 - It is bound to the provider, the upstream model, and the credential source.
   When `-transcode-auth-source inbound` forwards a client's own credential, the
   envelope is additionally bound to that client, so one client cannot replay
   another's reasoning (and requests missing an inbound credential are refused
-  before any envelope is opened). An envelope that belongs elsewhere is the
-  `authenticated_thinking` loss. So is one that arrives after a restart of the
-  default ephemeral key, from a sibling provider in the same process with a
-  different key, or with envelopes disabled. One that does not verify is refused
-  with a 400. Under `-transcode-strict-defaults`, or with the
-  `authenticated_thinking` loss withdrawn, every such loss is refused with a 400
-  instead — including a restart's ephemeral miss.
+  before any envelope is opened).
 - **Sources:** `env:VAR`, `file:PATH`, `init-file:PATH`, or `none`. The flag is
   server scope; a `--provider` section may repeat it to override the server
   keys or disable them with `none`. `none` cannot be mixed with another source
@@ -1344,9 +1360,13 @@ credential source, or per-client inbound credential it belongs to.
   verifies, so an old key keeps opening its conversations while a new one seals.
 - **Creation:** `init-file:PATH` reads the named file, or creates it atomically
   with mode `0600` and a fresh 256-bit key, base64-encoded into the file, when
-  it does not exist. Concurrent starts converge on whichever process linked the
-  file first. On Unix a wider existing mode only warns; on Windows protect the
-  file with an ACL.
+  it does not exist. Creation writes and syncs a private temporary file, then
+  publishes it with a hard link; concurrent starts converge on the first
+  published key. If the filesystem cannot create that link, startup fails
+  without creating an incomplete destination. Provision a complete key file
+  yourself in that case; reading an existing file requires no hard links.
+  On Unix a wider existing mode only warns; on Windows protect the file with
+  an ACL.
 - **Rotation on one instance:** deploy `[new, old]`, then `[new]` after the
   longest conversation lifetime.
 - **Rotation across replicas (zero downtime):**
@@ -1376,12 +1396,14 @@ credential source, or per-client inbound credential it belongs to.
   of proxy envelopes and avoid the expansion.
 - **Observability:** startup logs the active mode (`ephemeral`, the configured
   key count, or `disabled`) without any key material. The aggregated
-  per-request loss line appends the actionable cause — for example
+  per-request loss line appends the loss classification — for example
   `authenticated_thinking at turns[0].parts[0] [cause: ephemeral_key_mismatch]`
   — and `shaper_reasoning_envelope_misses_total{provider,reason}` counts every
-  envelope miss, including a miss refused under a strict policy, by cause
-  (`ephemeral_key_mismatch`, `foreign_scope`, `keyless`) so a multi-replica
-  deployment without a shared key is visible immediately.
+  envelope miss, including a miss refused under a strict policy, by reason
+  (`ephemeral_key_mismatch`, `foreign_scope`, `keyless`). An
+  `ephemeral_key_mismatch` indicates that the unknown-key compatibility policy
+  applied; it can reveal missing shared keys across replicas, but does not
+  prove that a restart or another process produced the token.
 
 ```sh
 # Out of the box: no envelope flag needed.

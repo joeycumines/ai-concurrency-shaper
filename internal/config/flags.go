@@ -131,7 +131,7 @@ const (
 
 // transcodeEnvelopeKeyUsage documents the dual-scope envelope key flag. The
 // same text is registered at server and provider scope so usage never drifts.
-const transcodeEnvelopeKeyUsage = "repeatable reasoning-envelope key source (env:VAR | file:PATH | init-file:PATH | none): carries opaque upstream reasoning through clients in authenticated, encrypted envelopes; the first seals, every one verifies; none disables; default: a server-scoped ephemeral process key (server scope, overridable per provider)"
+const transcodeEnvelopeKeyUsage = "repeatable reasoning-envelope key source (env:VAR | file:PATH | init-file:PATH | none): carries opaque upstream reasoning through clients in authenticated, encrypted envelopes; the first seals, every one verifies; init-file creation requires hard links; none disables; default: a server-scoped ephemeral process key (server scope, overridable per provider)"
 
 // registerServerFlags registers the server/global-section flags (legacy
 // -bind/-tui/-version) bounded to s.

@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
@@ -730,77 +729,91 @@ func TestRepeatedResolveAndValidateWithoutCloseRefreshesEnvelopeState(t *testing
 	}
 }
 
-// TestInitEnvelopeKeyFileFallbackConcurrencyAndLinkErrors exercises the
-// non-hardlink O_EXCL fallback path directly: concurrent starters converge on
-// one key, a concurrent reader observing a transiently 0-byte file converges
-// once the writer finishes, and non-unsupported os.Link errors surface directly
-// without falling through into O_EXCL.
-func TestInitEnvelopeKeyFileFallbackConcurrencyAndLinkErrors(t *testing.T) {
-	unsupportedLink := func(_, _ string) error {
-		return errors.ErrUnsupported
-	}
-
-	// Concurrent starters on a non-hardlink filesystem converge on one key.
-	concurrent := filepath.Join(t.TempDir(), "fallback.key")
-	var wg sync.WaitGroup
-	results := make(chan string, 8)
-	for range 8 {
-		wg.Go(func() {
-			keys, err := initEnvelopeKeyFileWithLink(concurrent, unsupportedLink)
-			if err != nil {
-				results <- "error: " + err.Error()
-				return
+// TestInitEnvelopeKeyFilePublicationFailureLeavesNoDestination proves that a
+// failed publication (unsupported or denied hard link) returns the underlying
+// cause, leaves no destination file and no temporary residue, and that a later
+// start can still create the key.
+func TestInitEnvelopeKeyFilePublicationFailureLeavesNoDestination(t *testing.T) {
+	for name, cause := range map[string]error{
+		"unsupported": errors.ErrUnsupported,
+		"permission":  fs.ErrPermission,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "envelope.key")
+			keys, err := initEnvelopeKeyFileWithLink(path, func(oldname, newname string) error {
+				if _, err := os.Stat(newname); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("destination exists before publication: %v", err)
+				}
+				if candidate, err := readEnvelopeKeyFile(oldname); err != nil || len(candidate) != 1 {
+					t.Fatalf("publication source has %d keys: %v", len(candidate), err)
+				}
+				return cause
+			})
+			if !errors.Is(err, cause) || keys != nil {
+				t.Fatalf("init returned %d keys, %v; want publication failure %v", len(keys), err, cause)
 			}
-			results <- string(keys[0])
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("failed publication left a destination or temporary key: %v, %v", entries, err)
+			}
+			keys, err = initEnvelopeKeyFile(path)
+			if err != nil || len(keys) != 1 {
+				t.Fatalf("retry after publication failure returned %d keys: %v", len(keys), err)
+			}
 		})
 	}
-	wg.Wait()
-	close(results)
-	var want string
-	for got := range results {
-		if strings.HasPrefix(got, "error: ") {
-			t.Fatal(got)
-		}
-		if want == "" {
-			want = got
-		} else if got != want {
-			t.Fatal("concurrent fallback starts read different keys")
-		}
-	}
-	if len(want) < minEnvelopeKeyBytes {
-		t.Fatalf("fallback key too short: %d bytes", len(want))
-	}
+}
 
-	// Deterministic 0-byte race window: a reader arriving while the O_EXCL file
-	// is transiently empty retries and converges once the writer populates it.
-	raced := filepath.Join(t.TempDir(), "raced.key")
-	if err := os.WriteFile(raced, nil, 0o600); err != nil {
-		t.Fatal(err)
+// TestInitEnvelopeKeyFilePreservesExistingFile proves an existing file is
+// loaded (when valid) or refused immediately (when empty or too short) without
+// any attempt to publish a replacement, and is never modified.
+func TestInitEnvelopeKeyFilePreservesExistingFile(t *testing.T) {
+	for name, content := range map[string]string{
+		"valid": strings.Repeat("k", 32) + "\n",
+		"empty": "",
+		"short": "short\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeEnvelopeFile(t, "existing.key", content)
+			keys, err := initEnvelopeKeyFileWithLink(path, func(_, _ string) error {
+				t.Fatal("initializing an existing file attempted to publish a new key")
+				return errors.ErrUnsupported
+			})
+			if name == "valid" {
+				if err != nil || len(keys) != 1 || string(keys[0]) != strings.Repeat("k", 32) {
+					t.Fatalf("existing key was not loaded: count=%d, err=%v", len(keys), err)
+				}
+			} else if err == nil || keys != nil {
+				t.Fatalf("invalid existing file returned %d keys, %v", len(keys), err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != content {
+				t.Fatalf("existing file was changed: %v", err)
+			}
+		})
 	}
-	expectedKey := strings.Repeat("r", 32)
-	done := make(chan error, 1)
-	go func() {
-		time.Sleep(15 * time.Millisecond)
-		done <- os.WriteFile(raced, []byte(expectedKey+"\n"), 0o600)
-	}()
-	keys, err := initEnvelopeKeyFileWithLink(raced, unsupportedLink)
-	if writeErr := <-done; writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	if err != nil || len(keys) != 1 || string(keys[0]) != expectedKey {
-		t.Fatalf("raced fallback read = %v, %v; want %q", keys, err, expectedKey)
-	}
+}
 
-	// Non-unsupported link errors (e.g. permission denied) must fail directly
-	// without falling through into O_EXCL and creating the file.
-	denied := filepath.Join(t.TempDir(), "denied.key")
-	err = createEnvelopeKeyFileWithLink(denied, func(_, _ string) error {
-		return fs.ErrPermission
+// TestInitEnvelopeKeyFileReadsConcurrentWinner proves that a creator losing
+// the publication race to another complete file loads the winner's key and
+// leaves no temporary residue behind.
+func TestInitEnvelopeKeyFileReadsConcurrentWinner(t *testing.T) {
+	want := strings.Repeat("w", 32)
+	winner := writeEnvelopeFile(t, "winner.key", want+"\n")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "envelope.key")
+	keys, err := initEnvelopeKeyFileWithLink(path, func(oldname, newname string) error {
+		if err := os.Link(winner, newname); err != nil {
+			t.Fatal(err)
+		}
+		return os.Link(oldname, newname)
 	})
-	if !errors.Is(err, fs.ErrPermission) {
-		t.Fatalf("link error = %v, want fs.ErrPermission", err)
+	if err != nil || len(keys) != 1 || string(keys[0]) != want {
+		t.Fatalf("concurrent winner was not loaded: count=%d, err=%v", len(keys), err)
 	}
-	if _, statErr := os.Stat(denied); !errors.Is(statErr, fs.ErrNotExist) {
-		t.Fatalf("non-unsupported link error fell through and created %s (stat=%v)", denied, statErr)
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "envelope.key" {
+		t.Fatalf("losing creator left a temporary key: %v, %v", entries, err)
 	}
 }

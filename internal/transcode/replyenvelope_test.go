@@ -450,12 +450,13 @@ func TestForeignReasoningIsLostAndForgedReasoningRefused(t *testing.T) {
 			if rec, _ := d.envelopeExchange(t, testReasoningCodec(t, "key"), false, path, respelled, d.upstream.batch(r), nil); rec.Code != http.StatusOK {
 				t.Errorf("a respelled envelope was refused: %s", rec.Body)
 			}
-			at := strings.Index(body, reasoningEnvelopePrefix) + len(reasoningEnvelopePrefix) + 10
-			flipped := "A"
-			if body[at] == 'A' {
-				flipped = "B"
-			}
-			forged := body[:at] + flipped + body[at+1:]
+			// Forge the MAC while retaining the key identifier: flipping a
+			// base64 character at a fixed offset changes the decoded key id
+			// and would exercise unknown-key refusal instead of MAC
+			// verification.
+			forged := envelopeValue.ReplaceAllStringFunc(body, func(token string) string {
+				return mutateEnvelope(t, token, func(raw []byte) { raw[reasoningEnvelopeMACOffset] ^= 1 })
+			})
 			if rec, received := d.envelopeExchange(t, testReasoningCodec(t, "key"), false, path, forged, "", nil); rec.Code != http.StatusBadRequest || received != nil {
 				t.Errorf("a forged envelope was accepted: %d", rec.Code)
 			}

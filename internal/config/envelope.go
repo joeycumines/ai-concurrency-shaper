@@ -28,7 +28,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
@@ -63,30 +62,6 @@ type parsedEnvelopeScope struct {
 
 // minEnvelopeKeyBytes is the security level of the envelope's MAC.
 const minEnvelopeKeyBytes = 32
-
-// incompleteKeyFileError marks an empty or too-short key file read, which on a
-// non-hardlink filesystem can occur transiently while a concurrent starter is
-// writing the newly created O_EXCL file.
-type incompleteKeyFileError struct {
-	err error
-}
-
-func (e incompleteKeyFileError) Error() string { return e.err.Error() }
-func (e incompleteKeyFileError) Unwrap() error { return e.err }
-
-// initKeyReadBackoffs bounds convergence retries when init-file falls back to
-// O_EXCL on a filesystem without hard links and a concurrent reader opens the
-// newly created file before its bytes land. Normal POSIX os.Link creations and
-// valid existing files succeed on attempt 0 with zero delay.
-var initKeyReadBackoffs = []time.Duration{
-	1 * time.Millisecond,
-	2 * time.Millisecond,
-	5 * time.Millisecond,
-	10 * time.Millisecond,
-	25 * time.Millisecond,
-	50 * time.Millisecond,
-	100 * time.Millisecond,
-}
 
 // resolveReasoningEnvelopes validates, loads, and wires every provider's
 // envelope codec after all providers have resolved. Phasing syntax validation
@@ -342,68 +317,38 @@ func parseEnvelopeKeyLines(path string, raw []byte) ([][]byte, error) {
 			continue
 		}
 		if len(line) < minEnvelopeKeyBytes {
-			return nil, incompleteKeyFileError{
-				err: fmt.Errorf("key file %s: the key on line %d must be at least %d bytes", path, i+1, minEnvelopeKeyBytes),
-			}
+			return nil, fmt.Errorf("key file %s: the key on line %d must be at least %d bytes", path, i+1, minEnvelopeKeyBytes)
 		}
 		keys = append(keys, []byte(line))
 	}
 	if len(keys) == 0 {
-		return nil, incompleteKeyFileError{
-			err: fmt.Errorf("key file %s contains no key", path),
-		}
+		return nil, fmt.Errorf("key file %s contains no key", path)
 	}
 	return keys, nil
-}
-
-// readEnvelopeKeyFileRetry reads path, retrying briefly only when the file
-// appears empty or truncated (such as during a concurrent O_EXCL fallback write
-// on a filesystem without hard links). Missing files, valid files, and I/O
-// errors return immediately with zero delay.
-func readEnvelopeKeyFileRetry(path string) ([][]byte, error) {
-	keys, err := readEnvelopeKeyFile(path)
-	if err == nil {
-		return keys, nil
-	}
-	if _, incomplete := errors.AsType[incompleteKeyFileError](err); !incomplete {
-		return nil, err
-	}
-	for _, delay := range initKeyReadBackoffs {
-		time.Sleep(delay)
-		keys, err = readEnvelopeKeyFile(path)
-		if err == nil {
-			return keys, nil
-		}
-		if _, incomplete := errors.AsType[incompleteKeyFileError](err); !incomplete {
-			return nil, err
-		}
-	}
-	return nil, err
 }
 
 // initEnvelopeKeyFile reads the key file, creating one at the operator-named
 // path when it does not exist. Creation is an atomic hard link from a private
 // temporary file in the same directory, so concurrent starts converge on
-// exactly one key and no reader ever observes a partially written file.
+// exactly one complete key. If linking is unavailable, creation fails without
+// publishing a partial file; reading an existing key does not require links.
 func initEnvelopeKeyFile(path string) ([][]byte, error) {
 	return initEnvelopeKeyFileWithLink(path, os.Link)
 }
 
 func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname string) error) ([][]byte, error) {
-	keys, err := readEnvelopeKeyFileRetry(path)
-	if err == nil {
-		warnEnvelopeKeyFileMode(path)
-		return keys, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	if createErr := createEnvelopeKeyFileWithLink(path, linkFn); createErr != nil && !errors.Is(createErr, fs.ErrExist) {
-		return nil, createErr
-	}
-	keys, err = readEnvelopeKeyFileRetry(path)
+	keys, err := readEnvelopeKeyFile(path)
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if err := createEnvelopeKeyFileWithLink(path, linkFn); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		keys, err = readEnvelopeKeyFile(path)
+		if err != nil {
+			return nil, err
+		}
 	}
 	warnEnvelopeKeyFileMode(path)
 	return keys, nil
@@ -438,34 +383,8 @@ func createEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname str
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close key file: %w", err)
 	}
-	if err := linkFn(tmpName, path); err == nil {
-		return nil
-	} else if errors.Is(err, fs.ErrExist) {
-		return err
-	} else if !isHardLinkUnsupported(err) {
-		return fmt.Errorf("link key file %s: %w", path, err)
-	}
-
-	// The filesystem does not support hard links. Fall back to an exclusive
-	// create; concurrent readers use readEnvelopeKeyFileRetry to converge once
-	// the single write completes.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(content); err != nil {
-		f.Close()
-		os.Remove(path)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(path)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(path)
-		return err
+	if err := linkFn(tmpName, path); err != nil {
+		return fmt.Errorf("publish key file %s atomically (hard links required): %w", path, err)
 	}
 	return nil
 }
