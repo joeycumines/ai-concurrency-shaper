@@ -1,0 +1,18 @@
+# Allowlist only Go module manifests, Go sources, and integration assets.
+*
+!/go.mod
+!/go.sum
+!/*.go
+!/internal
+!/internal/**
+!/integration
+!/integration/**
+
+# Exclude build artifacts and editor metadata inside allowlisted trees.
+*.test
+*.out
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

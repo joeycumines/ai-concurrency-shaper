@@ -12,6 +12,16 @@ Providing structural information here makes agents lazy, as they stop exploring 
 - **The proxy's scope is not limited to what an analysis finds convenient.** Anything a client needs in order to work — including stateful harness behaviour such as agent/thread lifecycles, mailboxes, and profile routing — can only live here, so never rule work out as "out of scope".
 - **The repository holds the product.** Probes of live vendors, account-specific harnesses, experiment reports, coverage ledgers, and progress inventories stay in gitignored scratch. Production code never imports verification code.
 - **Explore, don't guess.** Read the actual code before making a claim or an edit.
+- **Cross-platform support.** All checks must pass across Linux, macOS, and Windows; handle Unix vs Windows platform differences explicitly.
+- **No `.deadcodeignore` workarounds.** Never add entries to `.deadcodeignore` to silence unfinished or unreachable code. This project is a CLI binary: wire every implementation into `main.go` (or its active registry) or delete it.
+- **Don't swallow errors silently.** Return, surface, or handle errors explicitly; when an error is deliberately ignored (such as teardown cleanup or an abandoned client connection), make that intent explicit rather than letting failures pass unnoticed.
+- **Internal API discipline.** When modifying `internal/` or unreleased features:
+  - *No shims:* do not retain shims, wrappers, or backwards-compatibility stubs "just in case".
+  - *One implementation:* do not accumulate parallel variants (e.g. `Foo()` and `FooV2()`); choose one and migrate every call site.
+  - *Update everything:* update all call sites, unit tests, integration tests, and scripts together.
+  - *Delete boldly:* remove superseded code outright rather than leaving dead code behind.
+- **No "AI slop".** Code must be intentional, consistent, purposeful, tested, and validated. Remove contradictory logic, vestigial comments, and unused structures.
+- **Clean naming.** Avoid unnecessary prepositions (`From`, `Into`, `To`, `By`, `On`, `In`, `Of`, `For`) in public API names where a cleaner name exists (exceptions: `With*` option constructors and names matching external API contracts such as `ToJSON`).
 
 ## Configuration, secrets, and output
 
@@ -22,9 +32,11 @@ Providing structural information here makes agents lazy, as they stop exploring 
 
 ## Testing discipline
 
-- **Tests verify correctness; they do not define the solution.** Tests prove that implementation obeys product requirements, specifications, and architectural invariants. If a test contradicts a documented contract or a real invariant, treat it as a failed hypothesis: inform the operator or correct the test to assert the true invariant honestly. Never contort business logic, introduce artificial asymmetries, or reward-hack production code to keep a test green.
+- **Tests verify correctness; they do not define the solution.** Implement the general, principled behaviour for all valid inputs rather than hard-coding or special-casing for test inputs. Tests prove that implementation obeys product requirements, specifications, and architectural invariants. If a requirement is infeasible or a test contradicts a documented contract or real invariant, inform the operator or correct the test honestly rather than contorting business logic, introducing artificial asymmetries, or working around the test.
+- **Tests run with race detection and strict isolation.** Run Go tests with `-race`. Tests must never mutate host system state or depend on ambient host/session configuration (zero tolerance): use `t.TempDir()`, `t.Setenv()`, and mocked or containerized services, and never assume `$HOME` or host files.
+- **Never skip tests; never use build tags to segment tests.** Every unit/package test must run by default. The **only** allowed mechanism to skip slower tests is Go's `-short` (`testing.Short()`) flag. The **sole special-case exception** is containerized end-to-end integration test suites co-located under `internal/integration/<kebab-case-name>` (`package integration`), which gate execution in `TestMain` behind an explicit `-integration` flag (parsed via the standard `flag` package) so they operate as standalone test binaries invoked exclusively via Docker Compose through `hack/run-tests-in-docker-compose.sh` (see `integration/README.md` — never run them manually as a normal workflow).
 - **Tests name observable behaviour.** A test asserts what a caller can see, and must fail when the production behaviour it names is wrong. Pinning source text, a marker method, an accessor, file presence, or another test to reach a coverage or mutation count is not a test.
-- **No meta tests** unless explicitly requested. Never test documentation, the presence or absence of an artefact, or another checker instead of the program's own behaviour.
+- **Meta-tests are strictly banned.** Never write tests for documentation, file/artefact presence, linters/checkers, or test utilities/harnesses (including smoke tests for test infrastructure or helper containers). Every test must assert real observable behaviour of the product itself.
 - **Cover failure paths.** A green happy path does not verify null, malformed, cancelled, or adversarial inputs.
 
 ## Product
@@ -61,3 +73,4 @@ The product exists so an upstream never *observes* more concurrency than configu
 Several harnesses (Codex CLI, Google Antigravity, Copilot CLI subfolder tasks, pre-read planning/Q&A, or Bash-first turns) do not auto-load nested `AGENTS.md` files. Before editing, reviewing, or answering design questions in a scoped area — including config or proxy wiring for it — read the matching file first (skip if already in context):
 
 - `internal/transcode/AGENTS.md` — mandatory for protocol transcoding, native passthrough, wire contracts, loss policies, reasoning/thinking blocks, multi-target/profile dispatch, and transcoded streaming.
+- `integration/README.md` — mandatory for container builds, Dockerfiles, Docker Compose integration tests, offline network rules, relative-path constraints, and `internal/integration/*` test binaries.

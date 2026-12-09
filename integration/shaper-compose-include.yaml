@@ -1,0 +1,6 @@
+# Paths in Compose include files resolve relative to this file's directory (`integration/`), not the repo root.
+services:
+  shaper:
+    build:
+      context: ..
+      dockerfile: Dockerfile
