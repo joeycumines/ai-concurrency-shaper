@@ -89,8 +89,8 @@ func testS2ToolLoop(t *testing.T, cell matrixCell, profile string, stream bool) 
 	want := expect(S2, cell, profile, stream)
 
 	res, turn, err := runTurn(t, cell, profile, conv, "What is the weather in Tokyo?", opts)
-	checkOutcome(t, key, want, res, turn, err)
 	if res.Status != 200 || err != nil {
+		checkOutcome(t, key, want, res, turn, err)
 		assertNoEnvelopeLeak(t, profile)
 		return
 	}
@@ -102,20 +102,25 @@ func testS2ToolLoop(t *testing.T, cell matrixCell, profile string, stream bool) 
 	conv.appendToolResults(turn.toolCalls, []string{`{"temperature":21,"conditions":"sunny"}`})
 
 	res, turn, err = runTurn(t, cell, profile, conv, "Continue and check Paris too.", opts)
-	checkOutcome(t, key, want, res, turn, err)
 	// The call/result identity survives to the upstream, in the form that
 	// upstream dialect can carry: Gemini has no tool call ids.
-	requests := simRequests(t, profile)
-	if len(requests) < 2 {
-		t.Fatalf("simulator recorded %d requests, want at least 2", len(requests))
-	}
-	second := string(requests[1].body(t))
-	if cell.upstream == upstreamGemini {
-		if !strings.Contains(second, weatherToolName) {
-			t.Errorf("upstream request 2 lost the tool name %q: %s", weatherToolName, truncate([]byte(second), 2048))
+	identitySurvived := false
+	if res.Status == 200 && err == nil {
+		requests := simRequests(t, profile)
+		if len(requests) >= 2 {
+			second := string(requests[1].body(t))
+			switch {
+			case cell.upstream == upstreamGemini:
+				identitySurvived = strings.Contains(second, weatherToolName)
+			case callID != "":
+				identitySurvived = strings.Contains(second, callID)
+			default:
+				identitySurvived = strings.Contains(second, weatherToolName)
+			}
 		}
-	} else if callID != "" && !strings.Contains(second, callID) {
-		t.Errorf("upstream request 2 lost the tool call id %q: %s", callID, truncate([]byte(second), 2048))
+		checkOutcome(t, key, want, res, turn, err, identitySurvived)
+	} else {
+		checkOutcome(t, key, want, res, turn, err)
 	}
 	assertNoEnvelopeLeak(t, profile)
 }

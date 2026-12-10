@@ -25,6 +25,9 @@ type outcome struct {
 	noCarrier  bool // the carrier turn delivered no re-embeddable reasoning carrier
 	// carrierStatus pins a failed carrier turn (S5's first request).
 	carrierStatus int
+	// identityLost pins that the tool call/result identity was lost on the
+	// upstream replay (S2).
+	identityLost bool
 }
 
 // expectationKey identifies one pinned cell.
@@ -71,17 +74,23 @@ func expect(s scenario, cell matrixCell, profile string, stream bool) outcome {
 }
 
 // checkOutcome compares an observed result with its pinned outcome and
-// reports mismatches in a copy-pasteable PIN form.
-func checkOutcome(t *testing.T, key expectationKey, want outcome, res httpResult, _ turnResult, consumeErr error) {
+// reports mismatches in a copy-pasteable PIN form. identity, when non-nil,
+// is the S2 tool-identity survival result.
+func checkOutcome(t *testing.T, key expectationKey, want outcome, res httpResult, _ turnResult, consumeErr error, identity ...bool) {
 	t.Helper()
 	errorEvent := consumeErr != nil
 	if res.Status == 200 && !errorEvent {
 		errorEvent = streamHasErrorEvent(dialectOfCell(key.cell), res.Body)
 	}
-	if res.Status != want.status || errorEvent != want.errorEvent {
-		t.Errorf("PIN %s %s %s %s status=%d errorEvent=%v (pinned status=%d errorEvent=%v; body %s; err %v)",
+	identityLost := false
+	if len(identity) > 0 {
+		identityLost = !identity[0]
+	}
+	if res.Status != want.status || errorEvent != want.errorEvent || identityLost != want.identityLost {
+		t.Errorf("PIN %s %s %s %s status=%d errorEvent=%v identityLost=%v (pinned status=%d errorEvent=%v identityLost=%v; body %s; err %v)",
 			key.scenario, key.cell, key.profile, streamName(key.stream),
-			res.Status, errorEvent, want.status, want.errorEvent, truncate(res.Body, 600), consumeErr)
+			res.Status, errorEvent, identityLost, want.status, want.errorEvent, want.identityLost,
+			truncate(res.Body, 600), consumeErr)
 	}
 }
 

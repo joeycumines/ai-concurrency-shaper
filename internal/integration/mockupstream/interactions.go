@@ -81,6 +81,11 @@ type interactionsSignatureDelta struct {
 	Signature string `json:"signature"`
 }
 
+type interactionsSummaryDelta struct {
+	Type    string               `json:"type"`
+	Content *interactionsContent `json:"content,omitempty"`
+}
+
 // ---- request side ----
 
 type interactionsRequest struct {
@@ -387,8 +392,12 @@ func (ex *exchange) interactionsRespond(req *interactionsRequest, b interactions
 	for i, step := range steps {
 		index := i
 		start := step
-		if step.Type == "model_output" {
+		switch step.Type {
+		case "model_output":
 			start.Content = nil
+		case "thought":
+			// The summary arrives through thought_summary deltas.
+			start.Summary = nil
 		}
 		emit(interactionsEvent{EventType: "step.start", Index: &index, Step: &start})
 		switch step.Type {
@@ -402,6 +411,9 @@ func (ex *exchange) interactionsRespond(req *interactionsRequest, b interactions
 				}
 			}
 		case "thought":
+			for _, content := range step.Summary {
+				emit(interactionsEvent{EventType: "step.delta", Index: &index, Delta: interactionsSummaryDelta{Type: "thought_summary", Content: &content}})
+			}
 			if step.Signature != "" {
 				emit(interactionsEvent{EventType: "step.delta", Index: &index, Delta: interactionsSignatureDelta{Type: "thought_signature", Signature: step.Signature}})
 			}
