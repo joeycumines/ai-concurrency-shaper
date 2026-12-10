@@ -91,8 +91,32 @@ var byokTargets = []byokTarget{
 	{
 		name:    "droid/chat_native",
 		service: "droid",
-		profile: "chat-vllm-modern",
+		profile: "chat-deepseek-kimi-strict",
 		command: `droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-chat "Say hello"`,
+	},
+	{
+		name:    "kilo/messages_responses",
+		service: "kilo",
+		profile: "responses-openai-gpt62-strict",
+		command: `kilo run --auto -m kilo-messages/model-kilo-responses "Say hello"`,
+	},
+	{
+		name:    "kilo/messages_chat",
+		service: "kilo",
+		profile: "chat-deepseek-kimi-strict",
+		command: `kilo run --auto -m kilo-messages-chat/model-kilo-chat "Say hello"`,
+	},
+	{
+		name:    "kilo/gemini_messages",
+		service: "kilo",
+		profile: "anthropic-fable-strict",
+		command: `kilo run --auto -m kilo-gemini/model-kilo-messages "Say hello"`,
+	},
+	{
+		name:    "kilo/chat_native",
+		service: "kilo",
+		profile: "chat-deepseek-kimi-strict",
+		command: `kilo run --auto -m kilo-chat/model-kilo-chat "Say hello"`,
 	},
 }
 

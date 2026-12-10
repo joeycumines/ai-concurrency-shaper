@@ -71,7 +71,13 @@ func convertGeminiSchemaAt(raw json.RawMessage, path string) (json.RawMessage, e
 			if name == "TYPE_UNSPECIFIED" {
 				continue
 			}
+			// The official Google SDKs send the proto enum spelling
+			// (STRING), while others (the Vercel AI SDK among them)
+			// send ordinary JSON Schema (string) in the same member.
 			mapped, ok := geminiSchemaTypes[name]
+			if !ok {
+				mapped, ok = geminiSchemaTypes[strings.ToUpper(name)]
+			}
 			if !ok {
 				return nil, fmt.Errorf("%s has unsupported type %q", memberPath, name)
 			}

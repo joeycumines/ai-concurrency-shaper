@@ -471,7 +471,43 @@ ARG KILO_VERSION=7.8.40
 RUN set -eu; \
     bun-install --bun -p "@kilocode/cli@${KILO_VERSION}"; \
     chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    mkdir -p /home/agent/.config/kilo; \
+    chown agent:agent /home/agent/.config/kilo; \
     { kilo --version || kilocode --version; }
+# One provider per client dialect; each points at a shaper mount for a
+# different upstream dialect. The Anthropic and OpenAI-compatible SDKs append
+# their path to a base URL that already ends in /v1 (Google: /v1beta).
+COPY --chown=agent:agent --chmod=0600 <<'KILO_CONFIG_EOF' /home/agent/.config/kilo/kilo.json
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "provider": {
+    "kilo-messages": {
+      "npm": "@ai-sdk/anthropic",
+      "name": "kilo messages",
+      "options": {"baseURL": "http://shaper:8080/kilo-responses/v1", "apiKey": "test-key"},
+      "models": {"model-kilo-responses": {"name": "simulated"}}
+    },
+    "kilo-messages-chat": {
+      "npm": "@ai-sdk/anthropic",
+      "name": "kilo messages to chat",
+      "options": {"baseURL": "http://shaper:8080/kilo-chat/v1", "apiKey": "test-key"},
+      "models": {"model-kilo-chat": {"name": "simulated"}}
+    },
+    "kilo-gemini": {
+      "npm": "@ai-sdk/google",
+      "name": "kilo gemini",
+      "options": {"baseURL": "http://shaper:8080/kilo-messages/v1beta", "apiKey": "test-key"},
+      "models": {"model-kilo-messages": {"name": "simulated"}}
+    },
+    "kilo-chat": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "kilo chat",
+      "options": {"baseURL": "http://shaper:8080/kilo-chat/v1", "apiKey": "test-key"},
+      "models": {"model-kilo-chat": {"name": "simulated"}}
+    }
+  }
+}
+KILO_CONFIG_EOF
 
 FROM base AS qwen-code
 ARG QWEN_CODE_VERSION=0.29.9
