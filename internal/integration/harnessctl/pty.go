@@ -66,6 +66,7 @@ func (c *captured) waitFor(pattern *regexp.Regexp, timeout time.Duration) error 
 func runPTY(args []string) error {
 	fs := newFlagSet("pty")
 	target := fs.String("target", "", "agent container service name")
+	command := fs.String("cmd", "", "command to run in the PTY session (default: the agent login shell)")
 	scriptPath := fs.String("script", "", "JSON step script")
 	controlURL := fs.String("control", "", "simulator control base URL (default http://upstream:18081)")
 	globalTimeout := fs.Duration("timeout", 180*time.Second, "overall script timeout")
@@ -84,7 +85,7 @@ func runPTY(args []string) error {
 		return fmt.Errorf("parse script: %w", err)
 	}
 
-	sshCommand, err := sshArgs(true, *target, "")
+	sshCommand, err := sshArgs(true, *target, *command)
 	if err != nil {
 		return err
 	}
@@ -118,6 +119,18 @@ func runPTY(args []string) error {
 	base := simBase(*controlURL)
 	deadline := time.Now().Add(*globalTimeout)
 	stepTimings := make([]map[string]any, 0, len(script.Steps))
+	// A failed step still reports the captured transcript: the evidence is
+	// the point of the run.
+	reported := false
+	defer func() {
+		if reported {
+			return
+		}
+		writeJSON(os.Stdout, map[string]any{
+			"transcript": stripANSI(transcript.String()),
+			"steps":      stepTimings,
+		})
+	}()
 	for i, step := range script.Steps {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("script timed out before step %d", i+1)
@@ -185,6 +198,7 @@ func runPTY(args []string) error {
 		"transcript": stripANSI(transcript.String()),
 		"steps":      stepTimings,
 	})
+	reported = true
 	return nil
 }
 
