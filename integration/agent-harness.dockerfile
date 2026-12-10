@@ -271,7 +271,37 @@ RUN set -eu; \
     chmod -R a+rX /usr/local/bun /usr/local/bin; \
     opencode --version
 COPY --chown=agent:agent --chmod=0600 <<'OPENCODE_CONFIG_EOF' /home/agent/.config/opencode/opencode.json
-{"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled"}
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": false,
+  "share": "disabled",
+  "provider": {
+    "shaper-messages": {
+      "npm": "@ai-sdk/anthropic",
+      "name": "shaper messages",
+      "options": {"baseURL": "http://shaper:8080/opencode-messages/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-messages": {"name": "simulated"}}
+    },
+    "shaper-responses": {
+      "npm": "@ai-sdk/openai",
+      "name": "shaper responses",
+      "options": {"baseURL": "http://shaper:8080/opencode-responses/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-responses": {"name": "simulated"}}
+    },
+    "shaper-gemini": {
+      "npm": "@ai-sdk/google",
+      "name": "shaper gemini",
+      "options": {"baseURL": "http://shaper:8080/opencode-gemini/v1beta", "apiKey": "test-key"},
+      "models": {"model-opencode-gemini": {"name": "simulated"}}
+    },
+    "shaper-chat": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "shaper chat",
+      "options": {"baseURL": "http://shaper:8080/opencode-chat/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-chat": {"name": "simulated"}}
+    }
+  }
+}
 OPENCODE_CONFIG_EOF
 
 FROM base AS opencode-v1
@@ -285,7 +315,25 @@ RUN set -eu; \
     chmod -R a+rX /usr/local/bun /usr/local/bin; \
     opencode --version
 COPY --chown=agent:agent --chmod=0600 <<'OPENCODE_V1_CONFIG_EOF' /home/agent/.config/opencode/opencode.json
-{"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled"}
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": false,
+  "share": "disabled",
+  "provider": {
+    "shaper-messages": {
+      "npm": "@ai-sdk/anthropic",
+      "name": "shaper messages",
+      "options": {"baseURL": "http://shaper:8080/opencode-v1-messages/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-v1-messages": {"name": "simulated"}}
+    },
+    "shaper-responses": {
+      "npm": "@ai-sdk/openai",
+      "name": "shaper responses",
+      "options": {"baseURL": "http://shaper:8080/opencode-v1-responses/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-v1-responses": {"name": "simulated"}}
+    }
+  }
+}
 OPENCODE_V1_CONFIG_EOF
 
 # Copilot's native binary aborts on musl under Bun (Node-API symbols), and its

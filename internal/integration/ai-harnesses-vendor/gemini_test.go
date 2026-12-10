@@ -81,6 +81,6 @@ func checkVendorPin(t *testing.T, key string, result sshResult) {
 	got := vendorPin{exitOK: result.ExitCode == 0}
 	if got != want {
 		t.Errorf("PIN VENDOR %s exitOK=%v (pinned %v; exit %d stdout %q stderr %q)",
-			key, got.exitOK, want.exitOK, result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 500))
+			key, got.exitOK, want.exitOK, result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 3000))
 	}
 }
