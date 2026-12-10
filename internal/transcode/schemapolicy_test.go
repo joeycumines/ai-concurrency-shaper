@@ -381,7 +381,7 @@ func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 	}
 	// Nesting: wrap a leaf object in 11 property levels (root is level 1).
 	deep := `{"type":"object","properties":{"leaf":{"type":"string"}},"required":["leaf"],"additionalProperties":false}`
-	for i := 0; i < 11; i++ {
+	for range 11 {
 		deep = `{"type":"object","properties":{"n":` + deep + `},"required":["n"],"additionalProperties":false}`
 	}
 	scaleCases = append(scaleCases, struct {
@@ -392,7 +392,7 @@ func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 
 	// Properties: 5001 properties breach the 5000 cap.
 	var props, req strings.Builder
-	for i := 0; i < 5001; i++ {
+	for i := range 5001 {
 		name := "p" + strconv.Itoa(i)
 		if i > 0 {
 			props.WriteString(",")
