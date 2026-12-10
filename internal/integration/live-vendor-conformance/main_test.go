@@ -499,10 +499,15 @@ func redactCaptures(dir string) error {
 	if err := os.MkdirAll(redactedDir, 0o700); err != nil {
 		return err
 	}
+	counterPattern := regexp.MustCompile(`-(\d+)\.redacted\.json$`)
 	count := 0
 	for _, existing := range mustReadDir(redactedDir) {
+		match := counterPattern.FindStringSubmatch(existing)
+		if match == nil {
+			continue
+		}
 		var n int
-		if _, err := fmt.Sscanf(strings.TrimSuffix(strings.TrimSuffix(existing, ".redacted.json"), filepath.Ext(existing)), "%*[^-]-%d", &n); err == nil && n >= count {
+		if _, err := fmt.Sscanf(match[1], "%d", &n); err == nil && n >= count {
 			count = n + 1
 		}
 	}
@@ -552,14 +557,20 @@ func vendorFromCapture(doc any) string {
 func redactValue(value any, secrets []string, emailPattern *regexp.Regexp) any {
 	switch typed := value.(type) {
 	case map[string]any:
-		// A captured body stored base64 (non-UTF-8) is decoded, redacted as
-		// text, and re-encoded so no secret survives inside it.
+		// A captured body stored base64 (exactly when it is not valid UTF-8)
+		// is decoded, redacted byte-wise, and re-encoded so no secret
+		// survives inside it.
 		if encoded, ok := typed["base64"].(string); ok {
-			if decoded, err := base64.StdEncoding.DecodeString(encoded); err == nil && utf8.Valid(decoded) {
-				var nested any = string(decoded)
-				nested = redactValue(nested, secrets, emailPattern)
-				delete(typed, "base64")
-				typed["text"] = nested
+			if decoded, err := base64.StdEncoding.DecodeString(encoded); err == nil {
+				for _, secret := range secrets {
+					decoded = bytes.ReplaceAll(decoded, []byte(secret), []byte("REDACTED"))
+				}
+				if utf8.Valid(decoded) {
+					var nested any = string(decoded)
+					nested = redactValue(nested, secrets, emailPattern)
+					decoded = []byte(nested.(string))
+				}
+				typed["base64"] = base64.StdEncoding.EncodeToString(decoded)
 			}
 		}
 		out := make(map[string]any, len(typed))

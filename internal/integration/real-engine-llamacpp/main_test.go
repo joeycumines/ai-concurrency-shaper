@@ -186,7 +186,7 @@ func parseJSONAnswer(t *testing.T, dialect clientDialect, body []byte) answer {
 			}
 		}
 		out.hasUsage = len(doc.Usage) > 0 && string(doc.Usage) != "null"
-		out.valid = true
+		out.valid = doc.Content != nil
 	case dialectResponses:
 		var doc struct {
 			Object string `json:"object"`
@@ -289,6 +289,9 @@ func parseStreamAnswer(t *testing.T, dialect clientDialect, body []byte) answer 
 				if payload.Delta.Type == "text_delta" {
 					out.text += payload.Delta.Text
 				}
+				if payload.Delta.Type == "thinking_delta" {
+					out.hasReasoning = true
+				}
 			}
 			if event.Event == "error" {
 				out.valid = false
@@ -315,7 +318,8 @@ func parseStreamAnswer(t *testing.T, dialect clientDialect, body []byte) answer 
 				Candidates []struct {
 					Content struct {
 						Parts []struct {
-							Text *string `json:"text"`
+							Text    *string `json:"text"`
+							Thought *bool   `json:"thought"`
 						} `json:"parts"`
 					} `json:"content"`
 					FinishReason *string `json:"finishReason"`
@@ -335,6 +339,9 @@ func parseStreamAnswer(t *testing.T, dialect clientDialect, body []byte) answer 
 				for _, part := range candidate.Content.Parts {
 					if part.Text != nil {
 						out.text += *part.Text
+					}
+					if part.Thought != nil && *part.Thought {
+						out.hasReasoning = true
 					}
 				}
 			}
@@ -468,7 +475,8 @@ func TestRealEngineTranscoding(t *testing.T) {
 					return
 				}
 				switch key {
-				case "messages_to_chat_deepseek/json", "messages_to_chat_legacy/json":
+				case "messages_to_chat_deepseek/json", "messages_to_chat_legacy/json",
+					"messages_to_chat_deepseek/stream", "messages_to_chat_legacy/stream":
 					// Qwen3 always reasons in thinking mode; the engine's
 					// reasoning must reach the Messages client as a thinking
 					// block rather than being merged into visible text.

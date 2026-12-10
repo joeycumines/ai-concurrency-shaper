@@ -24,7 +24,17 @@ include:
   - integration/shaper-compose-include.yaml
 
 services:
+  captures-init:
+    image: alpine:3.25
+    user: "0:0"
+    command: ["chmod", "0777", "/captures"]
+    volumes:
+      - ./integration/manual/captures:/captures
+
   shaper:
+    depends_on:
+      captures-init:
+        condition: service_completed_successfully
     environment:
       - LIVE_ANTHROPIC_KEY=${LIVE_ANTHROPIC_KEY:-placeholder}
       - LIVE_OPENAI_KEY=${LIVE_OPENAI_KEY:-placeholder}
@@ -160,5 +170,7 @@ services:
     volumes:
       - ./integration/manual/captures:/captures
     depends_on:
+      captures-init:
+        condition: service_completed_successfully
       shaper:
         condition: service_started
