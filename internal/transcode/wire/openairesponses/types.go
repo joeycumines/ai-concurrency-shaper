@@ -93,13 +93,9 @@ func (t Tool) Validate() error {
 				Message: "function tool cannot carry nested tools (they belong to namespace tools)",
 			}
 		}
-		if !t.Strict.Present || t.Strict.Null {
-			return &wire.DecodeError{
-				Kind:    wire.DecodeMissingRequired,
-				Path:    "tools[].strict",
-				Message: "responses function tool requires an explicit strict value",
-			}
-		}
+		// strict is optional in the published schema (OpenAI defaults an
+		// omitted value to false), and real SDKs omit it, so absence is
+		// admitted here; the render layer decides how to express it.
 		return nil
 	default:
 		// Built-in tools (web_search, file_search, code_interpreter,

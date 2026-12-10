@@ -2321,11 +2321,11 @@ func TestHandlerInternalErrorSanitized(t *testing.T) {
 	)
 }
 
-// TestHandlerResponsesRequestMissingToolStrictRejected proves the pinned
-// strict requirement end to end: a Responses client request whose tool
-// entries omit strict is rejected client-dialect (400) BEFORE any upstream
-// request is made.
-func TestHandlerResponsesRequestMissingToolStrictRejected(t *testing.T) {
+// TestHandlerResponsesRequestMissingToolStrictAccepted proves a Responses
+// client request whose tool entries omit strict is served, not rejected: the
+// vendor schema makes strict optional (defaulting to false), and a Chat
+// upstream has no strict field to carry it in.
+func TestHandlerResponsesRequestMissingToolStrictAccepted(t *testing.T) {
 	mapping := responsesMapping(t)
 	mapping.ModelMap = ModelMap{AllowIdentity: true}
 	mapping.LossPolicy = StrictLossPolicy()
@@ -2343,10 +2343,24 @@ func TestHandlerResponsesRequestMissingToolStrictRejected(t *testing.T) {
 		},
 		func(req *http.Request) (*http.Response, error) {
 			upstreamCalls++
-			t.Fatal("upstream must never be reached for a malformed request")
-			return nil, nil
+			body, _ := io.ReadAll(req.Body)
+			var chat ChatRequest
+			if err := strictDecode(body, &chat); err != nil {
+				t.Fatalf("upstream request: %v\n%s", err, body)
+			}
+			if len(chat.Tools) != 1 || chat.Tools[0].Function == nil || chat.Tools[0].Function.Name != "f" {
+				t.Fatalf("tool not forwarded: %s", body)
+			}
+			if chat.Tools[0].Function.Strict != nil {
+				t.Fatalf("chat upstream received a strict value: %s", body)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(testcorpus.ChatCompletionsResponseJSON())),
+			}, nil
 		},
-		func(Outcome) {},
+		nil,
 	)
 	req := httptest.NewRequest(
 		http.MethodPost,
@@ -2359,14 +2373,11 @@ func TestHandlerResponsesRequestMissingToolStrictRejected(t *testing.T) {
 	)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	if upstreamCalls != 0 {
-		t.Fatalf("upstream calls = %d, want 0", upstreamCalls)
-	}
-	if !strings.Contains(rec.Body.String(), "strict") {
-		t.Fatalf("error body does not name strict: %s", rec.Body.String())
+	if upstreamCalls != 1 {
+		t.Fatalf("upstream calls = %d, want 1", upstreamCalls)
 	}
 }
 

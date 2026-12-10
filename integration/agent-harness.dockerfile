@@ -391,7 +391,48 @@ ARG PI_VERSION=1.9.0
 RUN set -eu; \
     bun-install --bun -p "@earendil-works/pi-coding-agent@${PI_VERSION}"; \
     chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    mkdir -p /home/agent/.pi/agent; \
+    chown -R agent:agent /home/agent/.pi; \
     pi --version
+# One provider per client dialect; each points at a shaper mount for a
+# different upstream dialect (base URLs match the bundled provider defaults).
+COPY --chown=agent:agent --chmod=0600 <<'PI_MODELS_EOF' /home/agent/.pi/agent/models.json
+{
+  "providers": {
+    "pi-messages": {
+      "name": "pi messages",
+      "baseUrl": "http://shaper:8080/pi-gemini",
+      "apiKey": "test-key",
+      "api": "anthropic-messages",
+      "models": [{"id": "model-pi-gemini", "name": "simulated", "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]
+    },
+    "pi-responses": {
+      "name": "pi responses",
+      "baseUrl": "http://shaper:8080/pi-interactions/v1",
+      "apiKey": "test-key",
+      "api": "openai-responses",
+      "models": [{"id": "model-pi-interactions", "name": "simulated", "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]
+    },
+    "pi-gemini": {
+      "name": "pi gemini",
+      "baseUrl": "http://shaper:8080/pi-messages/v1beta",
+      "apiKey": "test-key",
+      "api": "google-generative-ai",
+      "models": [{"id": "model-pi-messages", "name": "simulated", "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]
+    },
+    "pi-chat": {
+      "name": "pi chat",
+      "baseUrl": "http://shaper:8080/pi-chat/v1",
+      "apiKey": "test-key",
+      "api": "openai-completions",
+      "models": [{"id": "model-pi-chat", "name": "simulated", "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]
+    }
+  }
+}
+PI_MODELS_EOF
+COPY --chown=agent:agent --chmod=0600 <<'PI_SETTINGS_EOF' /home/agent/.pi/agent/settings.json
+{"enableAnalytics": false}
+PI_SETTINGS_EOF
 
 # OBSERVED: droid's native binary is glibc-linked (its ELF interpreter is
 # /lib/ld-linux-aarch64.so.1, absent on musl), so this target uses base-glibc.
@@ -401,6 +442,21 @@ RUN set -eu; \
     bun-install --bun --trust droid -p "droid@${DROID_VERSION}"; \
     chmod -R a+rX /usr/local/bun /usr/local/bin /usr/local/lib/node_modules; \
     droid --version
+# The anthropic provider takes a bare host (droid appends /v1/messages); the
+# openai and generic-chat-completion-api providers take a URL ending in /v1
+# (they send Responses and Chat Completions respectively).
+COPY --chown=agent:agent --chmod=0600 <<'DROID_SETTINGS_EOF' /home/agent/.factory/settings.json
+{
+  "customModels": [
+    {"model": "model-droid-responses", "displayName": "shaper responses", "baseUrl": "http://shaper:8080/droid-responses", "apiKey": "test-key", "provider": "anthropic", "maxOutputTokens": 1024},
+    {"model": "model-droid-gemini", "displayName": "shaper gemini", "baseUrl": "http://shaper:8080/droid-gemini", "apiKey": "test-key", "provider": "anthropic", "maxOutputTokens": 1024},
+    {"model": "model-droid-chat", "displayName": "shaper chat", "baseUrl": "http://shaper:8080/droid-chat", "apiKey": "test-key", "provider": "anthropic", "maxOutputTokens": 1024},
+    {"model": "model-droid-messages", "displayName": "shaper messages", "baseUrl": "http://shaper:8080/droid-messages/v1", "apiKey": "test-key", "provider": "openai", "maxOutputTokens": 1024},
+    {"model": "model-droid-interactions", "displayName": "shaper interactions", "baseUrl": "http://shaper:8080/droid-interactions/v1", "apiKey": "test-key", "provider": "openai", "maxOutputTokens": 1024},
+    {"model": "model-droid-chat", "displayName": "shaper chat native", "baseUrl": "http://shaper:8080/droid-chat/v1", "apiKey": "test-key", "provider": "generic-chat-completion-api", "maxOutputTokens": 1024}
+  ]
+}
+DROID_SETTINGS_EOF
 
 # OBSERVED: cline's native binary is glibc-linked, so this target uses base-glibc.
 FROM base-glibc AS cline
@@ -442,7 +498,20 @@ RUN set -eu; \
     rm -f /usr/local/bin/cn; \
     printf '#!/bin/sh\nexec /usr/local/bin/bun /usr/local/bun/install/global/node_modules/@continuedev/cli/dist/cn.js "$@"\n' > /usr/local/bin/cn; \
     chmod 0755 /usr/local/bin/cn; \
+    mkdir -p /home/agent/.continue; \
+    chown agent:agent /home/agent/.continue; \
     cn --version
+COPY --chown=agent:agent --chmod=0600 <<'CONTINUE_CONFIG_EOF' /home/agent/.continue/config.yaml
+name: shaper
+version: 1.0.0
+schema: v1
+models:
+  - name: shaper-chat
+    provider: openai
+    model: model-continue-cli-chat
+    apiBase: http://shaper:8080/continue-cli-chat/v1
+    apiKey: test-key
+CONTINUE_CONFIG_EOF
 
 FROM base-glibc-python AS aider
 ARG AIDER_VERSION=0.86.2

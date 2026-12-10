@@ -43,16 +43,22 @@ func TestWireDecodeSixCategoriesClientRequest(t *testing.T) {
 		})
 	}
 
-	// Contradictory union: a tool missing its required strict is a
-	// malformed request, and a chat message carrying another role's fields
-	// is a contradictory union.
+	// Contradictory union: a namespace tool carrying strict is malformed (the
+	// strict contract applies to function tools), and a function tool without
+	// strict is valid because the vendor schema makes it optional.
+	if _, _, err := DecodeResponsesRequest(
+		[]byte(`{"model":"m","input":"hi","tools":[{"type":"namespace","name":"ns","tools":[{"type":"function","name":"f"}],"strict":true}]}`),
+		StrictLossPolicy(),
+	); err == nil {
+		t.Fatal("expected namespace-strict rejection")
+	} else {
+		assertWireDecodeKind(t, err, wire.DecodeContradictoryUnion)
+	}
 	if _, _, err := DecodeResponsesRequest(
 		[]byte(`{"model":"m","input":"hi","tools":[{"type":"function","name":"f"}]}`),
 		StrictLossPolicy(),
-	); err == nil {
-		t.Fatal("expected missing-strict rejection")
-	} else {
-		assertWireDecodeKind(t, err, wire.DecodeMissingRequired)
+	); err != nil {
+		t.Fatalf("function tool without strict rejected: %v", err)
 	}
 }
 

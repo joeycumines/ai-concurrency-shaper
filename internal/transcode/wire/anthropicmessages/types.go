@@ -126,6 +126,12 @@ type Tool struct {
 	// server-side tool search, which no transcoded target has, so the tool is
 	// rendered eagerly and the decode path records one deduped note.
 	DeferLoading *bool `json:"defer_loading,omitempty"`
+
+	// EagerInputStreaming is the Anthropic fine-grained tool streaming hint
+	// real SDKs set on tool definitions. No transcoded target streams tool
+	// inputs, so the decode path records one deduped note when it asks for
+	// eager streaming.
+	EagerInputStreaming *bool `json:"eager_input_streaming,omitempty"`
 }
 
 // IsClientFunction recognizes the official optional "custom" discriminator
@@ -155,22 +161,24 @@ func (t *Tool) UnmarshalJSON(data []byte) error {
 	}
 	if (Tool{Type: typeName}).IsClientFunction() {
 		var function struct {
-			Type         *string         `json:"type"`
-			Name         string          `json:"name"`
-			Description  *string         `json:"description,omitempty"`
-			InputSchema  json.RawMessage `json:"input_schema,omitempty"`
-			CacheControl any             `json:"cache_control,omitempty"`
-			DeferLoading *bool           `json:"defer_loading,omitempty"`
+			Type                *string         `json:"type"`
+			Name                string          `json:"name"`
+			Description         *string         `json:"description,omitempty"`
+			InputSchema         json.RawMessage `json:"input_schema,omitempty"`
+			CacheControl        any             `json:"cache_control,omitempty"`
+			DeferLoading        *bool           `json:"defer_loading,omitempty"`
+			EagerInputStreaming *bool           `json:"eager_input_streaming,omitempty"`
 		}
 		if err := wire.Decode(data, &function); err != nil {
 			return err
 		}
 		*t = Tool{
-			Name:         function.Name,
-			Description:  function.Description,
-			InputSchema:  function.InputSchema,
-			CacheControl: function.CacheControl,
-			DeferLoading: function.DeferLoading,
+			Name:                function.Name,
+			Description:         function.Description,
+			InputSchema:         function.InputSchema,
+			CacheControl:        function.CacheControl,
+			DeferLoading:        function.DeferLoading,
+			EagerInputStreaming: function.EagerInputStreaming,
 		}
 		if function.Type != nil {
 			t.Type = *function.Type

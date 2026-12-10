@@ -6,7 +6,6 @@ package integration
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -85,15 +84,6 @@ type simRequest struct {
 	BodyBase64 string            `json:"bodyBase64"`
 	Verdict    string            `json:"verdict"`
 	Rejection  string            `json:"rejection"`
-}
-
-func (r simRequest) body(t *testing.T) []byte {
-	t.Helper()
-	data, err := base64.StdEncoding.DecodeString(r.BodyBase64)
-	if err != nil {
-		t.Fatalf("decode recorded request body: %v", err)
-	}
-	return data
 }
 
 func simReset(t *testing.T) {

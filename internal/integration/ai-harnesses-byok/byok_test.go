@@ -28,6 +28,72 @@ var byokTargets = []byokTarget{
 		profile: "chat-deepseek-kimi-strict",
 		command: `OPENAI_API_BASE=http://shaper:8080/aider-chat/v1 OPENAI_API_KEY=test-key LITELLM_LOCAL_MODEL_COST_MAP=True aider --model openai/model-aider-chat --message "Say hello" --no-check-update --analytics-disable --yes-always --no-auto-commits --no-show-model-warnings`,
 	},
+	{
+		name:    "continue-cli/native_chat",
+		service: "continue-cli",
+		profile: "chat-deepseek-kimi-strict",
+		command: `cn -p "Say hello" --config /home/agent/.continue/config.yaml`,
+	},
+	{
+		name:    "pi/messages_gemini",
+		service: "pi",
+		profile: "gemini-gc-strict-v4",
+		command: `pi -p --offline --no-approve --provider pi-messages --model model-pi-gemini "Say hello"`,
+	},
+	{
+		name:    "pi/responses_interactions",
+		service: "pi",
+		profile: "gemini-interactions-cloud",
+		command: `pi -p --offline --no-approve --provider pi-responses --model model-pi-interactions "Say hello"`,
+	},
+	{
+		name:    "pi/gemini_messages",
+		service: "pi",
+		profile: "anthropic-fable-strict",
+		command: `pi -p --offline --no-approve --provider pi-gemini --model model-pi-messages "Say hello"`,
+	},
+	{
+		name:    "pi/chat_native",
+		service: "pi",
+		profile: "chat-deepseek-kimi-strict",
+		command: `pi -p --offline --no-approve --provider pi-chat --model model-pi-chat "Say hello"`,
+	},
+	{
+		name:    "droid/messages_responses",
+		service: "droid",
+		profile: "responses-openai-gpt62-strict",
+		command: `droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-responses "Say hello"`,
+	},
+	{
+		name:    "droid/messages_gemini",
+		service: "droid",
+		profile: "gemini-gc-strict-v4",
+		command: `droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-gemini "Say hello"`,
+	},
+	{
+		name:    "droid/messages_chat",
+		service: "droid",
+		profile: "chat-deepseek-kimi-strict",
+		command: `droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-chat "Say hello"`,
+	},
+	{
+		name:    "droid/responses_messages",
+		service: "droid",
+		profile: "anthropic-fable-strict",
+		command: `droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-messages "Say hello"`,
+	},
+	{
+		name:    "droid/responses_interactions",
+		service: "droid",
+		profile: "gemini-interactions-cloud",
+		command: `droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-interactions "Say hello"`,
+	},
+	{
+		name:    "droid/chat_native",
+		service: "droid",
+		profile: "chat-vllm-modern",
+		command: `droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-chat "Say hello"`,
+	},
 }
 
 // byokPin is the pinned CURRENT behaviour of one direction.
@@ -55,6 +121,12 @@ func TestBYOKHeadless(t *testing.T) {
 			simReset(t)
 			simScript(t, target.profile, []map[string]any{{"text": "byok answer"}})
 			result := sshRun(t, target.service, `cd /workspace && `+target.command, 240*time.Second)
+			requests := simRequests(t, target.profile)
+			if len(requests) == 0 {
+				t.Errorf("no upstream request reached %s", target.profile)
+			} else if last := requests[len(requests)-1]; last.Verdict != "accepted" {
+				t.Errorf("upstream rejected the request: %s %s", last.Verdict, truncate(last.Rejection, 400))
+			}
 			want := expectByok(target.name)
 			got := byokPin{exitOK: result.ExitCode == 0}
 			if got != want {

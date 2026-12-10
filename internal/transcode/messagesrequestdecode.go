@@ -137,6 +137,7 @@ func DecodeMessagesRequest(
 		}
 	}
 	deferNoted := false
+	eagerNoted := false
 	noteToolHints := func(tool anthropicmessages.Tool) error {
 		if tool.CacheControl != nil {
 			if err := noteCacheControl(); err != nil {
@@ -149,6 +150,16 @@ func DecodeMessagesRequest(
 				FeatureAnthropicControls,
 				"tools[].defer_loading",
 				"deferred tool loading needs Anthropic server-side tool search; deferred tools are sent eagerly",
+			); err != nil {
+				return err
+			}
+		}
+		if tool.EagerInputStreaming != nil && *tool.EagerInputStreaming && !eagerNoted {
+			eagerNoted = true
+			if err := result.Report.Note(
+				FeatureAnthropicControls,
+				"tools[].eager_input_streaming",
+				"fine-grained tool input streaming has no representation in the target; the tool is sent without it",
 			); err != nil {
 				return err
 			}
