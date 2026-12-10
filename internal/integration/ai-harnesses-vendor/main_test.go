@@ -183,7 +183,9 @@ func activeSessions(t *testing.T) float64 {
 	var total float64
 	for _, sample := range samples {
 		var value float64
-		fmt.Sscanf(sample.Value, "%g", &value)
+		if _, err := fmt.Sscanf(sample.Value, "%g", &value); err != nil {
+			t.Fatalf("unparsable shaper_active sample %q: %v", sample.Value, err)
+		}
 		total += value
 	}
 	return total

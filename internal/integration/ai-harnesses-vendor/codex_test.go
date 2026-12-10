@@ -30,7 +30,7 @@ func TestCodexHeadless(t *testing.T) {
 		if len(requests) == 0 {
 			t.Fatalf("no upstream request recorded (stdout %q stderr %q)", result.Stdout, result.Stderr)
 		}
-		if !strings.Contains(string(requests[0].body(t)), `"model":"wire-responses"`) {
+		if !strings.Contains(string(requests[0].body(t)), `"model":"wire-codex-responses"`) {
 			t.Errorf("upstream request did not carry the resolved wire model: %s", truncate(string(requests[0].body(t)), 600))
 		}
 		resume := sshRun(t, "codex",
@@ -39,8 +39,11 @@ func TestCodexHeadless(t *testing.T) {
 		if resume.ExitCode != 0 {
 			t.Fatalf("codex resume exited %d: stdout %q stderr %q", resume.ExitCode, resume.Stdout, resume.Stderr)
 		}
-		if requests := simRequests(t, "responses-openai-gpt62-strict"); len(requests) < 2 {
+		requests = simRequests(t, "responses-openai-gpt62-strict")
+		if len(requests) < 2 {
 			t.Errorf("the resumed turn did not reach the upstream (%d requests)", len(requests))
+		} else if !strings.Contains(string(requests[1].body(t)), "Say hello") {
+			t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[1].body(t)), 1200))
 		}
 	})
 

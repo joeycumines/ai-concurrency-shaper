@@ -35,8 +35,10 @@ var ptyTargets = []ptyTarget{
 		profile: "responses-openai-gpt62-strict",
 		command: `cd /workspace && OPENAI_API_KEY=test-key codex -c model_providers.shaper.base_url="http://shaper:8080/codex-responses/v1" -m model-codex-responses`,
 		marker:  "›",
-		// The TUI does not submit the scripted keystrokes, so no held stream
-		// is ever produced for this target.
+		// OBSERVED: the Codex TUI never submits the prompt under scripted PTY
+		// input (no upstream request is recorded), with either a single write
+		// or split text/Enter writes and with approval/sandbox overrides. The
+		// pinned baseline records that; a later milestone can flip it.
 		expectFollowUp: false,
 	},
 }
@@ -56,9 +58,11 @@ func TestCLIPTYFollowUp(t *testing.T) {
 			script := map[string]any{"steps": []map[string]any{
 				{"expect": target.marker, "timeout": "120s"},
 				{"sleep": "1500ms"},
-				{"send": "Tell me a long story\r"},
+				{"send": "Tell me a long story"},
+				{"send": "\r"},
 				{"simWaitHeld": target.profile, "timeout": "60s"},
-				{"send": "Now make it shorter\r"},
+				{"send": "Now make it shorter"},
+				{"send": "\r"},
 				{"simRelease": target.profile},
 				{"sleep": "8000ms"},
 				{"ctrlc": true},

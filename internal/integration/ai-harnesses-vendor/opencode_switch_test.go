@@ -17,7 +17,7 @@ var noRestorePins = map[string]bool{
 // restores it on return.
 func TestOpencodeModelSwitch(t *testing.T) {
 	simReset(t)
-	const origin = "anthropic-fable-strict"
+	const origin = "responses-openai-gpt62-strict"
 	const middle = "chat-deepseek-kimi-strict"
 	simScript(t, origin, []map[string]any{
 		{"thinking": map[string]any{"text": "origin thought"}, "text": "origin answer"},
@@ -26,7 +26,7 @@ func TestOpencodeModelSwitch(t *testing.T) {
 	simScript(t, middle, []map[string]any{{"text": "middle answer"}})
 
 	first := sshRun(t, "opencode",
-		`cd /workspace && opencode run --standalone --auto -m shaper-messages/model-opencode-messages "Start at the origin."`,
+		`cd /workspace && opencode run --standalone --auto -m shaper-messages-responses/model-opencode-responses "Start at the origin."`,
 		180*time.Second)
 	checkVendorPin(t, "opencode/model_switch_origin", first)
 	if first.ExitCode != 0 {
@@ -42,7 +42,7 @@ func TestOpencodeModelSwitch(t *testing.T) {
 	}
 
 	third := sshRun(t, "opencode",
-		`cd /workspace && opencode run --standalone --auto -c -m shaper-messages/model-opencode-messages "Return to the origin."`,
+		`cd /workspace && opencode run --standalone --auto -c -m shaper-messages-responses/model-opencode-responses "Return to the origin."`,
 		180*time.Second)
 	checkVendorPin(t, "opencode/model_switch_return", third)
 

@@ -28,7 +28,7 @@ func TestClaudeCodeHeadless(t *testing.T) {
 		t.Fatalf("no upstream request was recorded (stdout %q stderr %q)", result.Stdout, result.Stderr)
 	}
 	first := string(requests[0].body(t))
-	if !strings.Contains(first, `"model":"wire-messages"`) {
+	if !strings.Contains(first, `"model":"wire-claude-code-messages"`) {
 		t.Errorf("upstream request did not carry the resolved wire model: %s", truncate(first, 800))
 	}
 	if requests[0].Verdict != "accepted" {
@@ -42,8 +42,11 @@ func TestClaudeCodeHeadless(t *testing.T) {
 	if second.ExitCode != 0 {
 		t.Fatalf("claude (continue) exited %d: stdout %q stderr %q", second.ExitCode, second.Stdout, second.Stderr)
 	}
-	if requests := simRequests(t, "anthropic-fable-strict"); len(requests) < 2 {
+	requests = simRequests(t, "anthropic-fable-strict")
+	if len(requests) < 2 {
 		t.Errorf("the resumed turn did not reach the upstream (%d requests)", len(requests))
+	} else if !strings.Contains(string(requests[1].body(t)), "Say hello") {
+		t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[1].body(t)), 1200))
 	}
 }
 

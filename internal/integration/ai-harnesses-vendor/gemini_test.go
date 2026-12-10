@@ -62,13 +62,19 @@ func TestGeminiCLIHeadless(t *testing.T) {
 			t.Fatalf("no upstream request recorded (stdout %q stderr %q)", result.Stdout, result.Stderr)
 		}
 		// Gemini carries the model in the path, not the body.
-		if !strings.Contains(requests[0].Path, "wire-gemini") {
+		if !strings.Contains(requests[0].Path, "wire-gemini-cli-gemini") {
 			t.Errorf("upstream path did not carry the resolved model: %s", requests[0].Path)
 		}
 		second := sshRun(t, "gemini-cli",
-			`cd /workspace && `+geminiEnv("gemini")+` gemini -p "Continue" -m model-gemini-cli-gemini -y`,
+			`cd /workspace && `+geminiEnv("gemini")+` gemini -p "Continue" -m model-gemini-cli-gemini -y -r latest`,
 			150*time.Second)
 		checkVendorPin(t, "gemini-cli/native_gemini_second", second)
+		requests = simRequests(t, "gemini-gc-strict-v4")
+		if len(requests) < 2 {
+			t.Errorf("the resumed turn did not reach the upstream (%d requests)", len(requests))
+		} else if !strings.Contains(string(requests[1].body(t)), "Say hello") {
+			t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[1].body(t)), 1200))
+		}
 	})
 
 	t.Run("cross_messages", func(t *testing.T) {

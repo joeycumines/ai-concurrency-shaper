@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,8 +29,11 @@ func TestOpencodeHeadless(t *testing.T) {
 			`cd /workspace && opencode run --standalone --print-logs --log-level debug --auto -c -m shaper-messages/model-opencode-messages "Continue"`,
 			180*time.Second)
 		checkVendorPin(t, "opencode/messages_second", second)
-		if requests := simRequests(t, "anthropic-fable-strict"); len(requests) < 2 {
+		requests := simRequests(t, "anthropic-fable-strict")
+		if len(requests) < 2 {
 			t.Errorf("the resumed turn did not reach the upstream (%d requests)", len(requests))
+		} else if !strings.Contains(string(requests[1].body(t)), "Say hello") {
+			t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[1].body(t)), 1200))
 		}
 	})
 

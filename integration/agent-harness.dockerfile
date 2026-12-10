@@ -288,6 +288,12 @@ COPY --chown=agent:agent --chmod=0600 <<'OPENCODE_CONFIG_EOF' /home/agent/.confi
       "options": {"baseURL": "http://shaper:8080/opencode-responses/v1", "apiKey": "test-key"},
       "models": {"model-opencode-responses": {"name": "simulated"}}
     },
+    "shaper-messages-responses": {
+      "npm": "@ai-sdk/anthropic",
+      "name": "shaper messages to responses",
+      "options": {"baseURL": "http://shaper:8080/opencode-responses/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-responses": {"name": "simulated"}}
+    },
     "shaper-gemini": {
       "npm": "@ai-sdk/google",
       "name": "shaper gemini",

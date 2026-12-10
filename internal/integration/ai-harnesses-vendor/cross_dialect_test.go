@@ -55,8 +55,8 @@ var crossTargets = []crossTarget{
 	{
 		name:    "copilot_to_gemini",
 		service: "copilot",
-		profile: "gemini-gc-strict-v4",
-		command: `COPILOT_PROVIDER_TYPE=google COPILOT_PROVIDER_BASE_URL=http://shaper:8080/copilot-gemini COPILOT_PROVIDER_API_KEY=test-key copilot -p "Say hello" --model model-copilot-gemini --allow-all-tools`,
+		profile: "gemini-interactions-cloud",
+		command: `COPILOT_PROVIDER_TYPE=google COPILOT_PROVIDER_BASE_URL=http://shaper:8080/copilot-google COPILOT_PROVIDER_API_KEY=test-key copilot -p "Say hello" --model model-copilot-google --allow-all-tools`,
 	},
 }
 

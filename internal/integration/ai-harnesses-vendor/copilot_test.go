@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,8 +19,19 @@ func TestCopilotHeadless(t *testing.T) {
 		if result.ExitCode != 0 {
 			return
 		}
-		if requests := simRequests(t, "anthropic-fable-strict"); len(requests) == 0 {
+		requests := simRequests(t, "anthropic-fable-strict")
+		if len(requests) == 0 {
 			t.Fatalf("no upstream request recorded (stdout %q stderr %q)", result.Stdout, result.Stderr)
+		}
+		second := sshRun(t, "copilot",
+			`cd /workspace && COPILOT_PROVIDER_TYPE=anthropic COPILOT_PROVIDER_BASE_URL=http://shaper:8080/copilot-messages COPILOT_PROVIDER_API_KEY=test-key copilot -p "Continue" --resume --model model-copilot-messages --allow-all-tools`,
+			180*time.Second)
+		checkVendorPin(t, "copilot/anthropic_provider_second", second)
+		requests = simRequests(t, "anthropic-fable-strict")
+		if len(requests) < 2 {
+			t.Errorf("the resumed turn did not reach the upstream (%d requests)", len(requests))
+		} else if !strings.Contains(string(requests[1].body(t)), "Say hello") {
+			t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[1].body(t)), 1200))
 		}
 	})
 
