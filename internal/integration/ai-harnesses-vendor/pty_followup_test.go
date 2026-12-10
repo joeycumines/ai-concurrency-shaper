@@ -1,0 +1,113 @@
+package integration
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// ptyTarget is one CLI's interactive steering recipe.
+type ptyTarget struct {
+	name    string
+	service string
+	profile string
+	command string
+	marker  string // the TUI prompt marker
+	// expectFollowUp is false when the TUI does not accept a scripted
+	// mid-turn follow-up under the pre-rework proxy (a pinned baseline fact).
+	expectFollowUp bool
+}
+
+var ptyTargets = []ptyTarget{
+	{
+		name:           "claude-code",
+		service:        "claude-code",
+		profile:        "anthropic-fable-strict",
+		command:        `cd /workspace && ANTHROPIC_BASE_URL=http://shaper:8080/claude-code-messages claude --model model-claude-code-messages`,
+		marker:         "❯",
+		expectFollowUp: true,
+	},
+	{
+		name:    "codex",
+		service: "codex",
+		profile: "responses-openai-gpt62-strict",
+		command: `cd /workspace && OPENAI_API_KEY=test-key codex -c model_providers.shaper.base_url="http://shaper:8080/codex-responses/v1" -m model-codex-responses`,
+		marker:  "›",
+		// The TUI does not submit the scripted keystrokes, so no held stream
+		// is ever produced for this target.
+		expectFollowUp: false,
+	},
+}
+
+// TestCLIPTYFollowUp proves mid-turn steering: while the simulator holds the
+// stream, a follow-up typed into the interactive TUI is delivered to a later
+// upstream request.
+func TestCLIPTYFollowUp(t *testing.T) {
+	for _, target := range ptyTargets {
+		target := target
+		t.Run(target.name, func(t *testing.T) {
+			simReset(t)
+			simScript(t, target.profile, []map[string]any{
+				{"text": "held first answer", "holdAfterChunk": 1},
+				{"text": "follow-up answer"},
+			})
+			script := map[string]any{"steps": []map[string]any{
+				{"expect": target.marker, "timeout": "120s"},
+				{"sleep": "1500ms"},
+				{"send": "Tell me a long story\r"},
+				{"simWaitHeld": target.profile, "timeout": "60s"},
+				{"send": "Now make it shorter\r"},
+				{"simRelease": target.profile},
+				{"sleep": "8000ms"},
+				{"ctrlc": true},
+				{"ctrlc": true},
+				{"sleep": "500ms"},
+			}}
+			encoded, err := json.Marshal(script)
+			if err != nil {
+				t.Fatalf("marshal script: %v", err)
+			}
+			path := filepath.Join(t.TempDir(), "pty.json")
+			if err := os.WriteFile(path, encoded, 0o600); err != nil {
+				t.Fatalf("write script: %v", err)
+			}
+			stdout, ptyErr := runHarnessctlOutput("pty",
+				"-target", target.service,
+				"-cmd", target.command,
+				"-script", path,
+				"-timeout", "240s",
+			)
+			if !target.expectFollowUp {
+				if ptyErr == nil {
+					t.Errorf("PIN VENDOR %s/pty_followup delivered=true (pinned false)", target.name)
+				} else {
+					t.Logf("pinned: the %s TUI did not accept a mid-turn follow-up: %v", target.name, ptyErr)
+				}
+				return
+			}
+			if ptyErr != nil {
+				t.Fatalf("pty: %v", ptyErr)
+			}
+			var transcript struct {
+				Transcript string `json:"transcript"`
+			}
+			if err := json.Unmarshal(stdout, &transcript); err != nil {
+				t.Fatalf("decode pty output: %v (%s)", err, truncate(string(stdout), 600))
+			}
+			requests := simRequests(t, target.profile)
+			delivered := false
+			for _, request := range requests[1:] {
+				if strings.Contains(string(request.body(t)), "make it shorter") {
+					delivered = true
+					break
+				}
+			}
+			if !delivered {
+				t.Errorf("no upstream request after the first carries the mid-turn follow-up (%d requests; transcript %s)",
+					len(requests), truncate(transcript.Transcript, 1200))
+			}
+		})
+	}
+}
