@@ -85,9 +85,10 @@ func TestCLIPTYFollowUp(t *testing.T) {
 			)
 			if !target.expectFollowUp {
 				if ptyErr == nil {
-					t.Errorf("PIN VENDOR %s/pty_followup delivered=true (pinned false)", target.name)
-				} else {
-					t.Logf("pinned: the %s TUI did not accept a mid-turn follow-up: %v", target.name, ptyErr)
+					t.Errorf("PIN VENDOR %s/pty_followup submitted=true (pinned false)", target.name)
+				}
+				if requests := simRequests(t, target.profile); len(requests) > 0 {
+					t.Errorf("PIN VENDOR %s/pty_followup upstreamRequests=%d (pinned 0: the TUI never submits)", target.name, len(requests))
 				}
 				return
 			}
@@ -101,6 +102,9 @@ func TestCLIPTYFollowUp(t *testing.T) {
 				t.Fatalf("decode pty output: %v (%s)", err, truncate(string(stdout), 600))
 			}
 			requests := simRequests(t, target.profile)
+			// The script sends the follow-up only after the simulator parked the
+			// first stream (simWaitHeld step), so it is typed mid-turn; the CLI
+			// queues it and delivers it in a later request.
 			delivered := false
 			for _, request := range requests[1:] {
 				if strings.Contains(string(request.body(t)), "make it shorter") {

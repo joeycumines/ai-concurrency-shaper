@@ -36,6 +36,7 @@ func TestClaudeCodeHeadless(t *testing.T) {
 	}
 
 	// A second headless turn resumes the same session and proves multi-turn.
+	beforeResume := len(simRequests(t, "anthropic-fable-strict"))
 	second := sshRun(t, "claude-code",
 		`ANTHROPIC_BASE_URL=http://shaper:8080/claude-code-messages claude -p "Continue" --model model-claude-code-messages --continue`,
 		90*time.Second)
@@ -43,10 +44,10 @@ func TestClaudeCodeHeadless(t *testing.T) {
 		t.Fatalf("claude (continue) exited %d: stdout %q stderr %q", second.ExitCode, second.Stdout, second.Stderr)
 	}
 	requests = simRequests(t, "anthropic-fable-strict")
-	if len(requests) < 2 {
+	if len(requests) <= beforeResume {
 		t.Errorf("the resumed turn did not reach the upstream (%d requests)", len(requests))
-	} else if !strings.Contains(string(requests[1].body(t)), "Say hello") {
-		t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[1].body(t)), 1200))
+	} else if !strings.Contains(string(requests[beforeResume].body(t)), "Say hello") {
+		t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[beforeResume].body(t)), 1200))
 	}
 }
 

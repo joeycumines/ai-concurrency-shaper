@@ -33,6 +33,7 @@ func TestCodexHeadless(t *testing.T) {
 		if !strings.Contains(string(requests[0].body(t)), `"model":"wire-codex-responses"`) {
 			t.Errorf("upstream request did not carry the resolved wire model: %s", truncate(string(requests[0].body(t)), 600))
 		}
+		beforeResume := len(simRequests(t, "responses-openai-gpt62-strict"))
 		resume := sshRun(t, "codex",
 			`cd /workspace && OPENAI_API_KEY=test-key codex exec resume --last --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox `+codexBase("responses")+` -m model-codex-responses "Continue"`,
 			150*time.Second)
@@ -40,10 +41,10 @@ func TestCodexHeadless(t *testing.T) {
 			t.Fatalf("codex resume exited %d: stdout %q stderr %q", resume.ExitCode, resume.Stdout, resume.Stderr)
 		}
 		requests = simRequests(t, "responses-openai-gpt62-strict")
-		if len(requests) < 2 {
+		if len(requests) <= beforeResume {
 			t.Errorf("the resumed turn did not reach the upstream (%d requests)", len(requests))
-		} else if !strings.Contains(string(requests[1].body(t)), "Say hello") {
-			t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[1].body(t)), 1200))
+		} else if !strings.Contains(string(requests[beforeResume].body(t)), "Say hello") {
+			t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[beforeResume].body(t)), 1200))
 		}
 	})
 

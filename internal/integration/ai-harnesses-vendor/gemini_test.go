@@ -25,16 +25,22 @@ var vendorPins = map[string]vendorPin{
 	// content carries parts: null; the real Gemini CLI crashes on it
 	// (TypeError: null is not an object (evaluating 'content.parts.length')).
 	"gemini-cli/cross_messages": {},
-	// These CLIs received the scripted tool call but did not leave the tool's
-	// side effect in /workspace under the pre-rework proxy.
+	// These CLIs exited cleanly but left no tool side effect in /workspace
+	// under the pre-rework proxy; the test asserts exactly that observation.
 	"gemini-cli/tool_loop":  {exitOK: true},
 	"opencode/tool_loop":    {exitOK: true},
 	"opencode-v1/tool_loop": {exitOK: true},
 	"copilot/tool_loop":     {exitOK: true},
 	// The pre-rework proxy cannot serve these cross directions.
-	"copilot_to_gemini":  {exitOK: false},
-	"gemini-cli_to_chat": {exitOK: false},
+	"copilot_to_gemini":          {exitOK: false},
+	"gemini-cli_to_chat":         {exitOK: false},
+	"gemini-cli_to_responses":    {exitOK: false},
+	"gemini-cli_to_interactions": {exitOK: false},
 }
+
+// unreachedPins records pinned failures where the CLI never contacted the
+// shaper (a CLI-side failure, not a proxy limitation).
+var unreachedPins = map[string]bool{}
 
 // expectVendor resolves a direction's pin.
 func expectVendor(key string) vendorPin {
@@ -65,15 +71,16 @@ func TestGeminiCLIHeadless(t *testing.T) {
 		if !strings.Contains(requests[0].Path, "wire-gemini-cli-gemini") {
 			t.Errorf("upstream path did not carry the resolved model: %s", requests[0].Path)
 		}
+		beforeResume := len(simRequests(t, "gemini-gc-strict-v4"))
 		second := sshRun(t, "gemini-cli",
 			`cd /workspace && `+geminiEnv("gemini")+` gemini -p "Continue" -m model-gemini-cli-gemini -y -r latest`,
 			150*time.Second)
 		checkVendorPin(t, "gemini-cli/native_gemini_second", second)
 		requests = simRequests(t, "gemini-gc-strict-v4")
-		if len(requests) < 2 {
+		if len(requests) <= beforeResume {
 			t.Errorf("the resumed turn did not reach the upstream (%d requests)", len(requests))
-		} else if !strings.Contains(string(requests[1].body(t)), "Say hello") {
-			t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[1].body(t)), 1200))
+		} else if !strings.Contains(string(requests[beforeResume].body(t)), "Say hello") {
+			t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[beforeResume].body(t)), 1200))
 		}
 	})
 

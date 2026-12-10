@@ -58,7 +58,7 @@ func TestOpencodeModelSwitch(t *testing.T) {
 		if len(requests) < 2 {
 			t.Errorf("the return turn did not reach the origin upstream (%d requests)", len(requests))
 		} else {
-			restored := strings.Contains(string(requests[len(requests)-1].body(t)), `"type":"thinking"`)
+			restored := strings.Contains(string(requests[len(requests)-1].body(t)), `"type":"reasoning"`)
 			wantRestored := !noRestorePins["opencode/model_switch_return"]
 			if restored != wantRestored {
 				t.Errorf("PIN VENDOR opencode/model_switch_return restored=%v (pinned %v)", restored, wantRestored)

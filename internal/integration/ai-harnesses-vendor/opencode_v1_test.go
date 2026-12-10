@@ -22,15 +22,16 @@ func TestOpencodeV1Headless(t *testing.T) {
 	if len(requests) == 0 {
 		t.Fatalf("no upstream request recorded (stdout %q stderr %q)", result.Stdout, result.Stderr)
 	}
+	beforeResume := len(simRequests(t, "anthropic-fable-strict"))
 	second := sshRun(t, "opencode-v1",
 		`cd /workspace && opencode run -c -m shaper-messages/model-opencode-v1-messages "Continue"`,
 		180*time.Second)
 	checkVendorPin(t, "opencode-v1/messages_second", second)
 	requests = simRequests(t, "anthropic-fable-strict")
-	if len(requests) < 2 {
+	if len(requests) <= beforeResume {
 		t.Errorf("the resumed turn did not reach the upstream (%d requests)", len(requests))
-	} else if !strings.Contains(string(requests[1].body(t)), "Say hello") {
-		t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[1].body(t)), 1200))
+	} else if !strings.Contains(string(requests[beforeResume].body(t)), "Say hello") {
+		t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[beforeResume].body(t)), 1200))
 	}
 	userAgent := ""
 	client := ""

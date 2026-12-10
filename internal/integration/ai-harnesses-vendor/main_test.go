@@ -155,6 +155,21 @@ func sshRun(t *testing.T, service, command string, timeout time.Duration) sshRes
 	return out
 }
 
+// metricSample is one scraped Prometheus sample.
+type metricSample struct {
+	Name   string            `json:"name"`
+	Labels map[string]string `json:"labels"`
+	Value  string            `json:"value"`
+}
+
+// scrape fetches one metric family from shaper.
+func scrape(t *testing.T, family string) []metricSample {
+	t.Helper()
+	var out []metricSample
+	harnessctlJSON(t, &out, "scrape", "-url", metricsURL+"/metrics", "-family", family)
+	return out
+}
+
 // waitFor polls until check succeeds or the deadline passes.
 func waitFor(t *testing.T, what string, timeout time.Duration, check func() error) {
 	t.Helper()
@@ -180,6 +195,9 @@ func activeSessions(t *testing.T) float64 {
 		Value string `json:"value"`
 	}
 	harnessctlJSON(t, &samples, "scrape", "-url", metricsURL+"/metrics", "-family", "shaper_active")
+	if len(samples) == 0 {
+		t.Fatalf("shaper_active has no samples")
+	}
 	var total float64
 	for _, sample := range samples {
 		var value float64

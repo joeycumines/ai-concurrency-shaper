@@ -225,7 +225,7 @@ COPY --chown=agent:agent --chmod=0600 <<'CLAUDE_SETTINGS_EOF' /home/agent/.claud
 CLAUDE_SETTINGS_EOF
 
 FROM base AS codex
-ARG CODEX_VERSION=0.175.0
+ARG CODEX_VERSION=0.176.0
 ENV OPENAI_API_KEY=test-key
 RUN set -eu; \
     bun-install --bun -p "@openai/codex@${CODEX_VERSION}"; \
@@ -294,6 +294,24 @@ COPY --chown=agent:agent --chmod=0600 <<'OPENCODE_CONFIG_EOF' /home/agent/.confi
       "options": {"baseURL": "http://shaper:8080/opencode-responses/v1", "apiKey": "test-key"},
       "models": {"model-opencode-responses": {"name": "simulated"}}
     },
+    "shaper-messages-chat": {
+      "npm": "@ai-sdk/anthropic",
+      "name": "shaper messages to chat",
+      "options": {"baseURL": "http://shaper:8080/opencode-chat/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-chat": {"name": "simulated"}}
+    },
+    "shaper-messages-gemini": {
+      "npm": "@ai-sdk/anthropic",
+      "name": "shaper messages to gemini",
+      "options": {"baseURL": "http://shaper:8080/opencode-gemini/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-gemini": {"name": "simulated"}}
+    },
+    "shaper-openai-messages": {
+      "npm": "@ai-sdk/openai",
+      "name": "shaper openai to messages",
+      "options": {"baseURL": "http://shaper:8080/opencode-messages/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-messages": {"name": "simulated"}}
+    },
     "shaper-gemini": {
       "npm": "@ai-sdk/google",
       "name": "shaper gemini",
@@ -337,6 +355,12 @@ COPY --chown=agent:agent --chmod=0600 <<'OPENCODE_V1_CONFIG_EOF' /home/agent/.co
       "name": "shaper responses",
       "options": {"baseURL": "http://shaper:8080/opencode-v1-responses/v1", "apiKey": "test-key"},
       "models": {"model-opencode-v1-responses": {"name": "simulated"}}
+    },
+    "shaper-chat": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "shaper chat",
+      "options": {"baseURL": "http://shaper:8080/opencode-v1-chat/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-v1-chat": {"name": "simulated"}}
     }
   }
 }

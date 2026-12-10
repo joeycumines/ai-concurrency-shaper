@@ -23,15 +23,16 @@ func TestCopilotHeadless(t *testing.T) {
 		if len(requests) == 0 {
 			t.Fatalf("no upstream request recorded (stdout %q stderr %q)", result.Stdout, result.Stderr)
 		}
+		beforeResume := len(simRequests(t, "anthropic-fable-strict"))
 		second := sshRun(t, "copilot",
 			`cd /workspace && COPILOT_PROVIDER_TYPE=anthropic COPILOT_PROVIDER_BASE_URL=http://shaper:8080/copilot-messages COPILOT_PROVIDER_API_KEY=test-key copilot -p "Continue" --resume --model model-copilot-messages --allow-all-tools`,
 			180*time.Second)
 		checkVendorPin(t, "copilot/anthropic_provider_second", second)
 		requests = simRequests(t, "anthropic-fable-strict")
-		if len(requests) < 2 {
+		if len(requests) <= beforeResume {
 			t.Errorf("the resumed turn did not reach the upstream (%d requests)", len(requests))
-		} else if !strings.Contains(string(requests[1].body(t)), "Say hello") {
-			t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[1].body(t)), 1200))
+		} else if !strings.Contains(string(requests[beforeResume].body(t)), "Say hello") {
+			t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[beforeResume].body(t)), 1200))
 		}
 	})
 
