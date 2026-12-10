@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -190,19 +189,3 @@ func activeSessions(t *testing.T) float64 {
 	}
 	return total
 }
-
-// shaperReady reports whether the metrics endpoint answers.
-func shaperReady() error {
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(metricsURL + "/metrics")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("metrics status %d", resp.StatusCode)
-	}
-	return nil
-}
-
-var _ = strings.TrimSpace
