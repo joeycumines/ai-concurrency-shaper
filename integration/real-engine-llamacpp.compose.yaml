@@ -1,0 +1,182 @@
+#test:profile:slow
+# Paths in this file resolve relative to the repository root.
+#
+# Real llama.cpp engine suite: a tiny genuine C++ inference server, in both
+# --reasoning-format modes, behind the production scratch shaper image.
+include:
+  - integration/shaper-compose-include.yaml
+
+services:
+  llama-deepseek:
+    build:
+      context: .
+      dockerfile: integration/real-engine-llamacpp.dockerfile
+    command:
+      - --model
+      - /models/model.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8081"
+      - --jinja
+      - --ctx-size
+      - "4096"
+      - --threads
+      - "2"
+      - --seed
+      - "42"
+      - --reasoning-format
+      - deepseek
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8081/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  llama-legacy:
+    build:
+      context: .
+      dockerfile: integration/real-engine-llamacpp.dockerfile
+    command:
+      - --model
+      - /models/model.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8081"
+      - --jinja
+      - --ctx-size
+      - "4096"
+      - --threads
+      - "2"
+      - --seed
+      - "42"
+      - --reasoning-format
+      - deepseek-legacy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8081/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  shaper:
+    depends_on:
+      llama-deepseek:
+        condition: service_healthy
+      llama-legacy:
+        condition: service_healthy
+    command:
+      - -bind
+      - :8080
+      - -metrics-bind
+      - :9090
+      - -model-table
+      - "model-chat-deepseek@chat-deepseek=model-chat-deepseek;via=chat"
+      - -model-table
+      - "model-chat-legacy@chat-legacy=model-chat-legacy;via=chat"
+      - -model-table
+      - "model-messages-engine@messages-engine=model-messages-engine;via=messages"
+      - -model-table
+      - "model-responses-engine@responses-engine=model-responses-engine;via=responses"
+      - --provider=chat-deepseek
+      - -upstream
+      - http://llama-deepseek:8081
+      - -prefix
+      - /chat-deepseek
+      - -concurrency
+      - "1"
+      - -queue-timeout
+      - 10s
+      - -release-cooldown
+      - 10ms
+      - -cancel-cooldown
+      - 10ms
+      - -retry
+      - "0"
+      - -transcode-route
+      - messages@/v1/messages=chat-completions@/v1/chat/completions
+      - -transcode-route
+      - responses@/v1/responses=chat-completions@/v1/chat/completions
+      - -transcode-route
+      - gemini@/v1beta/models/{model}:generateContent=chat-completions@/v1/chat/completions
+      - -transcode-route
+      - interactions@/v1beta/interactions=chat-completions@/v1/chat/completions
+      - -native-route
+      - chat@/v1/chat/completions
+      - --provider=chat-legacy
+      - -upstream
+      - http://llama-legacy:8081
+      - -prefix
+      - /chat-legacy
+      - -concurrency
+      - "1"
+      - -queue-timeout
+      - 10s
+      - -release-cooldown
+      - 10ms
+      - -cancel-cooldown
+      - 10ms
+      - -retry
+      - "0"
+      - -transcode-route
+      - messages@/v1/messages=chat-completions@/v1/chat/completions
+      - -transcode-route
+      - responses@/v1/responses=chat-completions@/v1/chat/completions
+      - --provider=messages-engine
+      - -upstream
+      - http://llama-deepseek:8081
+      - -prefix
+      - /messages-engine
+      - -concurrency
+      - "1"
+      - -queue-timeout
+      - 10s
+      - -release-cooldown
+      - 10ms
+      - -cancel-cooldown
+      - 10ms
+      - -retry
+      - "0"
+      - -transcode-route
+      - responses@/v1/responses=messages@/v1/messages
+      - -transcode-route
+      - gemini@/v1beta/models/{model}:generateContent=messages@/v1/messages
+      - -native-route
+      - messages@/v1/messages
+      - --provider=responses-engine
+      - -upstream
+      - http://llama-deepseek:8081
+      - -prefix
+      - /responses-engine
+      - -concurrency
+      - "1"
+      - -queue-timeout
+      - 10s
+      - -release-cooldown
+      - 10ms
+      - -cancel-cooldown
+      - 10ms
+      - -retry
+      - "0"
+      - -transcode-route
+      - messages@/v1/messages=responses@/v1/responses
+      - -transcode-route
+      - gemini@/v1beta/models/{model}:generateContent=responses@/v1/responses
+      - -native-route
+      - responses@/v1/responses
+
+  main:
+    build:
+      context: .
+      dockerfile: internal/integration/real-engine-llamacpp/Dockerfile
+    depends_on:
+      shaper:
+        condition: service_started
+      llama-deepseek:
+        condition: service_healthy
+      llama-legacy:
+        condition: service_healthy
+
+networks:
+  default:
+    internal: true

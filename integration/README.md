@@ -35,6 +35,18 @@ Optional environment variables honored by `hack/run-tests-in-docker-compose.sh`:
 
 If a future manual workflow genuinely requires external network access or operator-supplied credentials, place its compose file outside the automated glob (for example under `integration/manual/*.compose.yaml`) so `gmake integration-tests` never executes it automatically. Document required environment variables in that suite's header and invoke it only explicitly through `hack/run-tests-in-docker-compose.sh`.
 
+### Live-vendor conformance (`integration/manual/live-vendor-conformance.compose.yaml`)
+
+Opt-in conformance and capture harness: it drives the four client dialects through `shaper` to real vendor endpoints across a 3-turn tool loop with reasoning replay, asserting that each live vendor accepts every replayed turn. A vendor runs only when the operator supplies all of its variables (`LIVE_<VENDOR>_BASE_URL`, `LIVE_<VENDOR>_KEY`, `LIVE_<VENDOR>_MODEL` for `ANTHROPIC`, `OPENAI`, `GEMINI`, `CHAT`); unconfigured vendors are reported and skipped, and the run fails when none is configured. `shaper` receives secrets only through `-auth-source env:LIVE_..._KEY`, and every exchange is captured with `-transcode-flowlog-dir /captures` into the gitignored `integration/manual/captures/`. A redaction step rewrites credentials, org/project identifiers, and emails into `<vendor>-<scenario>.redacted.json`; raw captures never enter version control. Promoting a redacted capture into `internal/integration/mockupstream/fixtures/` is a manual operator decision recorded in `fixtures/PROVENANCE.md`.
+
+### Real llama.cpp engine (`integration/real-engine-llamacpp.compose.yaml`, slow profile)
+
+A genuine C++ `llama-server` (pinned immutable `ghcr.io/ggml-org/llama.cpp:server-b<build>` tag) serves a tiny Qwen3 GGUF with `--reasoning-format deepseek` and `deepseek-legacy`. The GGUF is downloaded once at image build time with a pinned SHA-256; runtime is fully offline and the ~400 MB download stays in the Docker build cache. It tolerates llama.cpp's non-standard `timings` extension and pins current behaviour exactly like the baseline matrix.
+
+### Why `amp` is not a harness target
+
+`amp` (`@ampcode/cli`) requires `amp login` and routes custom-URL requests from Amp's cloud servers rather than the local container, so it cannot run inside `networks: default: internal: true`.
+
 ## Offline Upstream Simulator (`internal/integration/mockupstream`)
 
 Every automated suite talks to one adversarial upstream simulator instead of a permissive in-test mock. It is its own Compose service (`integration/upstream-sim-compose-include.yaml`, service `upstream`) built from `internal/integration/mockupstream/Dockerfile`, with upstream traffic on `:18080` and a control API on `:18081`.

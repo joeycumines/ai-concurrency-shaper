@@ -1,0 +1,164 @@
+# Paths in this file resolve relative to the repository root.
+#
+# MANUAL live-vendor conformance suite. It never runs automatically (it lives
+# outside the integration/*.compose.yaml discovery glob) because it needs live
+# vendor endpoints and credentials. Invoke it explicitly:
+#
+#   hack/run-tests-in-docker-compose.sh integration/manual/live-vendor-conformance.compose.yaml
+#
+# Operator-supplied variables (no defaults; a vendor is exercised only when ALL
+# of its variables are non-empty, otherwise it is reported as not configured):
+#
+#   LIVE_ANTHROPIC_BASE_URL LIVE_ANTHROPIC_KEY LIVE_ANTHROPIC_MODEL
+#   LIVE_OPENAI_BASE_URL    LIVE_OPENAI_KEY    LIVE_OPENAI_MODEL
+#   LIVE_GEMINI_BASE_URL    LIVE_GEMINI_KEY    LIVE_GEMINI_MODEL
+#   LIVE_CHAT_BASE_URL      LIVE_CHAT_KEY      LIVE_CHAT_MODEL
+#
+# A BASE_URL is the site root the vendor's API paths hang off, e.g.
+# https://api.anthropic.com, https://api.openai.com,
+# https://generativelanguage.googleapis.com, https://api.deepseek.com.
+#
+# Full flow captures are written under ./integration/manual/captures (gitignored);
+# only redacted files are produced for sharing.
+include:
+  - integration/shaper-compose-include.yaml
+
+services:
+  shaper:
+    environment:
+      - LIVE_ANTHROPIC_KEY=${LIVE_ANTHROPIC_KEY:-}
+      - LIVE_OPENAI_KEY=${LIVE_OPENAI_KEY:-}
+      - LIVE_GEMINI_KEY=${LIVE_GEMINI_KEY:-}
+      - LIVE_CHAT_KEY=${LIVE_CHAT_KEY:-}
+    volumes:
+      - ./integration/manual/captures:/captures
+    command:
+      - -bind
+      - :8080
+      - -metrics-bind
+      - :9090
+      - -model-table
+      - "live-model@live-anthropic=${LIVE_ANTHROPIC_MODEL:-unset};via=messages"
+      - -model-table
+      - "live-model@live-openai=${LIVE_OPENAI_MODEL:-unset};via=responses"
+      - -model-table
+      - "live-model@live-gemini=${LIVE_GEMINI_MODEL:-unset};via=gemini"
+      - -model-table
+      - "live-model@live-chat=${LIVE_CHAT_MODEL:-unset};via=chat"
+      - --provider=live-anthropic
+      - -upstream
+      - ${LIVE_ANTHROPIC_BASE_URL:-http://127.0.0.1:1}
+      - -prefix
+      - /live-anthropic
+      - -concurrency
+      - "1"
+      - -retry
+      - "0"
+      - -auth-source
+      - env:LIVE_ANTHROPIC_KEY
+      - -auth-mode
+      - x-api-key
+      - -transcode-flowlog-dir
+      - /captures
+      - -transcode-route
+      - responses@/v1/responses=messages@/v1/messages
+      - -transcode-route
+      - gemini@/v1beta/models/{model}:generateContent=messages@/v1/messages
+      - -transcode-route
+      - interactions@/v1beta/interactions=messages@/v1/messages
+      - -native-route
+      - messages@/v1/messages
+      - --provider=live-openai
+      - -upstream
+      - ${LIVE_OPENAI_BASE_URL:-http://127.0.0.1:1}
+      - -prefix
+      - /live-openai
+      - -concurrency
+      - "1"
+      - -retry
+      - "0"
+      - -auth-source
+      - env:LIVE_OPENAI_KEY
+      - -auth-mode
+      - bearer
+      - -transcode-flowlog-dir
+      - /captures
+      - -transcode-route
+      - messages@/v1/messages=responses@/v1/responses
+      - -transcode-route
+      - gemini@/v1beta/models/{model}:generateContent=responses@/v1/responses
+      - -transcode-route
+      - interactions@/v1beta/interactions=responses@/v1/responses
+      - -native-route
+      - responses@/v1/responses
+      - --provider=live-gemini
+      - -upstream
+      - ${LIVE_GEMINI_BASE_URL:-http://127.0.0.1:1}
+      - -prefix
+      - /live-gemini
+      - -concurrency
+      - "1"
+      - -retry
+      - "0"
+      - -auth-source
+      - env:LIVE_GEMINI_KEY
+      - -auth-mode
+      - goog-api-key
+      - -transcode-flowlog-dir
+      - /captures
+      - -transcode-route
+      - messages@/v1/messages=gemini@/v1beta
+      - -transcode-route
+      - responses@/v1/responses=gemini@/v1beta
+      - -transcode-route
+      - interactions@/v1beta/interactions=gemini@/v1beta
+      - -native-route
+      - gemini@/v1beta/models/{model}:generateContent
+      - --provider=live-chat
+      - -upstream
+      - ${LIVE_CHAT_BASE_URL:-http://127.0.0.1:1}
+      - -prefix
+      - /live-chat
+      - -concurrency
+      - "1"
+      - -retry
+      - "0"
+      - -auth-source
+      - env:LIVE_CHAT_KEY
+      - -auth-mode
+      - bearer
+      - -transcode-flowlog-dir
+      - /captures
+      - -transcode-route
+      - messages@/v1/messages=chat-completions@/v1/chat/completions
+      - -transcode-route
+      - responses@/v1/responses=chat-completions@/v1/chat/completions
+      - -transcode-route
+      - gemini@/v1beta/models/{model}:generateContent=chat-completions@/v1/chat/completions
+      - -transcode-route
+      - interactions@/v1beta/interactions=chat-completions@/v1/chat/completions
+      - -native-route
+      - chat@/v1/chat/completions
+
+  main:
+    build:
+      context: .
+      dockerfile: internal/integration/live-vendor-conformance/Dockerfile
+    environment:
+      - LIVE_ANTHROPIC_BASE_URL=${LIVE_ANTHROPIC_BASE_URL:-}
+      - LIVE_ANTHROPIC_KEY=${LIVE_ANTHROPIC_KEY:-}
+      - LIVE_ANTHROPIC_MODEL=${LIVE_ANTHROPIC_MODEL:-}
+      - LIVE_OPENAI_BASE_URL=${LIVE_OPENAI_BASE_URL:-}
+      - LIVE_OPENAI_KEY=${LIVE_OPENAI_KEY:-}
+      - LIVE_OPENAI_MODEL=${LIVE_OPENAI_MODEL:-}
+      - LIVE_GEMINI_BASE_URL=${LIVE_GEMINI_BASE_URL:-}
+      - LIVE_GEMINI_KEY=${LIVE_GEMINI_KEY:-}
+      - LIVE_GEMINI_MODEL=${LIVE_GEMINI_MODEL:-}
+      - LIVE_CHAT_BASE_URL=${LIVE_CHAT_BASE_URL:-}
+      - LIVE_CHAT_KEY=${LIVE_CHAT_KEY:-}
+      - LIVE_CHAT_MODEL=${LIVE_CHAT_MODEL:-}
+    volumes:
+      - ./integration/manual/captures:/captures
+    depends_on:
+      shaper:
+        condition: service_started
