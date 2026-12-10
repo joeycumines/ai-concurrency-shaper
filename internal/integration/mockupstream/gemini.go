@@ -289,7 +289,7 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream bool)
 	offered := make([]toolSpec, 0)
 	for _, tool := range req.Tools {
 		for _, decl := range tool.FunctionDeclarations {
-			offered = append(offered, toolSpec{Name: decl.Name, Parameters: decl.Parameters})
+			offered = append(offered, toolSpec(decl))
 		}
 	}
 

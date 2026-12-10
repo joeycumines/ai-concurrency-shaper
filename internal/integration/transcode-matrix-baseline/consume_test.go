@@ -118,7 +118,7 @@ func consumeMessagesStream(events []sseEvent) (turnResult, error) {
 				} `json:"error"`
 			}
 			_ = decodeEventData(ev, &payload)
-			return turnResult{}, fmt.Errorf("Messages stream error: %s: %s", payload.Error.Type, payload.Error.Message)
+			return turnResult{}, fmt.Errorf("messages stream error: %s: %s", payload.Error.Type, payload.Error.Message)
 		}
 	}
 	indices := make([]int, 0, len(blocks))
@@ -160,7 +160,7 @@ func consumeResponsesJSON(body []byte) (turnResult, error) {
 		return turnResult{}, fmt.Errorf("decode Responses response: %w", err)
 	}
 	if resp.Error != nil && resp.Error.Message != "" {
-		return turnResult{}, fmt.Errorf("Responses error: %s", resp.Error.Message)
+		return turnResult{}, fmt.Errorf("responses error: %s", resp.Error.Message)
 	}
 	return responsesFromItems(resp.Output)
 }
@@ -220,7 +220,7 @@ func consumeResponsesStream(events []sseEvent) (turnResult, error) {
 			_ = decodeEventData(ev, &payload)
 			completed = payload.Response.Output
 		case "error", "response.failed":
-			return turnResult{}, fmt.Errorf("Responses stream error: %s", ev.Data)
+			return turnResult{}, fmt.Errorf("responses stream error: %s", ev.Data)
 		}
 	}
 	if len(items) == 0 {
@@ -246,7 +246,7 @@ func consumeGeminiJSON(body []byte) (turnResult, error) {
 		return turnResult{}, fmt.Errorf("decode Gemini response: %w", err)
 	}
 	if resp.Error != nil && resp.Error.Message != "" {
-		return turnResult{}, fmt.Errorf("Gemini error: %s", resp.Error.Message)
+		return turnResult{}, fmt.Errorf("gemini error: %s", resp.Error.Message)
 	}
 	if len(resp.Candidates) == 0 {
 		return turnResult{}, nil
@@ -311,7 +311,7 @@ func consumeGeminiStream(events []sseEvent) (turnResult, error) {
 			return turnResult{}, fmt.Errorf("decode Gemini stream chunk: %w", err)
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
-			return turnResult{}, fmt.Errorf("Gemini stream error: %s", chunk.Error.Message)
+			return turnResult{}, fmt.Errorf("gemini stream error: %s", chunk.Error.Message)
 		}
 		for _, candidate := range chunk.Candidates {
 			for _, raw := range candidate.Content.Parts {
@@ -370,11 +370,11 @@ func consumeInteractionsJSON(body []byte) (turnResult, error) {
 		return turnResult{}, fmt.Errorf("decode Interactions response: %w", err)
 	}
 	if resp.Error != nil && resp.Error.Message != "" {
-		return turnResult{}, fmt.Errorf("Interactions error: %s", resp.Error.Message)
+		return turnResult{}, fmt.Errorf("interactions error: %s", resp.Error.Message)
 	}
 	for _, stepErr := range resp.Errors {
 		if stepErr.Message != "" {
-			return turnResult{}, fmt.Errorf("Interactions error: %s", stepErr.Message)
+			return turnResult{}, fmt.Errorf("interactions error: %s", stepErr.Message)
 		}
 	}
 	return interactionsFromSteps(resp.Steps)
@@ -474,7 +474,7 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 			if payload.Error != nil {
 				message = payload.Error.Message
 			}
-			return turnResult{}, fmt.Errorf("Interactions stream error: %s", message)
+			return turnResult{}, fmt.Errorf("interactions stream error: %s", message)
 		}
 	}
 	indices := make([]int, 0, len(steps))

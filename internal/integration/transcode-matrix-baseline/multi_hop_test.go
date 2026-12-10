@@ -56,7 +56,7 @@ func TestMultiHopSwitching(t *testing.T) {
 			}
 		}
 
-		res, turn, err = runTurnVia(t, dialectMessages, origin, modelFor(origin), conv, "Return to the origin.", requestOptions{thinking: true})
+		res, _, err = runTurnVia(t, dialectMessages, origin, modelFor(origin), conv, "Return to the origin.", requestOptions{thinking: true})
 		if res.Status != 200 || err != nil {
 			t.Fatalf("return turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
 		}

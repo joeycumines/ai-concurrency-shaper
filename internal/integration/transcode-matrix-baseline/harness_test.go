@@ -82,7 +82,7 @@ func simRelease(t *testing.T, profile string) {
 // simWaitHeld waits until the profile parks a stream.
 func simWaitHeld(t *testing.T, profile string) {
 	t.Helper()
-	harnessctlJSON(t, &map[string]any{}, "sim", "wait-held", "-profile", profile, "-timeout", "30s")
+	harnessctlJSON(t, &map[string]any{}, "sim", "wait-held", "-profile", profile, "-timeout", "10s")
 }
 
 // metricSample is one scraped Prometheus sample.

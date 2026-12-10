@@ -147,8 +147,19 @@ func carrierValues(t *testing.T, turn turnResult) []string {
 // round-trip against the profile's own verification.
 func testS3ReasoningReplay(t *testing.T, cell matrixCell, profile string, stream bool) {
 	simReset(t)
+	firstTurn := map[string]any{"thinking": map[string]any{"text": "first thought"}, "text": "S3 answer one"}
+	if profile == "chat-vllm-modern" {
+		// vLLM's documented parser quirk: a completed turn with reasoning,
+		// content "", and tool_calls: [].
+		firstTurn["emptyToolCalls"] = true
+	}
+	if profile == "responses-openresponses-vllm" {
+		// Open Responses engines may attach provider extensions to output
+		// items, which the strict Responses item contract must refuse.
+		firstTurn["itemExtension"] = true
+	}
 	simScript(t, profile, []map[string]any{
-		{"thinking": map[string]any{"text": "first thought"}, "text": "S3 answer one"},
+		firstTurn,
 		{"thinking": map[string]any{"text": "second thought"}, "text": "S3 answer two"},
 		{"thinking": map[string]any{"text": "third thought"}, "text": "S3 answer three"},
 	})
@@ -219,7 +230,7 @@ func testS4Cancel(t *testing.T, cell matrixCell, profile string) {
 	cancel()
 	_ = resp.Body.Close()
 
-	waitFor(t, "the simulator to observe the upstream cancel", 30*time.Second, func() error {
+	waitFor(t, "the simulator to observe the upstream cancel", 10*time.Second, func() error {
 		for _, event := range simEvents(t, profile) {
 			if event.UpstreamCanceled {
 				return nil
@@ -227,7 +238,7 @@ func testS4Cancel(t *testing.T, cell matrixCell, profile string) {
 		}
 		return fmt.Errorf("no canceled event yet")
 	})
-	waitFor(t, "shaper_active to return to 0", 30*time.Second, func() error {
+	waitFor(t, "shaper_active to return to 0", 10*time.Second, func() error {
 		if active := activeSessions(t); active != 0 {
 			return fmt.Errorf("active sessions = %g", active)
 		}
@@ -335,12 +346,18 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 	blockerConv := newConversation(cell.client, modelFor(profile))
 	blockerBody := blockerConv.renderRequest("Block the slot.", requestOptions{stream: true})
 	blockerDone := make(chan httpResult, 1)
-	go func() { blockerDone <- postJSON(t, providerURL(cell, profile, true), blockerBody) }()
+	go func() {
+		res, _ := postJSONSafe(providerURL(cell, profile, true), blockerBody)
+		blockerDone <- res
+	}()
 	simWaitHeld(t, profile)
 
 	tamperedBody := conv.renderRequest("Replay the tampered carrier.", requestOptions{thinking: true, stream: stream})
 	tamperedDone := make(chan httpResult, 1)
-	go func() { tamperedDone <- postJSON(t, providerURL(cell, profile, stream), tamperedBody) }()
+	go func() {
+		res, _ := postJSONSafe(providerURL(cell, profile, stream), tamperedBody)
+		tamperedDone <- res
+	}()
 	time.Sleep(400 * time.Millisecond)
 	simRelease(t, profile)
 	<-blockerDone
@@ -379,10 +396,12 @@ func testS6Relay(t *testing.T, cell matrixCell, profile string, stream bool) {
 			}
 			// A subtest-level pin, when the observed status differs from the
 			// upstream one, is recorded by status in the table.
-			if pinned, ok := expectationOverrides[expectationKey{scenario: S6, cell: cellKey(cell), profile: profile + fmt.Sprintf("@%d", status), stream: stream}]; ok {
+			pinKey := key
+			pinKey.profile = profile + fmt.Sprintf("@%d", status)
+			if pinned, ok := expectationOverrides[pinKey]; ok {
 				base = pinned
 			}
-			checkOutcome(t, key, base, res, turn, err)
+			checkOutcome(t, pinKey, base, res, turn, err)
 			class := fmt.Sprintf("%dxx", status/100)
 			found := false
 			for _, sample := range scrape(t, "shaper_requests_total") {

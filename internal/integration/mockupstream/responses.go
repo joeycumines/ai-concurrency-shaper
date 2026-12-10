@@ -43,7 +43,6 @@ type responsesReasoningItem struct {
 	Content          []responsesReasoningText `json:"content,omitempty"`
 	EncryptedContent *string                  `json:"encrypted_content,omitempty"`
 	Format           json.RawMessage          `json:"format,omitempty"`
-	XProvider        string                   `json:"x_provider,omitempty"`
 }
 
 type responsesOutputText struct {
@@ -120,6 +119,7 @@ type responsesEnvelope struct {
 	TopP                 *float64                  `json:"top_p"`
 	Usage                *responsesUsage           `json:"usage,omitempty"`
 	InputTransformations []responsesTransformation `json:"input_transformations,omitempty"`
+	XProvider            string                    `json:"x_provider,omitempty"`
 }
 
 type responsesEvent struct {
@@ -265,6 +265,23 @@ var knownResponsesInputTypes = map[string]bool{
 }
 
 func handleResponses(ex *exchange, b responsesBehavior) {
+	if ex.turn.isError() {
+		status := ex.turn.statusOr(http.StatusTooManyRequests)
+		body := ex.turn.ErrorBody
+		if body == "" {
+			typ := "rate_limit_error"
+			if status >= 500 {
+				typ = "server_error"
+			}
+			body = fmt.Sprintf(`{"error":{"message":"scripted upstream error %d","type":"%s","param":null,"code":null}}`, status, typ)
+		}
+		ex.profile.finishRequest(ex.index, "scripted upstream error")
+		ex.w.Header().Set("Content-Type", "application/json")
+		ex.w.WriteHeader(status)
+		_, _ = ex.w.Write([]byte(body))
+		ex.profile.markCompleted(ex.index)
+		return
+	}
 	var req responsesRequest
 	if err := json.Unmarshal(ex.body, &req); err != nil {
 		ex.reject(http.StatusBadRequest, "malformed request JSON", responsesError("malformed request JSON: "+err.Error(), "invalid_request_error", nil, nil))
@@ -477,9 +494,6 @@ func (ex *exchange) responsesOutput(t *responsesTurnRequest) ([]any, responsesUs
 			Summary:          []responsesSummary{{Type: "summary_text", Text: summaryText}},
 			EncryptedContent: encrypted,
 		}
-		if t.behavior.providerExtensions {
-			item.XProvider = "vllm"
-		}
 		if t.behavior.noEncryptedContent {
 			item.Content = []responsesReasoningText{{Type: "reasoning_text", Text: summaryText}}
 		}
@@ -613,6 +627,9 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 		TopP:                 floatPtr(1),
 		Usage:                &usage,
 		InputTransformations: t.transformations,
+	}
+	if t.behavior.providerExtensions {
+		envelope.XProvider = "vllm"
 	}
 	if t.req.Instructions != nil {
 		var instructions string

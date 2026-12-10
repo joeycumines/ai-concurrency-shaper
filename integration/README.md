@@ -50,6 +50,8 @@ Every automated suite talks to one adversarial upstream simulator instead of a p
 
 ## Implementation Conventions
 
+- **Expectation tables pin behaviour, they never define it:** a matrix suite records the CURRENT behaviour of every cell (status, stream error terminal, missing carrier) in a table inside the suite, filled only from observed runs and reviewed cell by cell. A later product change flips exactly the cells it fixes in the same commit; a cell is never edited to hide a regression. Test helpers assert product-observable behaviour (HTTP/SSE bodies, recorded upstream requests), never the product's own source text.
+
 - **Reusable compose snippets:** Shared service fragments live under `integration/` and MUST NOT end with `.compose.yaml` — use the `*-compose-include.yaml` suffix (for example [shaper-compose-include.yaml](shaper-compose-include.yaml) and [agent-harness-compose-include.yaml](agent-harness-compose-include.yaml)).
 - **Go integration test packages (`internal/integration/<kebab-case-name>`):**
   - Co-locate Go test drivers under `internal/integration/<kebab-case-name>/` using kebab-case directory names and `package integration` (test-only `*_test.go` files).

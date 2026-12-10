@@ -83,39 +83,30 @@ type httpResult struct {
 // postJSON sends a client-dialect request.
 func postJSON(t *testing.T, url string, body []byte) httpResult {
 	t.Helper()
-	client := &http.Client{Timeout: 120 * time.Second}
+	res, err := postJSONSafe(url, body)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return res
+}
+
+// postJSONSafe is the goroutine-safe variant: it returns errors instead of
+// failing the test from a non-test goroutine.
+func postJSONSafe(url string, body []byte) (httpResult, error) {
+	client := &http.Client{Timeout: 60 * time.Second}
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		t.Fatalf("build request: %v", err)
+		return httpResult{}, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("POST %s: %v", url, err)
+		return httpResult{}, fmt.Errorf("POST %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read response: %v", err)
+		return httpResult{}, fmt.Errorf("read response: %w", err)
 	}
-	return httpResult{Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"), Body: data}
-}
-
-// postStream sends a request and reads at most maxBytes of the response before
-// closing it (used for cancellation scenarios).
-func postStream(t *testing.T, url string, body []byte, maxBytes int) httpResult {
-	t.Helper()
-	client := &http.Client{Timeout: 120 * time.Second}
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("build request: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("POST %s: %v", url, err)
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)))
-	return httpResult{Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"), Body: data}
+	return httpResult{Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"), Body: data}, nil
 }

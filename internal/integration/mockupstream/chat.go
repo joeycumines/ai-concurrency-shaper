@@ -38,7 +38,7 @@ type chatMessage struct {
 	ReasoningContent *string           `json:"reasoning_content,omitempty"`
 	Reasoning        *string           `json:"reasoning,omitempty"`
 	ReasoningDetails json.RawMessage   `json:"reasoning_details,omitempty"`
-	ToolCalls        []chatToolCall    `json:"tool_calls,omitempty"`
+	ToolCalls        *[]chatToolCall   `json:"tool_calls,omitempty"`
 	ExtraContent     *chatExtraContent `json:"extra_content,omitempty"`
 }
 
@@ -428,7 +428,12 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 			message.ExtraContent = &chatExtraContent{Google: &chatGoogle{ThoughtSignature: ex.sim.issueSignature(ex.profile, binding([]byte("message"), []byte(reasoning)))}}
 		}
 	}
-	message.ToolCalls = toolCalls
+	message.ToolCalls = &toolCalls
+	if ex.turn.EmptyToolCalls {
+		empty := []chatToolCall{}
+		message.ToolCalls = &empty
+		message.Content = stringPtr("")
+	}
 	if reasoning != "" && (b.kind == "deepseek" || b.kind == "vllm" || b.kind == "llamacpp") {
 		ex.profile.recordReasoningIssued(reasoning)
 	}
@@ -522,7 +527,7 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 				streamed.Index = &i
 			}
 			chunk := base
-			chunk.Choices = []chatChoice{{Index: 0, Delta: &chatMessage{Role: "assistant", ToolCalls: []chatToolCall{streamed}}}}
+			chunk.Choices = []chatChoice{{Index: 0, Delta: &chatMessage{Role: "assistant", ToolCalls: &[]chatToolCall{streamed}}}}
 			emit(chunk)
 		}
 	} else {

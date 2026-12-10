@@ -53,14 +53,6 @@ func newConversation(dialect clientDialect, model string) *conversation {
 	return &conversation{dialect: dialect, model: model}
 }
 
-// clone deep-copies the conversation so a request can be rendered without
-// mutating the recorded history.
-func (c *conversation) clone() *conversation {
-	out := &conversation{dialect: c.dialect, model: c.model, history: make([]json.RawMessage, len(c.history))}
-	copy(out.history, c.history)
-	return out
-}
-
 // clientPath is the request path relative to the provider prefix.
 func clientPath(dialect clientDialect, model string, stream bool) string {
 	switch dialect {
@@ -92,11 +84,10 @@ func weatherToolSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"location":{"type":"string","description":"City name"}},"required":["location"],"additionalProperties":false}`)
 }
 
-// renderRequest renders the current history plus the next user prompt into a
-// client-dialect request body.
+// renderRequest records the next user prompt and renders the full history into
+// a client-dialect request body.
 func (c *conversation) renderRequest(prompt string, opts requestOptions) []byte {
-	full := c.clone()
-	full.appendUser(prompt)
+	c.appendUser(prompt)
 
 	var body map[string]any
 	switch c.dialect {
@@ -104,7 +95,7 @@ func (c *conversation) renderRequest(prompt string, opts requestOptions) []byte 
 		body = map[string]any{
 			"model":      c.model,
 			"max_tokens": 256,
-			"messages":   rawSlice(full.history),
+			"messages":   rawSlice(c.history),
 		}
 		if opts.tools {
 			body["tools"] = []any{map[string]any{
@@ -119,7 +110,7 @@ func (c *conversation) renderRequest(prompt string, opts requestOptions) []byte 
 	case dialectResponses:
 		body = map[string]any{
 			"model":             c.model,
-			"input":             rawSlice(full.history),
+			"input":             rawSlice(c.history),
 			"max_output_tokens": 256,
 		}
 		if opts.tools {
@@ -136,7 +127,7 @@ func (c *conversation) renderRequest(prompt string, opts requestOptions) []byte 
 		}
 	case dialectGemini:
 		body = map[string]any{
-			"contents":         rawSlice(full.history),
+			"contents":         rawSlice(c.history),
 			"generationConfig": map[string]any{"maxOutputTokens": 256},
 		}
 		if opts.tools {
@@ -159,7 +150,7 @@ func (c *conversation) renderRequest(prompt string, opts requestOptions) []byte 
 	case dialectInteractions:
 		body = map[string]any{
 			"model": c.model,
-			"input": rawSlice(full.history),
+			"input": rawSlice(c.history),
 			"generation_config": map[string]any{
 				"max_output_tokens": 256,
 			},

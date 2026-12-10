@@ -254,34 +254,11 @@ func (p *profileState) finishHeld(h *heldStream) {
 	}
 }
 
-// recordIssued remembers an artifact the profile issued, keyed by its binding,
-// so a later replay can distinguish a moved block (prefix mismatch) from a
-// signature that was never issued (foreign conversation).
+// recordIssued remembers an artifact the profile issued, keyed by its binding.
 func (p *profileState) recordIssued(binding []byte, sig string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.conv.issued[string(binding)] = sig
-}
-
-// issuedSignature returns the artifact previously issued for a binding.
-func (p *profileState) issuedSignature(binding []byte) (string, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	sig, ok := p.conv.issued[string(binding)]
-	return sig, ok
-}
-
-// signatureIssuedAnywhere reports whether any binding ever carried this exact
-// artifact, which separates "replayed at the wrong place" from "never ours".
-func (p *profileState) signatureIssuedAnywhere(sig string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, issued := range p.conv.issued {
-		if issued == sig {
-			return true
-		}
-	}
-	return false
 }
 
 // recordPair remembers which output items followed a reasoning item.

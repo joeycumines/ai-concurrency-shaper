@@ -1,13 +1,11 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 )
 
 // exchange is one upstream request under handling.
@@ -87,18 +85,6 @@ func (ex *exchange) sse(event, data string) {
 	ex.maybeHold()
 }
 
-// sseComment writes an SSE comment line (Gemini tolerates them; the proxy never
-// sends them to Gemini clients).
-func (ex *exchange) sseComment(text string) {
-	if ex.stopped {
-		return
-	}
-	fmt.Fprintf(ex.w, ": %s\n\n", text)
-	ex.flush()
-	ex.chunks++
-	ex.maybeHold()
-}
-
 // maybeHold parks the stream after the scripted chunk count.
 func (ex *exchange) maybeHold() {
 	if ex.turn.HoldAfterChunk <= 0 || ex.chunks != ex.turn.HoldAfterChunk {
@@ -118,27 +104,6 @@ func (ex *exchange) finishStream() {
 		ex.profile.markCompleted(ex.index)
 	}
 }
-
-// readBody unmarshals the request body into v, rejecting malformed JSON with
-// the caller's vendor error writer.
-func (ex *exchange) readBody(v any) error {
-	dec := json.NewDecoder(bytesReader(ex.body))
-	if err := dec.Decode(v); err != nil {
-		return err
-	}
-	if dec.More() {
-		return fmt.Errorf("trailing data after the JSON document")
-	}
-	return nil
-}
-
-// headerValues returns every value of a header joined for recording.
-func headerValues(h http.Header, name string) string {
-	return strings.Join(h.Values(name), ", ")
-}
-
-// bodyBase64 exposes the raw body for diagnostics.
-func (ex *exchange) bodyBase64() string { return base64.StdEncoding.EncodeToString(ex.body) }
 
 // drainBody consumes and closes a request body.
 func drainBody(r *http.Request) ([]byte, error) {

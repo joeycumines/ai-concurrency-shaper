@@ -36,6 +36,7 @@ type turn struct {
 	RequireRotatedAuth    bool        `json:"requireRotatedAuth,omitempty"`
 	FinishReason          string      `json:"finishReason,omitempty"`
 	ProviderSteps         []string    `json:"providerSteps,omitempty"`
+	EmptyToolCalls        bool        `json:"emptyToolCalls,omitempty"`
 
 	// continuationHop is runtime-only: set on the copy handed to a request
 	// that answers a Gemini CONTINUATION hop.

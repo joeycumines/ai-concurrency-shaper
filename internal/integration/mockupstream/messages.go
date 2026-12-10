@@ -562,7 +562,6 @@ func (ex *exchange) anthropicContent(req *anthropicRequest, b anthropicBehavior,
 			ex.profile.recordIssued(bind, sig)
 		}
 		content = append(content, anthropicThinkingBlock{Type: "thinking", Thinking: text, Signature: sig})
-		ordinal++
 	}
 
 	stop := "end_turn"

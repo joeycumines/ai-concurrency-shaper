@@ -25,7 +25,6 @@ type outcome struct {
 	noCarrier  bool // the carrier turn delivered no re-embeddable reasoning carrier
 	// carrierStatus pins a failed carrier turn (S5's first request).
 	carrierStatus int
-	note          string
 }
 
 // expectationKey identifies one pinned cell.
