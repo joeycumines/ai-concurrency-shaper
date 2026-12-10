@@ -129,3 +129,163 @@ HEALTHCHECK --interval=2s --timeout=2s --start-period=1s --retries=15 \
     CMD nc -z 127.0.0.1 22
 
 ENTRYPOINT ["/usr/local/bin/agent-harness-entrypoint.sh"]
+
+# ---
+# glibc fallback base (only for tools that empirically fail on musl/Bun).
+
+FROM oven/bun:${BUN_VERSION}-slim AS bun-glibc
+
+FROM node:22-bookworm-slim AS node-bin
+
+FROM debian:bookworm-slim AS base-glibc
+
+ARG BUN_INSTALL_VERSION=latest
+
+ENV BUN_INSTALL=/usr/local/bun \
+    BUN_INSTALL_BIN=/usr/local/bin \
+    PATH="/usr/local/bun/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        jq \
+        netcat-openbsd \
+        openssh-client \
+        openssh-server \
+        procps \
+        ripgrep; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --link --from=bun-glibc /usr/local/bin/bun /usr/local/bin/bun
+COPY --link --from=node-bin /usr/local/bin/node /usr/local/bin/node
+COPY --link --from=node-bin /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --link --from=node-bin /usr/local/bin/npm /usr/local/bin/npm
+COPY --link --from=node-bin /usr/local/bin/npx /usr/local/bin/npx
+
+RUN set -eu; \
+    ln -sf /usr/local/bin/bun /usr/local/bin/bunx; \
+    mkdir -p /usr/local/bun/bin; \
+    bun add -g "bun-install@${BUN_INSTALL_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin/bun /usr/local/bin/bunx /usr/local/bin/bun-install; \
+    bun --version; \
+    node --version
+
+# Mirror the base stage exactly: same agent uid/gid, workspace, sshd drop-in,
+# keygen and entrypoint scripts, and healthcheck.
+RUN set -eu; \
+    groupadd -g 1000 agent; \
+    useradd -u 1000 -g agent -m -d /home/agent -s /bin/bash agent; \
+    usermod -p '*' agent; \
+    mkdir -p /workspace /home/agent/.ssh /run/agent-ssh /etc/ssh/sshd_config.d; \
+    chown -R agent:agent /workspace /home/agent /run/agent-ssh; \
+    chmod 0700 /home/agent/.ssh /run/agent-ssh; \
+    su -s /bin/sh agent -c 'git config --global user.name "Integration Agent" && git config --global user.email "agent@integration.local" && git config --global init.defaultBranch main && git config --global safe.directory /workspace && git init -q /workspace'
+
+COPY --from=base /etc/profile.d/bun.sh /etc/profile.d/bun.sh
+COPY --from=base /etc/ssh/sshd_config.d/99-agent-harness.conf /etc/ssh/sshd_config.d/99-agent-harness.conf
+COPY --from=base /usr/local/bin/agent-harness-keygen.sh /usr/local/bin/agent-harness-keygen.sh
+COPY --from=base /usr/local/bin/agent-harness-entrypoint.sh /usr/local/bin/agent-harness-entrypoint.sh
+
+WORKDIR /workspace
+
+EXPOSE 22
+
+HEALTHCHECK --interval=2s --timeout=2s --start-period=1s --retries=15 \
+    CMD nc -z 127.0.0.1 22
+
+ENTRYPOINT ["/usr/local/bin/agent-harness-entrypoint.sh"]
+
+# ---
+# Agent CLI targets. Versions were checked against the live npm registry.
+
+FROM base AS claude-code
+ARG CLAUDE_CODE_VERSION=2.1.341
+ENV ANTHROPIC_BASE_URL=http://shaper:8080 \
+    ANTHROPIC_API_KEY=test-key \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+    CLAUDE_CODE_DISABLE_FEATURE_FLAGS=1 \
+    DISABLE_TELEMETRY=1 \
+    DISABLE_AUTOUPDATER=1 \
+    DO_NOT_TRACK=1
+RUN set -eu; \
+    AUTHORIZED=1 bun-install --bun -p "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    claude --version
+COPY --chown=agent:agent --chmod=0600 <<'CLAUDE_JSON_EOF' /home/agent/.claude.json
+{"hasCompletedOnboarding": true, "projects": {"/workspace": {"hasTrustDialogAccepted": true}}}
+CLAUDE_JSON_EOF
+
+FROM base AS codex
+ARG CODEX_VERSION=0.175.0
+ENV OPENAI_API_KEY=test-key
+RUN set -eu; \
+    bun-install --bun -p "@openai/codex@${CODEX_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    codex --version
+COPY --chown=agent:agent --chmod=0600 <<'CODEX_CONFIG_EOF' /home/agent/.codex/config.toml
+model_provider = "shaper"
+
+[model_providers.shaper]
+name = "shaper"
+base_url = "http://shaper:8080/v1"
+env_key = "OPENAI_API_KEY"
+wire_api = "responses"
+supports_websockets = false
+
+[analytics]
+enabled = false
+CODEX_CONFIG_EOF
+
+FROM base AS gemini-cli
+ARG GEMINI_CLI_VERSION=0.73.0
+ENV GOOGLE_GEMINI_BASE_URL=http://shaper:8080 \
+    GEMINI_API_KEY=test-key
+RUN set -eu; \
+    bun-install --bun -p "@google/gemini-cli@${GEMINI_CLI_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    gemini --version
+COPY --chown=agent:agent --chmod=0600 <<'GEMINI_SETTINGS_EOF' /home/agent/.gemini/settings.json
+{"security": {"auth": {"selectedType": "gemini-api-key"}}, "telemetry": {"enabled": false}, "general": {"checkpointing": {"enabled": false}, "previewFeatures": false}, "ui": {"autoUpdate": false, "checkForUpdates": false}, "updateCheck": false, "trustedFolders": ["/workspace"]}
+GEMINI_SETTINGS_EOF
+
+FROM base AS opencode
+ARG OPENCODE_V2_VERSION=2.5.1
+ENV OPENCODE_DISABLE_AUTOUPDATE=1 \
+    OPENCODE_DISABLE_MODELS_FETCH=1 \
+    OPENCODE_DISABLE_SHARE=1 \
+    OPENCODE_DISABLE_TELEMETRY=1
+RUN set -eu; \
+    bun-install --bun --trust @opencode/cli -p "@opencode/cli@${OPENCODE_V2_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    opencode --version
+COPY --chown=agent:agent --chmod=0600 <<'OPENCODE_CONFIG_EOF' /home/agent/.config/opencode/opencode.json
+{"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled"}
+OPENCODE_CONFIG_EOF
+
+FROM base AS opencode-v1
+ARG OPENCODE_V1_VERSION=1.19.6
+ENV OPENCODE_DISABLE_AUTOUPDATE=1 \
+    OPENCODE_DISABLE_MODELS_FETCH=1 \
+    OPENCODE_DISABLE_SHARE=1 \
+    OPENCODE_DISABLE_TELEMETRY=1
+RUN set -eu; \
+    bun-install --bun -p "opencode-ai@${OPENCODE_V1_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    opencode --version
+COPY --chown=agent:agent --chmod=0600 <<'OPENCODE_V1_CONFIG_EOF' /home/agent/.config/opencode/opencode.json
+{"$schema": "https://opencode.ai/config.json", "autoupdate": false, "share": "disabled"}
+OPENCODE_V1_CONFIG_EOF
+
+# Copilot's native binary aborts on musl under Bun (Node-API symbols), and its
+# documented runtime is Node.js 22+, so this target uses the glibc base.
+FROM base-glibc AS copilot
+ARG COPILOT_VERSION=1.0.124
+ENV COPILOT_DISABLE_TELEMETRY=1
+RUN set -eu; \
+    bun-install --bun -p "@github/copilot@${COPILOT_VERSION}" || npm install -g "@github/copilot@${COPILOT_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin /usr/local/lib/node_modules; \
+    copilot --version
+
