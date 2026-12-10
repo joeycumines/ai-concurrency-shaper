@@ -122,6 +122,10 @@ services:
       - messages@/v1/messages=chat-completions@/v1/chat/completions
       - -transcode-route
       - responses@/v1/responses=chat-completions@/v1/chat/completions
+      - -transcode-route
+      - gemini@/v1beta/models/{model}:generateContent=chat-completions@/v1/chat/completions
+      - -transcode-route
+      - interactions@/v1beta/interactions=chat-completions@/v1/chat/completions
       - --provider=messages-engine
       - -upstream
       - http://llama-deepseek:8081

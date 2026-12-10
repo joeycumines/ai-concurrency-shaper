@@ -712,7 +712,8 @@
         "singleUseDeletion": "DECISION: authorize-then-`CompareAndDelete` via atomic Lua compare-and-delete replaces `GETDEL`; Redis 6.0 remains in the store suite as the oldest supported server (single-arg `AUTH`, RESP2 default).",
         "continuityBackend": "DECISION: Redis-backed continuity when the provider's envelope store is Redis, in-process otherwise; keyed by principal + account (not target).",
         "anthropicCompaction": "DECISION: `anthropic_compaction` is modeled and replayed (kind 10) because an `UpstreamMessages` deployment can emit compaction blocks on transcoded exchanges; request-side Anthropic `context_management`/`compaction` parameters stay native-only.",
-        "chatClients": "DECISION: CLIs that speak Chat Completions are served by native `chat` routes only; their cross-dialect coverage comes from their Messages/Responses/Gemini modes."
+        "realEngineTokenBudget": "DECISION: the real-engine suite bounds generation at max_tokens 256, not the <= 64 stated in layer3RealEngine.coverage. Evidence: with 64 tokens Qwen3 0.6B spends the entire budget inside its reasoning block and most directions then return an empty visible answer (stop_reason max_tokens), so a 64-token bound cannot observe reasoning-field placement, usage, or terminal handling. 256 keeps the whole suite at about 72s while letting the model finish thinking and answer. Recorded as a deliberate deviation from the coverage text.",
+      "chatClients": "DECISION: CLIs that speak Chat Completions are served by native `chat` routes only; their cross-dialect coverage comes from their Messages/Responses/Gemini modes."
       },
       "liveCodebaseFacts": [
         "`go.mod`: `go 1.27.4`; `github.com/creack/pty v1.1.24 // indirect`; `golang.org/x/sys v0.50.0 // indirect`.",

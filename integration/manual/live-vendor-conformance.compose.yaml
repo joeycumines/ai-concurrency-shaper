@@ -26,10 +26,10 @@ include:
 services:
   shaper:
     environment:
-      - LIVE_ANTHROPIC_KEY=${LIVE_ANTHROPIC_KEY:-}
-      - LIVE_OPENAI_KEY=${LIVE_OPENAI_KEY:-}
-      - LIVE_GEMINI_KEY=${LIVE_GEMINI_KEY:-}
-      - LIVE_CHAT_KEY=${LIVE_CHAT_KEY:-}
+      - LIVE_ANTHROPIC_KEY=${LIVE_ANTHROPIC_KEY:-placeholder}
+      - LIVE_OPENAI_KEY=${LIVE_OPENAI_KEY:-placeholder}
+      - LIVE_GEMINI_KEY=${LIVE_GEMINI_KEY:-placeholder}
+      - LIVE_CHAT_KEY=${LIVE_CHAT_KEY:-placeholder}
     volumes:
       - ./integration/manual/captures:/captures
     command:
@@ -38,13 +38,13 @@ services:
       - -metrics-bind
       - :9090
       - -model-table
-      - "live-model@live-anthropic=${LIVE_ANTHROPIC_MODEL:-unset};via=messages"
+      - "live-anthropic-model@live-anthropic=${LIVE_ANTHROPIC_MODEL:-unset};via=messages"
       - -model-table
-      - "live-model@live-openai=${LIVE_OPENAI_MODEL:-unset};via=responses"
+      - "live-openai-model@live-openai=${LIVE_OPENAI_MODEL:-unset};via=responses"
       - -model-table
-      - "live-model@live-gemini=${LIVE_GEMINI_MODEL:-unset};via=gemini"
+      - "live-gemini-model@live-gemini=${LIVE_GEMINI_MODEL:-unset};via=gemini"
       - -model-table
-      - "live-model@live-chat=${LIVE_CHAT_MODEL:-unset};via=chat"
+      - "live-chat-model@live-chat=${LIVE_CHAT_MODEL:-unset};via=chat"
       - --provider=live-anthropic
       - -upstream
       - ${LIVE_ANTHROPIC_BASE_URL:-http://127.0.0.1:1}

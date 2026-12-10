@@ -146,10 +146,11 @@ func postJSONSafe(url string, body []byte) (httpResult, error) {
 
 // answer is the client-observable result of one exchange.
 type answer struct {
-	text      string
-	terminals int
-	hasUsage  bool
-	valid     bool
+	text         string
+	terminals    int
+	hasUsage     bool
+	hasReasoning bool
+	valid        bool
 }
 
 // parseAnswer validates a client response independently per dialect.
@@ -179,6 +180,9 @@ func parseJSONAnswer(t *testing.T, dialect clientDialect, body []byte) answer {
 		for _, block := range doc.Content {
 			if block.Type == "text" {
 				out.text += block.Text
+			}
+			if block.Type == "thinking" || block.Type == "redacted_thinking" {
+				out.hasReasoning = true
 			}
 		}
 		out.hasUsage = len(doc.Usage) > 0 && string(doc.Usage) != "null"
@@ -393,15 +397,15 @@ type engineOutcome struct {
 var enginePins = map[string]engineOutcome{
 	"gemini_to_chat_deepseek/json":         {status: 502},
 	"gemini_to_chat_deepseek/stream":       {status: 200, errorEvent: true, emptyText: true},
-	"gemini_to_chat_legacy/json":           {status: 404},
-	"gemini_to_chat_legacy/stream":         {status: 404},
+	"gemini_to_chat_legacy/json":           {status: 502},
+	"gemini_to_chat_legacy/stream":         {status: 200, errorEvent: true, emptyText: true},
 	"gemini_to_messages_engine/json":       {status: 502},
 	"gemini_to_messages_engine/stream":     {status: 200, errorEvent: true, emptyText: true},
 	"gemini_to_responses_engine/stream":    {status: 200, errorEvent: true, emptyText: true},
 	"interactions_to_chat_deepseek/json":   {status: 502},
 	"interactions_to_chat_deepseek/stream": {status: 200, errorEvent: true, emptyText: true},
-	"interactions_to_chat_legacy/json":     {status: 404},
-	"interactions_to_chat_legacy/stream":   {status: 404},
+	"interactions_to_chat_legacy/json":     {status: 502},
+	"interactions_to_chat_legacy/stream":   {status: 200, errorEvent: true, emptyText: true},
 	"messages_to_responses_engine/stream":  {status: 200, errorEvent: true, emptyText: true},
 	"responses_to_messages_engine/stream":  {status: 200, errorEvent: true, emptyText: true},
 }
@@ -463,6 +467,15 @@ func TestRealEngineTranscoding(t *testing.T) {
 						want.status, want.errorEvent, want.emptyText, truncate(res.Body, 600))
 					return
 				}
+				switch key {
+				case "messages_to_chat_deepseek/json", "messages_to_chat_legacy/json":
+					// Qwen3 always reasons in thinking mode; the engine's
+					// reasoning must reach the Messages client as a thinking
+					// block rather than being merged into visible text.
+					if !got.hasReasoning {
+						t.Errorf("%s: client answer carried no thinking block: %s", key, truncate(res.Body, 1024))
+					}
+				}
 				if res.Status == 200 && !observed.errorEvent {
 					if stream && got.terminals != 1 {
 						t.Errorf("stream carried %d terminal events, want exactly 1", got.terminals)
@@ -509,6 +522,12 @@ func TestRealEngineNativePassthrough(t *testing.T) {
 		res := postJSON(t, shaperURL+"/messages-engine/v1/messages", body)
 		if want := expectEngine("native_messages"); res.Status != want.status {
 			t.Errorf("PIN native_messages status=%d (pinned %d; body %s)", res.Status, want.status, truncate(res.Body, 600))
+			return
+		}
+		if res.Status == 200 {
+			if got := parseJSONAnswer(t, dialectMessages, res.Body); !got.valid {
+				t.Errorf("native Messages answer is not a valid Messages document: %s", truncate(res.Body, 1024))
+			}
 		}
 	})
 	t.Run("responses", func(t *testing.T) {
@@ -516,6 +535,12 @@ func TestRealEngineNativePassthrough(t *testing.T) {
 		res := postJSON(t, shaperURL+"/responses-engine/v1/responses", body)
 		if want := expectEngine("native_responses"); res.Status != want.status {
 			t.Errorf("PIN native_responses status=%d (pinned %d; body %s)", res.Status, want.status, truncate(res.Body, 600))
+			return
+		}
+		if res.Status == 200 {
+			if got := parseJSONAnswer(t, dialectResponses, res.Body); !got.valid {
+				t.Errorf("native Responses answer is not a valid Responses document: %s", truncate(res.Body, 1024))
+			}
 		}
 	})
 }
@@ -541,7 +566,13 @@ func TestRealEngineCancel(t *testing.T) {
 		_, _ = resp.Body.Read(buf)
 		_ = resp.Body.Close()
 	}()
-	time.Sleep(2 * time.Second)
+	started := time.Now()
+	for activeSessions(t) == 0 {
+		if time.Since(started) > 20*time.Second {
+			t.Fatalf("the streamed request never became active")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	cancel()
 	deadline := time.Now().Add(30 * time.Second)
 	for {

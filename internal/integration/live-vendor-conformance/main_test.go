@@ -7,6 +7,7 @@ package integration
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 var integrationTestEnabled = flag.Bool("integration", false, "Run integration tests.")
@@ -77,14 +79,13 @@ type vendor struct {
 	baseVar  string
 	keyVar   string
 	modelVar string
-	native   clientDialect
 }
 
 var vendors = []vendor{
-	{name: "anthropic", provider: "live-anthropic", baseVar: "LIVE_ANTHROPIC_BASE_URL", keyVar: "LIVE_ANTHROPIC_KEY", modelVar: "LIVE_ANTHROPIC_MODEL", native: dialectMessages},
-	{name: "openai", provider: "live-openai", baseVar: "LIVE_OPENAI_BASE_URL", keyVar: "LIVE_OPENAI_KEY", modelVar: "LIVE_OPENAI_MODEL", native: dialectResponses},
-	{name: "gemini", provider: "live-gemini", baseVar: "LIVE_GEMINI_BASE_URL", keyVar: "LIVE_GEMINI_KEY", modelVar: "LIVE_GEMINI_MODEL", native: dialectGemini},
-	{name: "chat", provider: "live-chat", baseVar: "LIVE_CHAT_BASE_URL", keyVar: "LIVE_CHAT_KEY", modelVar: "LIVE_CHAT_MODEL", native: dialectMessages},
+	{name: "anthropic", provider: "live-anthropic", baseVar: "LIVE_ANTHROPIC_BASE_URL", keyVar: "LIVE_ANTHROPIC_KEY", modelVar: "LIVE_ANTHROPIC_MODEL"},
+	{name: "openai", provider: "live-openai", baseVar: "LIVE_OPENAI_BASE_URL", keyVar: "LIVE_OPENAI_KEY", modelVar: "LIVE_OPENAI_MODEL"},
+	{name: "gemini", provider: "live-gemini", baseVar: "LIVE_GEMINI_BASE_URL", keyVar: "LIVE_GEMINI_KEY", modelVar: "LIVE_GEMINI_MODEL"},
+	{name: "chat", provider: "live-chat", baseVar: "LIVE_CHAT_BASE_URL", keyVar: "LIVE_CHAT_KEY", modelVar: "LIVE_CHAT_MODEL"},
 }
 
 func (v vendor) configured() bool {
@@ -408,15 +409,14 @@ func TestLiveVendorConformance(t *testing.T) {
 // runVendorDirection drives one 3-turn exchange and asserts the vendor
 // accepts every replayed turn.
 func runVendorDirection(t *testing.T, v vendor, dialect clientDialect) {
-	conv := &conversation{dialect: dialect, model: "live-model"}
+	conv := &conversation{dialect: dialect, model: "live-" + v.name + "-model"}
 	prompts := []string{
 		"Use the get_weather tool for Tokyo, then report the result.",
 		"What did the tool return?",
 		"Summarize in one sentence.",
 	}
 	for turnIndex, prompt := range prompts {
-		withTools := turnIndex == 0
-		body := conv.render(prompt, withTools)
+		body := conv.render(prompt, true)
 		status, response, err := post(shaperURL+"/"+v.provider+clientPath(dialect, conv.model), body)
 		if err != nil {
 			t.Fatalf("turn %d: %v", turnIndex+1, err)
@@ -430,6 +430,9 @@ func runVendorDirection(t *testing.T, v vendor, dialect clientDialect) {
 			t.Fatalf("turn %d: decode vendor answer: %v", turnIndex+1, err)
 		}
 		conv.appendAssistant(answer)
+		if turnIndex == 0 && len(answer.toolCalls) == 0 {
+			t.Fatalf("turn 1 produced no tool call, so the tool loop was never exercised: %s", truncate(response, 1200))
+		}
 		if len(answer.toolCalls) > 0 {
 			results := make([]string, len(answer.toolCalls))
 			for i := range results {
@@ -490,11 +493,19 @@ func redactCaptures(dir string) error {
 	}
 	sort.Strings(secrets)
 	emailPattern := regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+	// The redacted output lives in its own directory: nothing unredacted is
+	// ever produced for sharing.
 	redactedDir := filepath.Join(dir, "redacted")
 	if err := os.MkdirAll(redactedDir, 0o700); err != nil {
 		return err
 	}
 	count := 0
+	for _, existing := range mustReadDir(redactedDir) {
+		var n int
+		if _, err := fmt.Sscanf(strings.TrimSuffix(strings.TrimSuffix(existing, ".redacted.json"), filepath.Ext(existing)), "%*[^-]-%d", &n); err == nil && n >= count {
+			count = n + 1
+		}
+	}
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || strings.HasSuffix(entry.Name(), ".redacted.json") {
 			continue
@@ -541,6 +552,16 @@ func vendorFromCapture(doc any) string {
 func redactValue(value any, secrets []string, emailPattern *regexp.Regexp) any {
 	switch typed := value.(type) {
 	case map[string]any:
+		// A captured body stored base64 (non-UTF-8) is decoded, redacted as
+		// text, and re-encoded so no secret survives inside it.
+		if encoded, ok := typed["base64"].(string); ok {
+			if decoded, err := base64.StdEncoding.DecodeString(encoded); err == nil && utf8.Valid(decoded) {
+				var nested any = string(decoded)
+				nested = redactValue(nested, secrets, emailPattern)
+				delete(typed, "base64")
+				typed["text"] = nested
+			}
+		}
 		out := make(map[string]any, len(typed))
 		for key, member := range typed {
 			if sensitiveKey(key) {
@@ -561,10 +582,27 @@ func redactValue(value any, secrets []string, emailPattern *regexp.Regexp) any {
 			typed = strings.ReplaceAll(typed, secret, "REDACTED")
 		}
 		typed = emailPattern.ReplaceAllString(typed, "redacted@example.invalid")
+		typed = orgIDPattern.ReplaceAllString(typed, "REDACTED")
 		return typed
 	default:
 		return value
 	}
+}
+
+// orgIDPattern matches organization/project identifiers embedded in text.
+var orgIDPattern = regexp.MustCompile(`\b(?:org|proj|project)[-_][A-Za-z0-9]{4,}\b`)
+
+// mustReadDir lists a directory, returning nil when it is absent.
+func mustReadDir(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
 }
 
 // sensitiveKey reports header/field names whose values are never shared.
@@ -572,7 +610,7 @@ func sensitiveKey(key string) bool {
 	lower := strings.ToLower(key)
 	for _, needle := range []string{
 		"authorization", "api-key", "apikey", "api_key", "x-goog-api-key", "token",
-		"secret", "password", "cookie", "organization", "project", "user-agent",
+		"secret", "password", "cookie", "organization", "project", "user-agent", "bearer",
 	} {
 		if strings.Contains(lower, needle) {
 			return true
