@@ -2,8 +2,10 @@ package integration
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // matrixCell is one of the 20 (client dialect x upstream dialect) directions.
@@ -98,6 +100,18 @@ func streamName(stream bool) string {
 	return "json"
 }
 
+// drainSlots waits until the proxy has no in-flight request, so one subtest
+// can never observe a previous subtest's lingering exchange.
+func drainSlots(t *testing.T) {
+	t.Helper()
+	waitFor(t, "shaper_active to return to 0", 10*time.Second, func() error {
+		if active := activeSessions(t); active != 0 {
+			return fmt.Errorf("active sessions = %g", active)
+		}
+		return nil
+	})
+}
+
 // TestTranscodeMatrixBaseline drives every direction against every assigned
 // profile in both modes.
 func TestTranscodeMatrixBaseline(t *testing.T) {
@@ -109,14 +123,20 @@ func TestTranscodeMatrixBaseline(t *testing.T) {
 				for _, stream := range []bool{false, true} {
 					stream := stream
 					t.Run(profile+"/"+streamName(stream), func(t *testing.T) {
-						t.Run("s1_text", func(t *testing.T) { testS1Text(t, cell, profile, stream) })
-						t.Run("s2_tool_loop", func(t *testing.T) { testS2ToolLoop(t, cell, profile, stream) })
-						t.Run("s3_reasoning_replay", func(t *testing.T) { testS3ReasoningReplay(t, cell, profile, stream) })
-						if stream {
-							t.Run("s4_cancel", func(t *testing.T) { testS4Cancel(t, cell, profile) })
+						run := func(name string, fn func(*testing.T)) {
+							t.Run(name, func(t *testing.T) {
+								defer drainSlots(t)
+								fn(t)
+							})
 						}
-						t.Run("s5_tampered", func(t *testing.T) { testS5Tampered(t, cell, profile, stream) })
-						t.Run("s6_relay", func(t *testing.T) { testS6Relay(t, cell, profile, stream) })
+						run("s1_text", func(t *testing.T) { testS1Text(t, cell, profile, stream) })
+						run("s2_tool_loop", func(t *testing.T) { testS2ToolLoop(t, cell, profile, stream) })
+						run("s3_reasoning_replay", func(t *testing.T) { testS3ReasoningReplay(t, cell, profile, stream) })
+						if stream {
+							run("s4_cancel", func(t *testing.T) { testS4Cancel(t, cell, profile) })
+						}
+						run("s5_tampered", func(t *testing.T) { testS5Tampered(t, cell, profile, stream) })
+						run("s6_relay", func(t *testing.T) { testS6Relay(t, cell, profile, stream) })
 					})
 				}
 			}

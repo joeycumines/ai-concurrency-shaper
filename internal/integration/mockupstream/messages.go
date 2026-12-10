@@ -306,6 +306,7 @@ func writeDigestPart(h hash.Hash, raw []byte) {
 // anthropicBehavior is one profile's strictness/emission configuration.
 type anthropicBehavior struct {
 	requireVersion          bool
+	verifySignatures        bool
 	rejectThinkingDisabled  bool
 	rejectBetweenToolsExtra bool
 	rejectBlockBindingUse   bool
@@ -324,6 +325,7 @@ const anthropicThinkingBeta = "thinking-binding-controls-2026-08-01"
 func handleAnthropicFableStrict(ex *exchange) {
 	handleAnthropic(ex, anthropicBehavior{
 		requireVersion:          true,
+		verifySignatures:        true,
 		rejectThinkingDisabled:  true,
 		rejectBetweenToolsExtra: true,
 		rejectBlockBindingUse:   true,
@@ -339,6 +341,7 @@ func handleAnthropicFableStrict(ex *exchange) {
 func handleAnthropicCohortWarn(ex *exchange) {
 	handleAnthropic(ex, anthropicBehavior{
 		requireVersion:          true,
+		verifySignatures:        true,
 		rejectThinkingDisabled:  true,
 		rejectBetweenToolsExtra: true,
 		rejectBlockBindingUse:   true,
@@ -353,6 +356,7 @@ func handleAnthropicCohortWarn(ex *exchange) {
 
 func handleAnthropicOSSUnsigned(ex *exchange) {
 	handleAnthropic(ex, anthropicBehavior{
+		prefixMode:           "silent",
 		emitUnsignedThinking: true,
 		emitExtensions:       true,
 	})
@@ -451,6 +455,9 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 			switch block.Type {
 			case "thinking", "redacted_thinking":
 				hasThinking = true
+				if !b.verifySignatures {
+					continue
+				}
 				artifact := block.Signature
 				kind := "thinking"
 				if block.Type == "redacted_thinking" {

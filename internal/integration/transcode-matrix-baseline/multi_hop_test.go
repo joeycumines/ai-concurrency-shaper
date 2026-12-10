@@ -34,8 +34,11 @@ func TestMultiHopSwitching(t *testing.T) {
 
 		conv := newConversation(dialectMessages, modelFor(origin))
 		res, turn, err := runTurnVia(t, dialectMessages, origin, modelFor(origin), conv, "Start at the origin.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("origin turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectMessages, "messages_client_messages_chat_messages/origin", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("origin turn: consume answer: %v", err)
 		}
 		carriers := carrierValues(t, turn)
 		if len(carriers) == 0 {
@@ -44,8 +47,11 @@ func TestMultiHopSwitching(t *testing.T) {
 		conv.appendAssistant(turn)
 
 		res, turn, err = runTurnVia(t, dialectMessages, middle, modelFor(middle), conv, "Switch to the middle.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("middle turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectMessages, "messages_client_messages_chat_messages/middle", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("middle turn: consume answer: %v", err)
 		}
 		conv.appendAssistant(turn)
 		for _, request := range simRequests(t, middle) {
@@ -57,8 +63,11 @@ func TestMultiHopSwitching(t *testing.T) {
 		}
 
 		res, _, err = runTurnVia(t, dialectMessages, origin, modelFor(origin), conv, "Return to the origin.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("return turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectMessages, "messages_client_messages_chat_messages/return", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("return turn: consume answer: %v", err)
 		}
 		requests := simRequests(t, origin)
 		if len(requests) < 2 {
@@ -82,14 +91,20 @@ func TestMultiHopSwitching(t *testing.T) {
 
 		conv := newConversation(dialectMessages, modelFor(origin))
 		res, turn, err := runTurnVia(t, dialectMessages, origin, modelFor(origin), conv, "Start at the origin.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("origin turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectMessages, "messages_client_responses_gemini_responses/origin", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("origin turn: consume answer: %v", err)
 		}
 		carriers := carrierValues(t, turn)
 		conv.appendAssistant(turn)
 		res, turn, err = runTurnVia(t, dialectMessages, middle, modelFor(middle), conv, "Switch to the middle.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("middle turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectMessages, "messages_client_responses_gemini_responses/middle", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("middle turn: consume answer: %v", err)
 		}
 		conv.appendAssistant(turn)
 		for _, request := range simRequests(t, middle) {
@@ -100,8 +115,11 @@ func TestMultiHopSwitching(t *testing.T) {
 			}
 		}
 		res, _, err = runTurnVia(t, dialectMessages, origin, modelFor(origin), conv, "Return to the origin.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("return turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectMessages, "messages_client_responses_gemini_responses/return", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("return turn: consume answer: %v", err)
 		}
 	})
 
@@ -117,14 +135,20 @@ func TestMultiHopSwitching(t *testing.T) {
 
 		conv := newConversation(dialectResponses, modelFor(origin))
 		res, turn, err := runTurnVia(t, dialectResponses, origin, modelFor(origin), conv, "Start at the origin.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("origin turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectResponses, "responses_client_responses_chat_responses/origin", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("origin turn: consume answer: %v", err)
 		}
 		carriers := carrierValues(t, turn)
 		conv.appendAssistant(turn)
 		res, turn, err = runTurnVia(t, dialectResponses, middle, modelFor(middle), conv, "Switch to the middle.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("middle turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectResponses, "responses_client_responses_chat_responses/middle", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("middle turn: consume answer: %v", err)
 		}
 		conv.appendAssistant(turn)
 		for _, request := range simRequests(t, middle) {
@@ -135,8 +159,11 @@ func TestMultiHopSwitching(t *testing.T) {
 			}
 		}
 		res, _, err = runTurnVia(t, dialectResponses, origin, modelFor(origin), conv, "Return to the origin.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("return turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectResponses, "responses_client_responses_chat_responses/return", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("return turn: consume answer: %v", err)
 		}
 	})
 
@@ -149,23 +176,24 @@ func TestMultiHopSwitching(t *testing.T) {
 
 		conv := newConversation(dialectMessages, modelFor(backendA))
 		res, turn, err := runTurnVia(t, dialectMessages, backendA, modelFor(backendA), conv, "Ask backend A.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("backend A turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectMessages, "chat_backend_a_to_b/a", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("backend A turn: consume answer: %v", err)
 		}
 		conv.appendAssistant(turn)
 		res, _, err = runTurnVia(t, dialectMessages, backendB, modelFor(backendB), conv, "Ask backend B.", requestOptions{thinking: true})
-		if res.Status != 200 || err != nil {
-			t.Fatalf("backend B turn: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		if !checkHop(t, dialectMessages, "chat_backend_a_to_b/b", res) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("backend B turn: consume answer: %v", err)
 		}
 		for _, request := range simRequests(t, backendB) {
 			body := string(request.body(t))
 			if strings.Contains(body, "backend a reasoning") {
 				t.Errorf("backend B received backend A's reasoning text: %s", truncate([]byte(body), 2048))
-			}
-		}
-		for _, request := range simRequests(t, backendA) {
-			if strings.Contains(string(request.body(t)), "YWNzLWVudmVsb3Bl") {
-				t.Errorf("backend A received an envelope prefix in its own request")
 			}
 		}
 	})

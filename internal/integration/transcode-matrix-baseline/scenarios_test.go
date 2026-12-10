@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -86,11 +87,10 @@ func testS2ToolLoop(t *testing.T, cell matrixCell, profile string, stream bool) 
 	conv := newConversation(cell.client, modelFor(profile))
 	opts := requestOptions{tools: true, stream: stream}
 	key := expectationKey{scenario: S2, cell: cellKey(cell), profile: profile, stream: stream}
-	want := expect(S2, cell, profile, stream)
 
 	res, turn, err := runTurn(t, cell, profile, conv, "What is the weather in Tokyo?", opts)
 	if res.Status != 200 || err != nil {
-		checkOutcome(t, key, want, res, turn, err)
+		checkOutcome(t, stepKey(key, "t1"), expectStep(S2, cell, profile, "t1", stream), res, turn, err)
 		assertNoEnvelopeLeak(t, profile)
 		return
 	}
@@ -118,9 +118,9 @@ func testS2ToolLoop(t *testing.T, cell matrixCell, profile string, stream bool) 
 				identitySurvived = strings.Contains(second, weatherToolName)
 			}
 		}
-		checkOutcome(t, key, want, res, turn, err, identitySurvived)
+		checkOutcome(t, stepKey(key, "t2"), expectStep(S2, cell, profile, "t2", stream), res, turn, err, identitySurvived)
 	} else {
-		checkOutcome(t, key, want, res, turn, err)
+		checkOutcome(t, stepKey(key, "t2"), expectStep(S2, cell, profile, "t2", stream), res, turn, err)
 	}
 	assertNoEnvelopeLeak(t, profile)
 }
@@ -171,10 +171,9 @@ func testS3ReasoningReplay(t *testing.T, cell matrixCell, profile string, stream
 	conv := newConversation(cell.client, modelFor(profile))
 	opts := requestOptions{stream: stream, thinking: true}
 	key := expectationKey{scenario: S3, cell: cellKey(cell), profile: profile, stream: stream}
-	want := expect(S3, cell, profile, stream)
 
 	res, turn, err := runTurn(t, cell, profile, conv, "Reason about step one.", opts)
-	checkOutcome(t, key, want, res, turn, err)
+	checkOutcome(t, stepKey(key, "t1"), expectStep(S3, cell, profile, "t1", stream), res, turn, err)
 	if res.Status != 200 || err != nil {
 		assertNoEnvelopeLeak(t, profile)
 		return
@@ -184,7 +183,11 @@ func testS3ReasoningReplay(t *testing.T, cell matrixCell, profile string, stream
 
 	for turnIndex := 2; turnIndex <= 3; turnIndex++ {
 		res, turn, err = runTurn(t, cell, profile, conv, fmt.Sprintf("Reason about step %d.", turnIndex), opts)
-		checkOutcome(t, key, want, res, turn, err)
+		if !checkOutcome(t, stepKey(key, fmt.Sprintf("t%d", turnIndex)), expectStep(S3, cell, profile, fmt.Sprintf("t%d", turnIndex), stream), res, turn, err) {
+			for i, request := range simRequests(t, profile) {
+				t.Logf("upstream request %d (verdict %s %s): %s", i+1, request.Verdict, request.Rejection, truncate(request.body(t), 3000))
+			}
+		}
 		if res.Status != 200 || err != nil {
 			break
 		}
@@ -215,25 +218,23 @@ func testS4Cancel(t *testing.T, cell matrixCell, profile string) {
 	body := conv.renderRequest("Hold the stream, please.", requestOptions{stream: true})
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, providerURL(cell, profile, true), bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{}).Do(req)
-	if err != nil {
-		t.Fatalf("start stream: %v", err)
-	}
-	readDone := make(chan struct{})
 	go func() {
-		defer close(readDone)
-		buf := make([]byte, 512)
-		_, _ = resp.Body.Read(buf)
+		resp, err := (&http.Client{}).Do(req)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
 	}()
-	<-readDone
+
 	simWaitHeld(t, profile)
 	cancel()
-	_ = resp.Body.Close()
 
 	waitFor(t, "the simulator to observe the upstream cancel", 10*time.Second, func() error {
 		for _, event := range simEvents(t, profile) {
@@ -311,7 +312,6 @@ func tamperJSONField(document, field string) string {
 func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) {
 	simReset(t)
 	key := expectationKey{scenario: S5, cell: cellKey(cell), profile: profile, stream: stream}
-	want := expect(S5, cell, profile, stream)
 
 	// Turn 1: a reasoning-bearing answer whose carrier the client keeps.
 	simScript(t, profile, []map[string]any{
@@ -319,14 +319,18 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 	})
 	conv := newConversation(cell.client, modelFor(profile))
 	res, turn, err := runTurn(t, cell, profile, conv, "Produce a carrier.", requestOptions{thinking: true, stream: stream})
-	if res.Status != 200 || err != nil {
-		if want.carrierStatus != 0 {
-			if res.Status != want.carrierStatus {
-				t.Errorf("PIN %s %s %s %s carrierStatus=%d (pinned %d)", key.scenario, key.cell, key.profile, streamName(key.stream), res.Status, want.carrierStatus)
-			}
-			return
+	carrierErrorEvent := err != nil
+	if res.Status == 200 && !carrierErrorEvent {
+		carrierErrorEvent = streamHasErrorEvent(cell.client, res.Body)
+	}
+	if res.Status != 200 || carrierErrorEvent {
+		carrierKey := stepKey(key, "carrier")
+		carrierWant := expectStep(S5, cell, profile, "carrier", stream)
+		if res.Status != carrierWant.carrierStatus || carrierErrorEvent != carrierWant.carrierErrorEvent {
+			t.Errorf("PIN %s %s %s %s carrierStatus=%d carrierErrorEvent=%v (pinned %d %v; err %v; body %s)",
+				carrierKey.scenario, carrierKey.cell, carrierKey.profile, streamName(carrierKey.stream), res.Status, carrierErrorEvent, carrierWant.carrierStatus, carrierWant.carrierErrorEvent, err, truncate(res.Body, 400))
 		}
-		t.Fatalf("carrier turn failed: status %d err %v body %s", res.Status, err, truncate(res.Body, 1024))
+		return
 	}
 	conv.appendAssistant(turn)
 	hasCarrier := len(carrierValues(t, turn)) > 0
@@ -334,8 +338,10 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 		hasCarrier = tamperCarrier(conv)
 	}
 	if !hasCarrier {
-		if !want.noCarrier {
-			t.Errorf("PIN %s %s %s %s noCarrier=true", key.scenario, key.cell, key.profile, streamName(key.stream))
+		carrierKey := stepKey(key, "carrier")
+		carrierWant := expectStep(S5, cell, profile, "carrier", stream)
+		if !carrierWant.noCarrier {
+			t.Errorf("PIN %s %s %s %s noCarrier=true", carrierKey.scenario, carrierKey.cell, carrierKey.profile, streamName(carrierKey.stream))
 		}
 		return
 	}
@@ -365,11 +371,21 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 	}()
 	time.Sleep(400 * time.Millisecond)
 	simRelease(t, profile)
-	<-blockerDone
-	out := <-tamperedDone
+	select {
+	case <-blockerDone:
+	case <-time.After(60 * time.Second):
+		t.Fatalf("blocker request did not finish after release")
+	}
+	var out httpResult
+	select {
+	case out = <-tamperedDone:
+	case <-time.After(60 * time.Second):
+		t.Fatalf("tampered request did not finish")
+	}
 
-	checkOutcome(t, key, want, out, turnResult{}, nil)
-	if stream && out.Status == 200 && want.errorEvent {
+	mainWant := expectStep(S5, cell, profile, "main", stream)
+	checkOutcome(t, stepKey(key, "main"), mainWant, out, turnResult{}, nil)
+	if stream && out.Status == 200 && mainWant.errorEvent {
 		if !streamHasErrorEvent(cell.client, out.Body) {
 			t.Errorf("expected a dialect SSE error event after the commit, got %s", truncate(out.Body, 1024))
 		}
