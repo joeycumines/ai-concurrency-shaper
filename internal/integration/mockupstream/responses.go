@@ -262,6 +262,7 @@ var knownResponsesInputTypes = map[string]bool{
 	"function_call":        true,
 	"function_call_output": true,
 	"item_reference":       true,
+	"compaction":           true,
 }
 
 func handleResponses(ex *exchange, b responsesBehavior) {
@@ -285,6 +286,14 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 	var req responsesRequest
 	if err := json.Unmarshal(ex.body, &req); err != nil {
 		ex.reject(http.StatusBadRequest, "malformed request JSON", responsesError("malformed request JSON: "+err.Error(), "invalid_request_error", nil, nil))
+		return
+	}
+	if req.Model == "" || len(trimJSONSpace(req.Input)) == 0 || string(trimJSONSpace(req.Input)) == "null" {
+		missing := "model"
+		if len(trimJSONSpace(req.Input)) == 0 || string(trimJSONSpace(req.Input)) == "null" {
+			missing = "input"
+		}
+		ex.reject(http.StatusBadRequest, "missing required field "+missing, responsesError(missing+": field required", "invalid_request_error", strPtr(missing), nil))
 		return
 	}
 	items, err := parseResponsesInput(req.Input)
@@ -352,6 +361,9 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 	}
 
 	for i, item := range decoded {
+		if dropReplayedReasoning && item.Type == "reasoning" {
+			continue
+		}
 		switch item.Type {
 		case "reasoning":
 			if b.rejectReplayedIDs && item.ID != "" {
@@ -391,8 +403,18 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 					}
 				}
 			}
+		case "compaction":
+			if item.EncryptedContent != nil && *item.EncryptedContent != "" {
+				bind := binding([]byte(item.ID), []byte(convDigest))
+				if !ex.sim.verifySignature(ex.profile, *item.EncryptedContent, bind) {
+					ex.reject(http.StatusBadRequest, "invalid replayed compaction content", responsesError(
+						"The encrypted compaction content is invalid or was produced for a different conversation.",
+						"invalid_request_error", strPtr(fmt.Sprintf("input[%d].encrypted_content", i)), strPtr("invalid_value")))
+					return
+				}
+			}
 		default:
-			if b.strictPairs && item.ID != "" {
+			if b.strictPairs && !dropReplayedReasoning && item.ID != "" {
 				if owner, ok := ex.profile.pairedOwner(item.ID); ok {
 					found := false
 					for _, earlier := range decoded[:i] {
@@ -411,7 +433,6 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 			}
 		}
 	}
-	_ = dropReplayedReasoning
 
 	ex.accept()
 	resp := &responsesTurnRequest{
@@ -495,6 +516,7 @@ func (ex *exchange) responsesOutput(t *responsesTurnRequest) ([]any, responsesUs
 			EncryptedContent: encrypted,
 		}
 		if t.behavior.noEncryptedContent {
+			item.Summary = []responsesSummary{}
 			item.Content = []responsesReasoningText{{Type: "reasoning_text", Text: summaryText}}
 		}
 		if ex.turn.ItemExtension {
@@ -645,9 +667,9 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 		if len(output) == 1 {
 			if message, ok := output[0].(responsesOutputMessage); ok && len(message.Content) == 1 {
 				if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
-					"ID":               envelope.ID,
-					"MODEL":            t.req.Model,
-					"TEXT":             message.Content[0].Text,
+					"ID":               fixtureString(envelope.ID),
+					"MODEL":            fixtureString(t.req.Model),
+					"TEXT":             fixtureString(message.Content[0].Text),
 					"INPUT_TOKENS":     itoa(usage.InputTokens),
 					"OUTPUT_TOKENS":    itoa(usage.OutputTokens),
 					"REASONING_TOKENS": itoa(usage.OutputTokensDetails.ReasoningTokens),

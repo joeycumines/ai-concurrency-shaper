@@ -50,14 +50,15 @@ type heldStream struct {
 
 // profileState is the independent state of one mounted profile.
 type profileState struct {
-	name string
-	id   byte
+	name     string
+	id       byte
+	protocol protoKind
 
 	mu       sync.Mutex
 	turns    []turn
 	requests []requestRecord
 	events   map[int]*eventRecord
-	held     *heldStream
+	held     map[int]*heldStream
 	conv     conversationState
 
 	// handle renders this profile's upstream responses.
@@ -96,6 +97,7 @@ func newProfileState(name string, id byte) *profileState {
 		name:   name,
 		id:     id,
 		events: make(map[int]*eventRecord),
+		held:   make(map[int]*heldStream),
 		conv:   newConversationState(),
 	}
 }
@@ -126,6 +128,7 @@ func newSimulator() *simulator {
 		entry := &profiles[i]
 		state := newProfileState(entry.name, byte(i+1))
 		state.handle = entry.handle
+		state.protocol = entry.protocol
 		s.profiles[entry.name] = state
 	}
 	return s
@@ -143,10 +146,8 @@ func (s *simulator) reset() {
 		p.turns = nil
 		p.requests = nil
 		p.events = make(map[int]*eventRecord)
-		if p.held != nil {
-			p.releaseHeldLocked()
-		}
-		p.held = nil
+		p.releaseHeldLocked()
+		p.held = make(map[int]*heldStream)
 		p.conv = newConversationState()
 		p.mu.Unlock()
 	}
@@ -191,13 +192,16 @@ func (p *profileState) nextTurn() turn {
 		t := p.turns[0]
 		if t.ContinuationHops > 0 {
 			// A scripted continuation keeps the turn at the head until its
-			// hops are spent; the final answer is the next request.
-			t.ContinuationHops--
+			// hops are spent; the final answer is the next request. Only the
+			// returned copy carries the runtime hop flag.
+			hops := t.ContinuationHops - 1
+			p.turns[0].ContinuationHops = hops
+			t.ContinuationHops = hops
 			t.continuationHop = true
-			p.turns[0] = t
 			return t
 		}
 		p.turns = p.turns[1:]
+		t.continuationHop = false
 		return t
 	}
 	return defaultTurn()
@@ -214,7 +218,7 @@ func (p *profileState) markHeld(requestID, chunk int) *heldStream {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	h := &heldStream{release: make(chan struct{}), requestID: requestID}
-	p.held = h
+	p.held[requestID] = h
 	if ev := p.events[requestID]; ev != nil {
 		ev.HeldAtChunk = chunk
 	}
@@ -231,9 +235,11 @@ func (h *heldStream) wait(done <-chan struct{}) (canceled bool) {
 }
 
 func (p *profileState) releaseHeldLocked() {
-	if p.held != nil && !p.held.released {
-		p.held.released = true
-		close(p.held.release)
+	for _, held := range p.held {
+		if !held.released {
+			held.released = true
+			close(held.release)
+		}
 	}
 }
 
@@ -252,6 +258,7 @@ func (p *profileState) finishHeld(h *heldStream) {
 		h.released = true
 		close(h.release)
 	}
+	delete(p.held, h.requestID)
 }
 
 // recordIssued remembers an artifact the profile issued, keyed by its binding.
@@ -385,7 +392,12 @@ func (p *profileState) reasoningIssued(text string) bool {
 func (p *profileState) isHeld() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.held != nil && !p.held.released
+	for _, held := range p.held {
+		if !held.released {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *profileState) markCanceled(requestID int) {

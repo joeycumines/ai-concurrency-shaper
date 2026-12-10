@@ -5,7 +5,7 @@
         "role": "model",
         "parts": [
           {
-            "text": "{{TEXT}}"
+            "text": {{TEXT}}
           }
         ]
       },
@@ -20,6 +20,6 @@
     "thoughtsTokenCount": {{THOUGHTS_TOKEN_COUNT}},
     "totalTokenCount": {{TOTAL_TOKEN_COUNT}}
   },
-  "modelVersion": "{{MODEL}}",
-  "responseId": "{{ID}}"
+  "modelVersion": {{MODEL}},
+  "responseId": {{ID}}
 }

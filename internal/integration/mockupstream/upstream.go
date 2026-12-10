@@ -22,6 +22,10 @@ func (s *simulator) serveUpstream(w http.ResponseWriter, r *http.Request) {
 		writePlainJSON(w, http.StatusNotFound, map[string]string{"error": "unknown profile"})
 		return
 	}
+	if !validVendorPath(profile.protocol, rest) {
+		writeVendorNotFound(w, profile.protocol, rest)
+		return
+	}
 	if r.Method != http.MethodPost {
 		writePlainJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
@@ -61,6 +65,42 @@ func (s *simulator) serveUpstream(w http.ResponseWriter, r *http.Request) {
 		body:    body,
 	}
 	profile.handle(ex)
+}
+
+// validVendorPath reports whether the path is one the protocol actually
+// serves; the simulator must never answer an arbitrary path.
+func validVendorPath(protocol protoKind, path string) bool {
+	switch protocol {
+	case protoMessages:
+		return path == "/v1/messages"
+	case protoResponses:
+		return path == "/v1/responses" || path == "/openai/v1/responses"
+	case protoInteractions:
+		return path == "/v1beta/interactions"
+	case protoChat:
+		return strings.HasSuffix(path, "/chat/completions")
+	case protoGemini:
+		if !strings.Contains(path, "/models/") {
+			return false
+		}
+		_, action, ok := splitModelAction(lastPathSegment(path))
+		return ok && (action == "generateContent" || action == "streamGenerateContent")
+	}
+	return false
+}
+
+// writeVendorNotFound renders the protocol's own 404 shape.
+func writeVendorNotFound(w http.ResponseWriter, protocol protoKind, path string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusNotFound)
+	switch protocol {
+	case protoMessages:
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"not_found_error","message":"Not found"}}`))
+	case protoResponses, protoChat:
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid URL (POST ` + path + `)","type":"invalid_request_error","param":null,"code":null}}`))
+	default:
+		_, _ = w.Write([]byte(`{"error":{"code":404,"message":"The requested operation is not supported.","status":"NOT_FOUND"}}`))
+	}
 }
 
 // splitProfilePath splits "/p/<profile>/<rest>" into the profile name and the

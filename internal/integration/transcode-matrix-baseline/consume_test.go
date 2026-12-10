@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -13,11 +14,14 @@ func consumeMessagesJSON(body []byte) (turnResult, error) {
 	var resp struct {
 		Content    []json.RawMessage `json:"content"`
 		StopReason *string           `json:"stop_reason"`
+		Usage      json.RawMessage   `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return turnResult{}, fmt.Errorf("decode Messages response: %w", err)
 	}
-	return messagesFromBlocks(resp.Content)
+	out, err := messagesFromBlocks(resp.Content)
+	out.hasUsage = hasMember(resp.Usage)
+	return out, err
 }
 
 func messagesFromBlocks(blocks []json.RawMessage) (turnResult, error) {
@@ -59,6 +63,7 @@ type messagesStreamBlock struct {
 
 func consumeMessagesStream(events []sseEvent) (turnResult, error) {
 	blocks := make(map[int]*messagesStreamBlock)
+	hasUsage := false
 	for _, ev := range events {
 		switch ev.Event {
 		case "content_block_start":
@@ -110,6 +115,8 @@ func consumeMessagesStream(events []sseEvent) (turnResult, error) {
 			case "input_json_delta":
 				block.input.WriteString(payload.Delta.PartialJSON)
 			}
+		case "message_delta":
+			hasUsage = true
 		case "error":
 			var payload struct {
 				Error struct {
@@ -144,7 +151,9 @@ func consumeMessagesStream(events []sseEvent) (turnResult, error) {
 			raws = append(raws, mustRaw(map[string]any{"type": "redacted_thinking", "data": block.data}))
 		}
 	}
-	return messagesFromBlocks(raws)
+	out, err := messagesFromBlocks(raws)
+	out.hasUsage = hasUsage
+	return out, err
 }
 
 // ---- OpenAI Responses ----
@@ -152,6 +161,7 @@ func consumeMessagesStream(events []sseEvent) (turnResult, error) {
 func consumeResponsesJSON(body []byte) (turnResult, error) {
 	var resp struct {
 		Output []json.RawMessage `json:"output"`
+		Usage  json.RawMessage   `json:"usage"`
 		Error  *struct {
 			Message string `json:"message"`
 		} `json:"error"`
@@ -162,7 +172,9 @@ func consumeResponsesJSON(body []byte) (turnResult, error) {
 	if resp.Error != nil && resp.Error.Message != "" {
 		return turnResult{}, fmt.Errorf("responses error: %s", resp.Error.Message)
 	}
-	return responsesFromItems(resp.Output)
+	out, err := responsesFromItems(resp.Output)
+	out.hasUsage = hasMember(resp.Usage)
+	return out, err
 }
 
 func responsesFromItems(items []json.RawMessage) (turnResult, error) {
@@ -201,6 +213,7 @@ func responsesFromItems(items []json.RawMessage) (turnResult, error) {
 func consumeResponsesStream(events []sseEvent) (turnResult, error) {
 	var items []json.RawMessage
 	var completed []json.RawMessage
+	hasUsage := false
 	for _, ev := range events {
 		switch ev.Event {
 		case "response.output_item.done":
@@ -215,10 +228,12 @@ func consumeResponsesStream(events []sseEvent) (turnResult, error) {
 			var payload struct {
 				Response struct {
 					Output []json.RawMessage `json:"output"`
+					Usage  json.RawMessage   `json:"usage"`
 				} `json:"response"`
 			}
 			_ = decodeEventData(ev, &payload)
 			completed = payload.Response.Output
+			hasUsage = hasMember(payload.Response.Usage)
 		case "error", "response.failed":
 			return turnResult{}, fmt.Errorf("responses stream error: %s", ev.Data)
 		}
@@ -226,7 +241,9 @@ func consumeResponsesStream(events []sseEvent) (turnResult, error) {
 	if len(items) == 0 {
 		items = completed
 	}
-	return responsesFromItems(items)
+	out, err := responsesFromItems(items)
+	out.hasUsage = hasUsage
+	return out, err
 }
 
 // ---- Gemini GenerateContent ----
@@ -238,7 +255,8 @@ func consumeGeminiJSON(body []byte) (turnResult, error) {
 				Parts []json.RawMessage `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
-		Error *struct {
+		UsageMetadata json.RawMessage `json:"usageMetadata"`
+		Error         *struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
@@ -249,9 +267,11 @@ func consumeGeminiJSON(body []byte) (turnResult, error) {
 		return turnResult{}, fmt.Errorf("gemini error: %s", resp.Error.Message)
 	}
 	if len(resp.Candidates) == 0 {
-		return turnResult{}, nil
+		return turnResult{hasUsage: hasMember(resp.UsageMetadata)}, nil
 	}
-	return geminiFromParts(resp.Candidates[0].Content.Parts)
+	out, err := geminiFromParts(resp.Candidates[0].Content.Parts)
+	out.hasUsage = hasMember(resp.UsageMetadata)
+	return out, err
 }
 
 func geminiFromParts(parts []json.RawMessage) (turnResult, error) {
@@ -293,6 +313,7 @@ func consumeGeminiStream(events []sseEvent) (turnResult, error) {
 	var thought strings.Builder
 	var signature string
 	var calls []json.RawMessage
+	hasUsage := false
 	for _, ev := range events {
 		if ev.Data == "" || ev.Data == "[DONE]" {
 			continue
@@ -303,7 +324,8 @@ func consumeGeminiStream(events []sseEvent) (turnResult, error) {
 					Parts []json.RawMessage `json:"parts"`
 				} `json:"content"`
 			} `json:"candidates"`
-			Error *struct {
+			UsageMetadata json.RawMessage `json:"usageMetadata"`
+			Error         *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
@@ -312,6 +334,9 @@ func consumeGeminiStream(events []sseEvent) (turnResult, error) {
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
 			return turnResult{}, fmt.Errorf("gemini stream error: %s", chunk.Error.Message)
+		}
+		if hasMember(chunk.UsageMetadata) {
+			hasUsage = true
 		}
 		for _, candidate := range chunk.Candidates {
 			for _, raw := range candidate.Content.Parts {
@@ -350,7 +375,9 @@ func consumeGeminiStream(events []sseEvent) (turnResult, error) {
 		}
 		parts = append(parts, mustRaw(part))
 	}
-	return geminiFromParts(parts)
+	out, err := geminiFromParts(parts)
+	out.hasUsage = hasUsage
+	return out, err
 }
 
 // ---- Gemini Interactions ----
@@ -358,6 +385,7 @@ func consumeGeminiStream(events []sseEvent) (turnResult, error) {
 func consumeInteractionsJSON(body []byte) (turnResult, error) {
 	var resp struct {
 		Steps  []json.RawMessage `json:"steps"`
+		Usage  json.RawMessage   `json:"usage"`
 		Status string            `json:"status"`
 		Errors []struct {
 			Message string `json:"message"`
@@ -377,7 +405,9 @@ func consumeInteractionsJSON(body []byte) (turnResult, error) {
 			return turnResult{}, fmt.Errorf("interactions error: %s", stepErr.Message)
 		}
 	}
-	return interactionsFromSteps(resp.Steps)
+	out, err := interactionsFromSteps(resp.Steps)
+	out.hasUsage = hasMember(resp.Usage)
+	return out, err
 }
 
 func interactionsFromSteps(steps []json.RawMessage) (turnResult, error) {
@@ -425,6 +455,7 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 		signature string
 	}
 	steps := make(map[int]*streamStep)
+	hasUsage := false
 	for _, ev := range events {
 		if ev.Data == "" || ev.Data == "[DONE]" {
 			continue
@@ -438,6 +469,7 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 				Text      *string `json:"text"`
 				Signature *string `json:"signature"`
 			} `json:"delta"`
+			Usage json.RawMessage `json:"usage"`
 			Error *struct {
 				Message string `json:"message"`
 			} `json:"error"`
@@ -476,6 +508,9 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 			}
 			return turnResult{}, fmt.Errorf("interactions stream error: %s", message)
 		}
+		if hasMember(payload.Usage) {
+			hasUsage = true
+		}
 	}
 	indices := make([]int, 0, len(steps))
 	for index := range steps {
@@ -500,7 +535,9 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 			raws = append(raws, step.start)
 		}
 	}
-	return interactionsFromSteps(raws)
+	out, err := interactionsFromSteps(raws)
+	out.hasUsage = hasUsage
+	return out, err
 }
 
 func mustRaw(v any) json.RawMessage {
@@ -509,4 +546,11 @@ func mustRaw(v any) json.RawMessage {
 		panic(err)
 	}
 	return raw
+}
+
+// hasMember reports whether a decoded optional JSON member is present and not
+// null.
+func hasMember(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && string(trimmed) != "null"
 }

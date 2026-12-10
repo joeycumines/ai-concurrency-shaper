@@ -163,6 +163,15 @@ func handleChat(ex *exchange, b chatBehavior) {
 		return
 	}
 
+	if req.Model == "" || req.Messages == nil {
+		missing := "model"
+		if req.Messages == nil {
+			missing = "messages"
+		}
+		ex.reject(http.StatusBadRequest, "missing required field "+missing, chatError(missing+": field required", "invalid_request_error", strPtr(missing), nil))
+		return
+	}
+
 	// Decode every inbound message independently.
 	messages := make([]chatInboundMessage, len(req.Messages))
 	for i, raw := range req.Messages {
@@ -455,9 +464,9 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 		}
 		if len(toolCalls) == 0 && reasoning == "" {
 			if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
-				"ID":                resp.ID,
-				"MODEL":             req.Model,
-				"TEXT":              text,
+				"ID":                fixtureString(resp.ID),
+				"MODEL":             fixtureString(req.Model),
+				"TEXT":              fixtureString(text),
 				"PROMPT_TOKENS":     itoa(usage.PromptTokens),
 				"COMPLETION_TOKENS": itoa(usage.CompletionTokens),
 				"TOTAL_TOKENS":      itoa(usage.TotalTokens),
@@ -573,7 +582,7 @@ func (ex *exchange) openRouterDetails(reasoning string) json.RawMessage {
 			chatReasoningDetail{Type: "reasoning.summary", Index: intPtr(1), Summary: &reasoning},
 		)
 	}
-	data := ex.sim.issueSignature(ex.profile, binding([]byte("openrouter-encrypted"), []byte("0")))
+	data := ex.sim.issueSignature(ex.profile, binding([]byte("openrouter-encrypted"), []byte("enc_0")))
 	details = append(details,
 		chatReasoningDetail{Type: "reasoning.encrypted", Index: intPtr(2), ID: stringPtr("enc_0"), Format: stringPtr("openai-responses-v1"), Data: &data},
 		chatReasoningDetail{Type: "reasoning.server_tool_call", Index: intPtr(3), ID: stringPtr("stc_0")},
@@ -606,7 +615,7 @@ func (ex *exchange) openRouterFragments(reasoning string) []json.RawMessage {
 		add(fragment{Type: "reasoning.text", Index: 0, Text: stringPtr(reasoning[half:]), Signature: stringPtr(ex.sim.issueSignature(ex.profile, binding([]byte("reasoning-text"), []byte(reasoning))))})
 		add(fragment{Type: "reasoning.summary", Index: 1, Summary: stringPtr(reasoning)})
 	}
-	data := ex.sim.issueSignature(ex.profile, binding([]byte("openrouter-encrypted"), []byte("0")))
+	data := ex.sim.issueSignature(ex.profile, binding([]byte("openrouter-encrypted"), []byte("enc_0")))
 	add(fragment{Type: "reasoning.encrypted", Index: 2, ID: stringPtr("enc_0"), Format: stringPtr("openai-responses-v1"), Data: &data})
 	add(fragment{Type: "reasoning.server_tool_call", Index: 3, ID: stringPtr("stc_0")})
 	return out

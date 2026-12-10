@@ -385,6 +385,17 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 		ex.reject(http.StatusBadRequest, "malformed request JSON", anthropicError("malformed request JSON: "+err.Error()))
 		return
 	}
+	if req.Model == "" || req.Messages == nil || req.MaxTokens == nil {
+		missing := "model"
+		switch {
+		case req.Messages == nil:
+			missing = "messages"
+		case req.MaxTokens == nil:
+			missing = "max_tokens"
+		}
+		ex.reject(http.StatusBadRequest, "missing required field "+missing, anthropicError(missing+": Field required"))
+		return
+	}
 	if b.requireVersion && ex.header("anthropic-version") == "" {
 		ex.reject(http.StatusBadRequest, "missing anthropic-version header", anthropicError("anthropic-version: header is required"))
 		return
@@ -453,6 +464,39 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 		hasThinking := false
 		for j, block := range blocks {
 			switch block.Type {
+			case "compaction":
+				if !b.verifySignatures {
+					continue
+				}
+				for _, artifact := range []struct{ kind, value string }{
+					{"compaction", block.Encrypted},
+					{"compaction-signed", block.Signature},
+				} {
+					if artifact.value == "" {
+						continue
+					}
+					bind := binding(prefix[:], []byte(artifact.kind))
+					if artifact.value == ex.sim.issueSignature(ex.profile, bind) {
+						continue
+					}
+					if b.prefixMode == "silent" {
+						continue
+					}
+					if b.prefixMode == "warn" {
+						transformations = append(transformations, anthropicTransformation{
+							Type:   "thinking_mismatch_allowed",
+							Path:   fmt.Sprintf("messages.%d.content.%d", i+1, j+1),
+							Reason: "prefix_binding_mismatch",
+						})
+						continue
+					}
+					if dropBlock {
+						continue
+					}
+					ex.reject(http.StatusBadRequest, "compaction block bound to a different conversation",
+						anthropicError(fmt.Sprintf("messages.%d.content.%d: The block is bound to a different conversation", i+1, j+1)))
+					return
+				}
 			case "thinking", "redacted_thinking":
 				hasThinking = true
 				if !b.verifySignatures {
@@ -660,9 +704,9 @@ func (ex *exchange) anthropicRespond(req *anthropicRequest, b anthropicBehavior,
 		if len(content) == 1 {
 			if block, ok := content[0].(anthropicTextBlock); ok {
 				if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
-					"MODEL":         req.Model,
-					"TEXT":          block.Text,
-					"ID":            message.ID,
+					"MODEL":         fixtureString(req.Model),
+					"TEXT":          fixtureString(block.Text),
+					"ID":            fixtureString(message.ID),
 					"INPUT_TOKENS":  itoa(int64(usage.InputTokens)),
 					"OUTPUT_TOKENS": itoa(int64(usage.OutputTokens)),
 				}); ok {
@@ -753,7 +797,8 @@ func anthropicOutputTokens(content []any) int {
 	return n
 }
 
-// splitText splits s into at most n non-empty chunks.
+// splitText splits s into at most n non-empty chunks on rune boundaries, so a
+// multi-byte character is never cut in half.
 func splitText(s string, n int) []string {
 	if s == "" {
 		return nil
@@ -761,15 +806,16 @@ func splitText(s string, n int) []string {
 	if n < 1 {
 		n = 1
 	}
-	size := (len(s) + n - 1) / n
+	runes := []rune(s)
+	size := (len(runes) + n - 1) / n
 	var out []string
-	for len(s) > 0 {
+	for len(runes) > 0 {
 		take := size
-		if take > len(s) {
-			take = len(s)
+		if take > len(runes) {
+			take = len(runes)
 		}
-		out = append(out, s[:take])
-		s = s[take:]
+		out = append(out, string(runes[:take]))
+		runes = runes[take:]
 	}
 	return out
 }

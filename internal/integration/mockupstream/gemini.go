@@ -116,6 +116,11 @@ func handleGeminiStrict(ex *exchange) {
 		return
 	}
 
+	if len(req.Contents) == 0 {
+		ex.reject(http.StatusBadRequest, "missing required field contents", geminiError(400, "INVALID_ARGUMENT", "contents: field required"))
+		return
+	}
+
 	// Continuation verification: the request must canonically equal the
 	// original apart from the token, and the token must be ours.
 	continuationToken := ""
@@ -433,9 +438,9 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream bool)
 	if len(parts) == 1 && parts[0].Text != nil && parts[0].FunctionCall == nil && parts[0].InlineData == nil && parts[0].ThoughtSignature == nil {
 		usage := resp.UsageMetadata
 		if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
-			"MODEL":                      model,
-			"ID":                         resp.ResponseID,
-			"TEXT":                       *parts[0].Text,
+			"MODEL":                      fixtureString(model),
+			"ID":                         fixtureString(resp.ResponseID),
+			"TEXT":                       fixtureString(*parts[0].Text),
 			"PROMPT_TOKEN_COUNT":         itoa(*usage.PromptTokenCount),
 			"CACHED_CONTENT_TOKEN_COUNT": itoa(*usage.CachedContentTokenCount),
 			"CANDIDATES_TOKEN_COUNT":     itoa(*usage.CandidatesTokenCount),

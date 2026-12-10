@@ -335,6 +335,10 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 	conv.appendAssistant(turn)
 	hasCarrier := len(carrierValues(t, turn)) > 0
 	if hasCarrier {
+		if carrierWant := expectStep(S5, cell, profile, "carrier", stream); carrierWant.noCarrier {
+			t.Errorf("PIN %s %s %s %s noCarrier=false (pinned noCarrier=true but a carrier was delivered)",
+				key.scenario, key.cell, key.profile, streamName(key.stream))
+		}
 		hasCarrier = tamperCarrier(conv)
 	}
 	if !hasCarrier {

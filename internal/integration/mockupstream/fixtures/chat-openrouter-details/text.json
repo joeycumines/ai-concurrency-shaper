@@ -1,19 +1,19 @@
 {
-  "id": "{{ID}}",
+  "id": {{ID}},
   "object": "chat.completion",
   "created": 1710000000,
-  "model": "{{MODEL}}",
+  "model": {{MODEL}},
   "choices": [
     {
       "index": 0,
       "message": {
         "role": "assistant",
-        "content": "{{TEXT}}",
+        "content": {{TEXT}},
         "reasoning_details": [
           {
             "type": "reasoning.encrypted",
             "index": 2,
-            "id": "{{ID}}",
+            "id": {{ID}},
             "format": "openai-responses-v1",
             "text": null,
             "summary": null,
@@ -23,7 +23,7 @@
           {
             "type": "reasoning.server_tool_call",
             "index": 3,
-            "id": "{{ID}}",
+            "id": {{ID}},
             "format": null,
             "text": null,
             "summary": null,

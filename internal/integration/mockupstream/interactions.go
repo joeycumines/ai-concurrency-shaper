@@ -169,6 +169,14 @@ func handleInteractions(ex *exchange, b interactionsBehavior) {
 		ex.reject(http.StatusBadRequest, "malformed request JSON", interactionsErrorEnvelope("INVALID_ARGUMENT", "Invalid JSON payload received."))
 		return
 	}
+	if req.Model == "" || len(trimJSONSpace(req.Input)) == 0 || string(trimJSONSpace(req.Input)) == "null" {
+		missing := "model"
+		if len(trimJSONSpace(req.Input)) == 0 || string(trimJSONSpace(req.Input)) == "null" {
+			missing = "input"
+		}
+		ex.reject(http.StatusBadRequest, "missing required field "+missing, interactionsErrorEnvelope("INVALID_ARGUMENT", missing+": field required"))
+		return
+	}
 	steps, err := interactionsInputSteps(req.Input)
 	if err != nil {
 		ex.reject(http.StatusBadRequest, "invalid input", interactionsErrorEnvelope("INVALID_ARGUMENT", "Invalid input."))
@@ -349,12 +357,16 @@ func (ex *exchange) interactionsRespond(req *interactionsRequest, b interactions
 	}
 
 	if !stream {
+		if interaction.Status == "requires_continuation" {
+			ex.writeJSON(http.StatusOK, interaction)
+			return
+		}
 		if len(steps) == 1 && steps[0].Type == "model_output" && len(steps[0].Content) == 1 && steps[0].Content[0].Text != nil {
 			usage := interaction.Usage
 			if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
-				"ID":                   interaction.ID,
-				"MODEL":                req.Model,
-				"TEXT":                 *steps[0].Content[0].Text,
+				"ID":                   fixtureString(interaction.ID),
+				"MODEL":                fixtureString(req.Model),
+				"TEXT":                 fixtureString(*steps[0].Content[0].Text),
 				"TOTAL_INPUT_TOKENS":   itoa(*usage.TotalInputTokens),
 				"TOTAL_CACHED_TOKENS":  itoa(*usage.TotalCachedTokens),
 				"TOTAL_OUTPUT_TOKENS":  itoa(*usage.TotalOutputTokens),

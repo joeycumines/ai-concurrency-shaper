@@ -40,6 +40,7 @@ type turnResult struct {
 	toolCalls    []toolCall
 	rawAssistant []json.RawMessage // dialect pieces re-embedded on the next turn
 	hasReasoning bool
+	hasUsage     bool
 }
 
 // conversation is the client-side history of one exchange sequence.

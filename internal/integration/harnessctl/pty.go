@@ -115,6 +115,7 @@ func runPTY(args []string) error {
 		}
 	}()
 
+	base := simBase(*controlURL)
 	deadline := time.Now().Add(*globalTimeout)
 	stepTimings := make([]map[string]any, 0, len(script.Steps))
 	for i, step := range script.Steps {
@@ -152,11 +153,11 @@ func runPTY(args []string) error {
 					return fmt.Errorf("step %d timeout: %w", i+1, err)
 				}
 			}
-			if err := simWaitHeld(*controlURL, step.SimWaitHeld, timeout); err != nil {
+			if err := simWaitHeld(base, step.SimWaitHeld, timeout); err != nil {
 				return fmt.Errorf("step %d: %w", i+1, err)
 			}
 		case step.SimRelease != "":
-			if err := simPost(*controlURL, "/control/release?profile="+step.SimRelease); err != nil {
+			if err := simPost(base, "/control/release?profile="+step.SimRelease); err != nil {
 				return fmt.Errorf("step %d: %w", i+1, err)
 			}
 		case step.Sleep != "":

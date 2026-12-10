@@ -189,6 +189,8 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S5, cell: "interactions->chat", profile: "chat-llamacpp-quirks@carrier", stream: true}:                {carrierStatus: 200, carrierErrorEvent: true},
 	{scenario: S5, cell: "interactions->chat", profile: "chat-openrouter-details@carrier", stream: false}:            {carrierStatus: 502},
 	{scenario: S5, cell: "interactions->chat", profile: "chat-openrouter-details@carrier", stream: true}:             {carrierStatus: 200, carrierErrorEvent: true},
+	{scenario: S5, cell: "interactions->responses", profile: "responses-openresponses-vllm@carrier", stream: false}:  {noCarrier: true},
+	{scenario: S5, cell: "interactions->responses", profile: "responses-openresponses-vllm@carrier", stream: true}:   {noCarrier: true},
 }
 
 // scenarioDefaults is each scenario's default expected outcome.

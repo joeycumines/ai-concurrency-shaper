@@ -44,7 +44,7 @@ var matrixCells = []matrixCell{
 	{client: dialectGemini, upstream: upstreamInteractions, profiles: []string{"gemini-interactions-cloud", "gemini-interactions-developer"}},
 	{client: dialectGemini, upstream: upstreamChat, profiles: []string{"chat-gemini-openai-compat", "chat-openrouter-details", "chat-deepseek-kimi-strict"}},
 	{client: dialectInteractions, upstream: upstreamMessages, profiles: []string{"anthropic-fable-strict"}},
-	{client: dialectInteractions, upstream: upstreamResponses, profiles: []string{"responses-openai-gpt62-strict"}},
+	{client: dialectInteractions, upstream: upstreamResponses, profiles: []string{"responses-openai-gpt62-strict", "responses-openresponses-vllm"}},
 	{client: dialectInteractions, upstream: upstreamGemini, profiles: []string{"gemini-gc-strict-v4"}},
 	{client: dialectInteractions, upstream: upstreamInteractions, native: true, profiles: []string{"gemini-interactions-cloud"}},
 	{client: dialectInteractions, upstream: upstreamChat, profiles: allChatProfiles},
@@ -161,6 +161,9 @@ func testS1Text(t *testing.T, cell matrixCell, profile string, stream bool) {
 	checkOutcome(t, key, want, res, turn, err)
 	if res.Status == 200 && want.status == 200 && !want.errorEvent && !strings.Contains(turn.text, answer) {
 		t.Errorf("client answer %q does not carry the upstream text %q", turn.text, answer)
+	}
+	if res.Status == 200 && !want.errorEvent && !stream && !turn.hasUsage {
+		t.Errorf("client answer carries no usage mapping")
 	}
 	assertNoEnvelopeLeak(t, profile)
 }

@@ -1,12 +1,12 @@
 {
-  "id": "{{ID}}",
+  "id": {{ID}},
   "type": "message",
   "role": "assistant",
-  "model": "{{MODEL}}",
+  "model": {{MODEL}},
   "content": [
     {
       "type": "text",
-      "text": "{{TEXT}}"
+      "text": {{TEXT}}
     }
   ],
   "stop_reason": "end_turn",

@@ -1,7 +1,7 @@
 {
-  "id": "{{ID}}",
+  "id": {{ID}},
   "object": "interaction",
-  "model": "{{MODEL}}",
+  "model": {{MODEL}},
   "status": "completed",
   "created": "2026-12-10T00:00:00Z",
   "updated": "2026-12-10T00:00:00Z",
@@ -11,7 +11,7 @@
       "content": [
         {
           "type": "text",
-          "text": "{{TEXT}}"
+          "text": {{TEXT}}
         }
       ]
     }
