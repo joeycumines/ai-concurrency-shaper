@@ -7,6 +7,36 @@ import (
 	"testing"
 )
 
+// The Responses renderer's empty-schema substitution happens before
+// strict resolution, so a dialect-enforced empty schema is judged by the
+// schema actually emitted ({"type":"object"} is strict-incompatible and
+// downgrades), never strict:true over an incompatible substitute.
+func TestRenderResponsesEmptySchemaResolvedAfterSubstitution(t *testing.T) {
+	request := CanonicalRequest{
+		ClientModel: "m",
+		Turns:       []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}}},
+		StructuredOutput: &CanonicalStructuredOutput{
+			Name:   "response",
+			Schema: nil,
+			Strict: true,
+		},
+	}
+	allow := LossPolicy{Allowed: map[Feature]struct{}{FeatureStructuredOutputStrictness: {}}}
+	rendered, report, err := RenderResponsesRequest(request, &ExchangeContext{UpstreamModel: "m", LossPolicy: allow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rendered), `"strict":false`) || !strings.Contains(string(rendered), `{"type":"object"}`) {
+		t.Fatalf("expected strict:false with substituted schema: %s", rendered)
+	}
+	if !reportHasFeature(report, FeatureStructuredOutputStrictness) {
+		t.Fatalf("report = %+v, want structured_output_strictness loss", report.Losses)
+	}
+	if _, _, err := RenderResponsesRequest(request, &ExchangeContext{UpstreamModel: "m", LossPolicy: StrictLossPolicy()}); err == nil {
+		t.Fatal("strict policy must refuse the substituted-schema downgrade")
+	}
+}
+
 func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 	compatible := []struct {
 		name   string

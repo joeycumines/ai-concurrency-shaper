@@ -174,8 +174,25 @@ func TestStructuredOutputEnforcementSurvivesOpenAIRendering(t *testing.T) {
 						if sub(format, "strict") != source.want || !strings.Contains(string(rendered), schemaCase.schema) {
 							t.Fatalf("schema or enforcement changed: %s", rendered)
 						}
-						if reportHasFeature(report, FeatureStructuredOutput) || reportHasFeature(report, FeatureStructuredOutputStrictness) {
-							t.Fatalf("lossless schema carriage reported a loss or weakening: %+v", report)
+						if reportHasFeature(report, FeatureStructuredOutput) {
+							t.Fatalf("lossless schema carriage reported a structured-output loss: %+v", report)
+						}
+						// An explicit strict:true whose schema is outside the
+						// strict subset forwards verbatim (client intent) but
+						// is noted observably — never a loss record.
+						explicitIncompatible := source.explicit && source.want && !schemaCase.openAIStrictOK
+						if explicitIncompatible {
+							found := false
+							for _, loss := range report.Losses {
+								if loss.Feature == FeatureStructuredOutputStrictness && loss.Kind == NoteRecord && loss.Path == "structured_output.strict" {
+									found = true
+								}
+							}
+							if !found {
+								t.Fatalf("explicit incompatible strict:true must record a Note: %+v", report.Losses)
+							}
+						} else if reportHasFeature(report, FeatureStructuredOutputStrictness) {
+							t.Fatalf("lossless schema carriage reported a strictness record: %+v", report)
 						}
 					})
 				}

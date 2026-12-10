@@ -469,19 +469,22 @@ func RenderResponsesRequest(
 		out.ToolChoice = &choice
 	}
 
-	// Structured output.
+	// Structured output. The empty-schema substitution precedes
+	// resolution so the resolver judges the schema actually emitted.
 	if request.StructuredOutput != nil {
+		schema := request.StructuredOutput.Schema
+		if len(schema) == 0 {
+			schema = json.RawMessage(`{"type":"object"}`)
+		}
+		effective := *request.StructuredOutput
+		effective.Schema = schema
 		strict, err := resolveOpenAIStructuredOutputStrict(
-			request.StructuredOutput,
+			&effective,
 			context.lossPolicy(),
 			&report,
 		)
 		if err != nil {
 			return nil, report, err
-		}
-		schema := request.StructuredOutput.Schema
-		if len(schema) == 0 {
-			schema = json.RawMessage(`{"type":"object"}`)
 		}
 		out.Text = &ResponsesEnvelopeText{
 			Format: &ResponsesEnvelopeTextFormat{

@@ -478,7 +478,7 @@ var lossRegistry = []lossEntry{
 	{FeatureToolResultJSONEnvelope, "multimodal tool results are encoded as the deterministic transcode JSON text envelope (transcode_version 1) inside a Chat tool message"},
 	{FeatureDeveloperRole, "the developer-role distinction cannot be reproduced in the target"},
 	{FeatureStructuredOutput, "the structured-output format cannot be reproduced in the target"},
-	{FeatureStructuredOutputStrictness, "the structured-output schema uses constructs outside OpenAI strict mode (such as optional properties or open objects); OpenAI targets emit strict:false with the schema unchanged under this permission"},
+	{FeatureStructuredOutputStrictness, "the structured-output schema uses constructs outside OpenAI strict mode (such as optional properties or open objects); OpenAI targets emit strict:false with the schema unchanged under this permission; an explicit client strict:true forwards verbatim and is noted when its schema is outside the subset"},
 	{FeatureVacuousSchemaBounds, "tool schema numeric bounds at ±float64 max admit every finite number and are removed for a chat provider that rejects them"},
 	{FeatureToolSchemaEnumSize, "a tool schema enum over the OpenAI-side size limit (more than 250 values and a combined string length over 15000 characters) is truncated to the longest prefix that does not breach either arm (the first value is always kept whole); the dropped values become unselectable, so the schema is narrowed under this permission"},
 	{FeatureMetadata, "request metadata is not forwarded because the target provider does not accept it"},

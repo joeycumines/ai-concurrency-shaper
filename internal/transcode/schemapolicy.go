@@ -35,7 +35,10 @@ const (
 // Responses text.format).
 //
 //   - An explicit OpenAI strictness (StrictExplicit, from a Responses client)
-//     or a best-effort request (!Strict) is forwarded verbatim.
+//     is forwarded verbatim (the client's declared intent); when its schema
+//     is outside the strict subset that forwarding is noted observably so
+//     the likely upstream rejection is attributable. A best-effort request
+//     (!Strict) is forwarded verbatim.
 //   - A dialect-enforced schema from a non-OpenAI client (Messages, Gemini,
 //     Interactions: Strict && !StrictExplicit) emits strict:true when the
 //     schema satisfies OpenAI's strict JSON Schema subset, and otherwise
@@ -46,8 +49,20 @@ func resolveOpenAIStructuredOutputStrict(
 	policy LossPolicy,
 	report *ConversionReport,
 ) (bool, error) {
-	if !output.Strict || output.StrictExplicit {
-		return output.Strict, nil
+	if !output.Strict {
+		return false, nil
+	}
+	if output.StrictExplicit {
+		if compatible, reason := openAIStrictSchemaCompatible(output.Schema); !compatible {
+			if err := report.Note(
+				FeatureStructuredOutputStrictness,
+				"structured_output.strict",
+				fmt.Sprintf("explicit strict:true forwarded verbatim; schema is outside OpenAI strict mode (%s) and the upstream may reject it", reason),
+			); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
 	}
 	compatible, reason := openAIStrictSchemaCompatible(output.Schema)
 	if compatible {
