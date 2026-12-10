@@ -411,6 +411,7 @@ func RenderChatRequest(
 	// decode-and-remarshal round trip can corrupt its numbers. An absent schema is omitted, matching the source's
 	// presence.
 	boundsNoted := false
+	enumNoted := false
 	for _, tool := range request.Tools {
 		parameters := tool.JSONSchema
 		if !capabilities.Float64Bounds {
@@ -431,6 +432,27 @@ func RenderChatRequest(
 					}
 				}
 			}
+		}
+		// Some chat providers reject an enum over BOTH size arms (more
+		// than 250 values and a combined string length over 15000 characters).
+		// Truncating deletes allowed values — it narrows, never widens,
+		// the schema the client declared — so the rewrite is a
+		// policy-gated loss the operator can refuse, not a note.
+		if rewritten, changed, err := truncateOversizedEnums(parameters); err != nil {
+			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
+		} else if changed {
+			if !enumNoted {
+				enumNoted = true
+				if err := report.Lose(
+					context.lossPolicy(),
+					FeatureToolSchemaEnumSize,
+					"tools[].function.parameters.enum",
+					"an enum over the upstream's size limit (more than 250 values and a combined string length over 15000 characters) is truncated to the longest prefix that does not breach either arm (the first value is always kept whole); dropped values become unselectable",
+				); err != nil {
+					return nil, report, err
+				}
+			}
+			parameters = rewritten
 		}
 		out.Tools = append(out.Tools, ChatTool{
 			Type: ChatToolTypeFunction,
@@ -517,6 +539,14 @@ func RenderChatRequest(
 				return nil, report, err
 			}
 		} else {
+			strict, err := resolveOpenAIStructuredOutputStrict(
+				request.StructuredOutput,
+				context.lossPolicy(),
+				&report,
+			)
+			if err != nil {
+				return nil, report, err
+			}
 			// The canonical schema is passed through byte-exact (validated
 			// as exactly one JSON object at decode).
 			out.ResponseFormat = &ChatResponseFormat{
@@ -525,7 +555,7 @@ func RenderChatRequest(
 					Name:        request.StructuredOutput.Name,
 					Description: presentString(request.StructuredOutput.Description),
 					Schema:      request.StructuredOutput.Schema,
-					Strict:      new(request.StructuredOutput.Strict),
+					Strict:      &strict,
 				},
 			}
 		}

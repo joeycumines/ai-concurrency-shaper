@@ -84,6 +84,181 @@ func TestDefaultPolicyApprovesRequestCitations(t *testing.T) {
 	}
 }
 
+// Live compatibility failure: Claude Code sends the advisor server tool
+// (advisor_20260301) on every request under its beta, so the CLI default
+// policy refusing anthropic_server_tools broke ordinary Claude Code traffic
+// with "transcode field tools[0] uses unsupported feature
+// anthropic_server_tools". The default profile now approves the key (the
+// tool drops observably, like builtin_tools); strict defaults and an
+// explicit negation still refuse.
+func TestDefaultPolicyApprovesAnthropicServerTools(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.openai.com",
+		"-transcode-messages-chat",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
+	if !policy.Allows(transcode.FeatureAnthropicServerTools) {
+		t.Fatal("the CLI default policy must approve anthropic_server_tools (Claude Code sends the advisor server tool automatically)")
+	}
+}
+
+func TestStrictDefaultsStillRejectAnthropicServerTools(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.openai.com",
+		"-transcode-messages-chat",
+		"-transcode-strict-defaults",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
+	if policy.Allows(transcode.FeatureAnthropicServerTools) {
+		t.Fatal("-transcode-strict-defaults must withdraw the anthropic_server_tools approval")
+	}
+}
+
+func TestNegationWithdrawsAnthropicServerToolsDefault(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.openai.com",
+		"-transcode-messages-chat",
+		"-transcode-allow-loss", "!anthropic_server_tools",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
+	if policy.Allows(transcode.FeatureAnthropicServerTools) {
+		t.Fatal("an explicit negation must withdraw the anthropic_server_tools default")
+	}
+}
+
+// A Messages structured-output schema outside OpenAI's strict subset
+// (optional properties omitted from required) downgrades to strict:false
+// under this approval with the schema untouched; the CLI default policy
+// approves it so the exchange reaches the upstream instead of failing
+// locally, while strict defaults and negation refuse it.
+func TestDefaultPolicyApprovesStructuredOutputStrictness(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.openai.com",
+		"-transcode-messages-chat",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
+	if !policy.Allows(transcode.FeatureStructuredOutputStrictness) {
+		t.Fatal("the CLI default policy must approve structured_output_strictness (non-OpenAI strict schemas downgrade to strict:false)")
+	}
+}
+
+func TestStrictDefaultsStillRejectStructuredOutputStrictness(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.openai.com",
+		"-transcode-messages-chat",
+		"-transcode-strict-defaults",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
+	if policy.Allows(transcode.FeatureStructuredOutputStrictness) {
+		t.Fatal("-transcode-strict-defaults must withdraw the structured_output_strictness approval")
+	}
+}
+
+func TestNegationWithdrawsStructuredOutputStrictnessDefault(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.openai.com",
+		"-transcode-messages-chat",
+		"-transcode-allow-loss", "!structured_output_strictness",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
+	if policy.Allows(transcode.FeatureStructuredOutputStrictness) {
+		t.Fatal("an explicit negation must withdraw the structured_output_strictness default")
+	}
+}
+
+// Oversized tool-schema enums are truncated on Chat renders under this
+// approval; the CLI default policy approves it for providers enforcing the
+// OpenAI-side size limit, while strict defaults and negation refuse the
+// truncation instead of silently narrowing the client's schema.
+func TestDefaultPolicyApprovesToolSchemaEnumSize(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.openai.com",
+		"-transcode-messages-chat",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
+	if !policy.Allows(transcode.FeatureToolSchemaEnumSize) {
+		t.Fatal("the CLI default policy must approve tool_schema_enum_size (oversized enums truncate instead of failing at the upstream)")
+	}
+}
+
+func TestStrictDefaultsStillRejectToolSchemaEnumSize(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.openai.com",
+		"-transcode-messages-chat",
+		"-transcode-strict-defaults",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
+	if policy.Allows(transcode.FeatureToolSchemaEnumSize) {
+		t.Fatal("-transcode-strict-defaults must withdraw the tool_schema_enum_size approval")
+	}
+}
+
+func TestNegationWithdrawsToolSchemaEnumSizeDefault(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.openai.com",
+		"-transcode-messages-chat",
+		"-transcode-allow-loss", "!tool_schema_enum_size",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
+	if policy.Allows(transcode.FeatureToolSchemaEnumSize) {
+		t.Fatal("an explicit negation must withdraw the tool_schema_enum_size default")
+	}
+}
+
 func TestStrictDefaultsStillRejectRequestCitations(t *testing.T) {
 	cfg, err := Parse([]string{
 		"-upstream", "https://api.openai.com",

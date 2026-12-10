@@ -471,6 +471,14 @@ func RenderResponsesRequest(
 
 	// Structured output.
 	if request.StructuredOutput != nil {
+		strict, err := resolveOpenAIStructuredOutputStrict(
+			request.StructuredOutput,
+			context.lossPolicy(),
+			&report,
+		)
+		if err != nil {
+			return nil, report, err
+		}
 		schema := request.StructuredOutput.Schema
 		if len(schema) == 0 {
 			schema = json.RawMessage(`{"type":"object"}`)
@@ -481,7 +489,7 @@ func RenderResponsesRequest(
 				Name:        request.StructuredOutput.Name,
 				Description: request.StructuredOutput.Description,
 				Schema:      schema,
-				Strict:      new(request.StructuredOutput.Strict),
+				Strict:      &strict,
 			},
 		}
 	}

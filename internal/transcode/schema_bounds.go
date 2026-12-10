@@ -19,24 +19,30 @@ var vacuousBoundKeys = map[string]struct{}{
 }
 
 // dropVacuousNumericBounds removes every numeric bound keyword whose value is
-// ±math.MaxFloat64 (or beyond) from a JSON Schema. Such a bound admits every
-// finite number, so removing it does not change what the schema accepts. MCP
-// servers built on zod emit it for every plain number, and some chat providers
-// (Amazon Bedrock's OpenAI-compatible endpoint) reject the whole request
-// because of it.
+// ±math.MaxFloat64 (or beyond) from a JSON Schema, in schema context only.
+// Such a bound admits every finite number, so removing it does not change what
+// the schema accepts. MCP servers built on zod emit it for every plain number,
+// and some chat providers (Amazon Bedrock's OpenAI-compatible endpoint)
+// reject the whole request because of it.
 //
-// A schema without such a bound is returned byte-identical with changed=false.
-// A rewritten schema keeps every key in its original order and every number in
-// its original spelling.
+// Bound-shaped values inside literal data (a default, const, examples
+// payload, or a literal object inside an enum) are data, never bounds, and
+// pass through verbatim — the same schema-context rule the enum truncator
+// uses. A schema without such a bound is returned byte-identical with
+// changed=false. A rewritten schema keeps every key in its original order
+// and every number in its original spelling.
 func dropVacuousNumericBounds(raw json.RawMessage) (json.RawMessage, bool, error) {
-	if len(raw) == 0 || !bytes.Contains(raw, []byte("imum")) {
+	// Fast path, mirroring truncateOversizedEnums: no literal "imum"
+	// bytes and no unicode escape means no bound keyword (however
+	// spelled) can be present.
+	if len(raw) == 0 || (!bytes.Contains(raw, []byte("imum")) && !bytes.Contains(raw, []byte(`\u`))) {
 		return raw, false, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var out bytes.Buffer
 	changed := false
-	if err := copyWithoutVacuousBounds(decoder, &out, &changed); err != nil {
+	if err := copyWithoutVacuousBounds(decoder, &out, &changed, schemaCtxSchema); err != nil {
 		return nil, false, err
 	}
 	if _, err := decoder.Token(); err != io.EOF {
@@ -49,8 +55,9 @@ func dropVacuousNumericBounds(raw json.RawMessage) (json.RawMessage, bool, error
 }
 
 // copyWithoutVacuousBounds copies one JSON value from decoder to out, skipping
-// object members that are vacuous numeric bounds.
-func copyWithoutVacuousBounds(decoder *json.Decoder, out *bytes.Buffer, changed *bool) error {
+// vacuous numeric-bound members in schema context. Data-key values are
+// copied from their raw spelling, never re-traversed.
+func copyWithoutVacuousBounds(decoder *json.Decoder, out *bytes.Buffer, changed *bool, ctx schemaContext) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return err
@@ -70,14 +77,10 @@ func copyWithoutVacuousBounds(decoder *json.Decoder, out *bytes.Buffer, changed 
 				if !ok {
 					return fmt.Errorf("tool schema object key is not a string")
 				}
-				if _, bound := vacuousBoundKeys[key]; bound {
+				if ctx == schemaCtxSchema && isSchemaDataKey(key) {
 					var member json.RawMessage
 					if err := decoder.Decode(&member); err != nil {
 						return err
-					}
-					if isVacuousBound(member) {
-						*changed = true
-						continue
 					}
 					if !first {
 						out.WriteByte(',')
@@ -85,21 +88,41 @@ func copyWithoutVacuousBounds(decoder *json.Decoder, out *bytes.Buffer, changed 
 					first = false
 					writeJSONString(out, key)
 					out.WriteByte(':')
-					member = bytes.TrimSpace(member)
-					if len(member) > 0 && (member[0] == '{' || member[0] == '[') {
-						// Not a bound: a container under a bound keyword's
-						// name is a sub-schema (a property or definition
-						// named "maximum", say), so its own bounds are
-						// rewritten too.
-						nested := json.NewDecoder(bytes.NewReader(member))
-						nested.UseNumber()
-						if err := copyWithoutVacuousBounds(nested, out, changed); err != nil {
+					out.Write(bytes.TrimSpace(member))
+					continue
+				}
+				if ctx == schemaCtxSchema {
+					if _, bound := vacuousBoundKeys[key]; bound {
+						var member json.RawMessage
+						if err := decoder.Decode(&member); err != nil {
 							return err
 						}
+						if isVacuousBound(member) {
+							*changed = true
+							continue
+						}
+						if !first {
+							out.WriteByte(',')
+						}
+						first = false
+						writeJSONString(out, key)
+						out.WriteByte(':')
+						member = bytes.TrimSpace(member)
+						if len(member) > 0 && (member[0] == '{' || member[0] == '[') {
+							// Not a bound: a container under a bound keyword's
+							// name is a sub-schema (a property or definition
+							// named "maximum", say), so its own bounds are
+							// rewritten too.
+							nested := json.NewDecoder(bytes.NewReader(member))
+							nested.UseNumber()
+							if err := copyWithoutVacuousBounds(nested, out, changed, schemaCtxSchema); err != nil {
+								return err
+							}
+							continue
+						}
+						out.Write(member)
 						continue
 					}
-					out.Write(member)
-					continue
 				}
 				if !first {
 					out.WriteByte(',')
@@ -107,7 +130,7 @@ func copyWithoutVacuousBounds(decoder *json.Decoder, out *bytes.Buffer, changed 
 				first = false
 				writeJSONString(out, key)
 				out.WriteByte(':')
-				if err := copyWithoutVacuousBounds(decoder, out, changed); err != nil {
+				if err := copyWithoutVacuousBounds(decoder, out, changed, schemaChildContext(ctx, key)); err != nil {
 					return err
 				}
 			}
@@ -118,12 +141,16 @@ func copyWithoutVacuousBounds(decoder *json.Decoder, out *bytes.Buffer, changed 
 		case '[':
 			out.WriteByte('[')
 			first := true
+			elemCtx := ctx
+			if elemCtx == schemaCtxNames {
+				elemCtx = schemaCtxSchema
+			}
 			for decoder.More() {
 				if !first {
 					out.WriteByte(',')
 				}
 				first = false
-				if err := copyWithoutVacuousBounds(decoder, out, changed); err != nil {
+				if err := copyWithoutVacuousBounds(decoder, out, changed, elemCtx); err != nil {
 					return err
 				}
 			}
@@ -172,7 +199,13 @@ func isVacuousBound(member json.RawMessage) bool {
 	return math.Abs(parsed) >= math.MaxFloat64
 }
 
+// writeJSONString appends s as a JSON string without HTML escaping, so
+// a rewritten schema keeps literal '<', '>' and '&' spellings instead of
+// gaining \u003c-style escapes the source never had.
 func writeJSONString(out *bytes.Buffer, value string) {
-	encoded, _ := json.Marshal(value)
-	out.Write(encoded)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(value)
+	out.Write(bytes.TrimRight(buf.Bytes(), "\n"))
 }

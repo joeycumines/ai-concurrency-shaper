@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -76,6 +77,33 @@ func lossScenariosImageMetadata(t *testing.T) []lossScenario {
 				context := testExchangeContext()
 				context.LossPolicy = policy
 				_, report, err := RenderChatRequest(request, context, ChatCapabilities{Float64Bounds: false, Metadata: true})
+				return report, err
+			},
+		},
+		{
+			// An oversized tool-schema enum (both size arms exceeded) is
+			// truncated to its longest in-limit prefix: dropped values
+			// become unselectable, so the rewrite is a policy-gated loss
+			// (strict policy refuses it).
+			key:  FeatureToolSchemaEnumSize,
+			perm: []Feature{FeatureToolSchemaEnumSize},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				vals := longEnumVals(300, 100)
+				request := CanonicalRequest{
+					ClientModel: "m",
+					Turns: []CanonicalTurn{{
+						Role:  CanonicalUser,
+						Parts: []CanonicalPart{CanonicalText{Text: "hi"}},
+					}},
+					Tools: []CanonicalTool{{
+						Name:        "t",
+						Description: "d",
+						JSONSchema:  json.RawMessage(`{"type":"object","properties":{"c":{"type":"string","enum":[` + strings.Join(vals, ",") + `]}}}`),
+					}},
+				}
+				context := testExchangeContext()
+				context.LossPolicy = policy
+				_, report, err := RenderChatRequest(request, context, ChatCapabilities{})
 				return report, err
 			},
 		},

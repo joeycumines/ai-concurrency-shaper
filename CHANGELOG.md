@@ -4,6 +4,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+### Added
+
+- Anthropic server-side tools (`anthropic_server_tools`: type-discriminated `tools[]` definitions such as the advisor tool Claude Code sends on every request, and server-executed content blocks) are now approved by default in the CLI loss policy: they drop observably on a chat target instead of refusing the whole request, so ordinary Claude Code traffic works out of the box. Deny with `-transcode-allow-loss '!anthropic_server_tools'` or withdraw all defaults with `-transcode-strict-defaults` to restore the refusal.
+- A dialect-enforced structured-output schema from a Messages, Gemini, or Interactions client that uses constructs outside OpenAI's `strict:true` subset (such as optional properties omitted from `required`, open objects, or unsupported keywords) now reaches an OpenAI target (Chat `response_format` or Responses `text.format`) as `strict:false` with the schema bytes untouched, under the new default-approved `structured_output_strictness` loss (deniable with `-transcode-allow-loss '!structured_output_strictness'`, refused under strict policy); schemas inside the subset still emit `strict:true`, and an explicit OpenAI client strictness is always forwarded verbatim.
+- A tool-schema `enum` over BOTH arms of the OpenAI-side size limit that some chat providers enforce (more than 250 values and a combined string length over 15000 characters — observed 2026-12-10 as a 400 from an opencode-zen chat endpoint) is truncated to the longest prefix that does not breach either arm (the first value is always kept whole) when rendered to a Chat target, keeping every other key's order and every number's spelling in a rewritten schema; an enum over only one arm passes through byte-identical. Truncation narrows the client's schema (dropped values become unselectable), so it is recorded as the default-approved, deniable `tool_schema_enum_size` loss rather than an ungated note.
+
 ## [0.10.0] - 2026-12-06
 
 ### Added

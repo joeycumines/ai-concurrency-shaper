@@ -542,8 +542,15 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	// under the inline-tools beta). A chat target cannot reproduce availability
 	// timing, so the decision is a policy-gated loss — approved by default so
 	// the flagship client works, denyable with '!anthropic_tool_changes'.
-	transcode.FeatureAnthropicToolChanges:              {},
-	transcode.FeatureBuiltinTools:                      {},
+	transcode.FeatureAnthropicToolChanges: {},
+	transcode.FeatureBuiltinTools:         {},
+	// Claude Code sends provider-defined server tools automatically — the
+	// advisor tool (advisor_20260301) rides on every request under its beta,
+	// so refusing server tools by default would break the flagship client
+	// outright. Dropping them observably (like builtin_tools) keeps ordinary
+	// traffic working; deny with '-transcode-allow-loss !anthropic_server_tools'
+	// to restore the strict refusal.
+	transcode.FeatureAnthropicServerTools:              {},
 	transcode.FeatureUsageUnknown:                      {},
 	transcode.FeatureUsageCacheReadUnknown:             {},
 	transcode.FeatureUsageCacheWriteUnknown:            {},
@@ -571,6 +578,8 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	transcode.FeatureGeminiModelStatus:                 {},
 	transcode.FeatureGeminiToolStrictness:              {},
 	transcode.FeatureGeminiImageDetail:                 {},
+	transcode.FeatureStructuredOutputStrictness:        {},
+	transcode.FeatureToolSchemaEnumSize:                {},
 }
 
 func mergedLossPolicy(

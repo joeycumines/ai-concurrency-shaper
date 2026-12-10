@@ -228,9 +228,24 @@ const (
 	// StructuredOutput covers a structured-output format that the target
 	// cannot reproduce.
 	FeatureStructuredOutput Feature = "structured_output"
+	// StructuredOutputStrictness covers a dialect-enforced structured-output
+	// schema (from Messages, Gemini, or Interactions) whose JSON Schema uses
+	// constructs outside OpenAI's strict:true subset (such as optional
+	// properties omitted from required or omitted additionalProperties:false).
+	// OpenAI targets emit strict:false with the schema bytes untouched under
+	// this loss decision, and reject under strict policy.
+	FeatureStructuredOutputStrictness Feature = "structured_output_strictness"
 	// VacuousSchemaBounds records the removal of ±math.MaxFloat64 numeric
 	// bounds from tool schemas (a lossless rewrite; a note, never a loss).
 	FeatureVacuousSchemaBounds Feature = "vacuous_schema_bounds"
+	// ToolSchemaEnumSize covers the truncation of an oversized tool-schema
+	// enum (more than 250 values AND a combined string length over 15000
+	// characters, the OpenAI-side limit some chat providers enforce) to
+	// the longest prefix that does not breach either arm. Truncation deletes allowed values, so it
+	// narrows the client's schema: a policy-gated loss (default-approved
+	// for the providers that reject the oversized form), rejected under
+	// strict policy.
+	FeatureToolSchemaEnumSize Feature = "tool_schema_enum_size"
 	// Metadata covers request metadata that the configured chat provider
 	// does not accept (the metadata capability is withdrawn).
 	FeatureMetadata Feature = "metadata"
@@ -311,8 +326,11 @@ const (
 	// web_search_20250305, server_tool_use / web_search_tool_result /
 	// code_execution blocks, container_upload references): a chat upstream
 	// executes no server tools, so an approved loss drops them observably
-	// and a rejection refuses the request. Strict by default: approve with
-	// -transcode-allow-loss anthropic_server_tools. Client-side tools that
+	// and a rejection refuses the request. Approved by default (like
+	// builtin_tools): Claude Code sends provider-defined tools automatically
+	// — the advisor tool rides on every request under its beta — so a strict
+	// refusal would break ordinary flagship-client traffic; deny with
+	// -transcode-allow-loss '!anthropic_server_tools'. Client-side tools that
 	// happen to arrive under a server spelling (mcp_tool_use /
 	// mcp_tool_result, which carry the same fields as tool_use /
 	// tool_result) map 1:1 and never touch this key.
@@ -460,7 +478,9 @@ var lossRegistry = []lossEntry{
 	{FeatureToolResultJSONEnvelope, "multimodal tool results are encoded as the deterministic transcode JSON text envelope (transcode_version 1) inside a Chat tool message"},
 	{FeatureDeveloperRole, "the developer-role distinction cannot be reproduced in the target"},
 	{FeatureStructuredOutput, "the structured-output format cannot be reproduced in the target"},
+	{FeatureStructuredOutputStrictness, "the structured-output schema uses constructs outside OpenAI strict mode (such as optional properties or open objects); OpenAI targets emit strict:false with the schema unchanged under this permission"},
 	{FeatureVacuousSchemaBounds, "tool schema numeric bounds at ±float64 max admit every finite number and are removed for a chat provider that rejects them"},
+	{FeatureToolSchemaEnumSize, "a tool schema enum over the OpenAI-side size limit (more than 250 values and a combined string length over 15000 characters) is truncated to the longest prefix that does not breach either arm (the first value is always kept whole); the dropped values become unselectable, so the schema is narrowed under this permission"},
 	{FeatureMetadata, "request metadata is not forwarded because the target provider does not accept it"},
 	{FeatureParallelToolCalls, "the parallel-tool-calls setting cannot be reproduced in the target"},
 	{FeatureStopSequences, "stop sequences cannot be reproduced in the target"},

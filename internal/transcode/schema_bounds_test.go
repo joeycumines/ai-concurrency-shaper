@@ -43,6 +43,27 @@ func TestDropVacuousNumericBounds(t *testing.T) {
 	if got, changed, err := dropVacuousNumericBounds(cleanNamed); err != nil || changed || string(got) != string(cleanNamed) {
 		t.Fatalf("clean bound-named property: got %s changed=%v err=%v, want byte-identical", got, changed, err)
 	}
+	// Numeric vacuous-looking values inside data payloads are literal
+	// data, not bounds: default/const/examples values and literal
+	// objects inside an enum array pass through byte-identical.
+	for _, payload := range []string{
+		`{"type":"object","properties":{"n":{"type":"number","default":{"maximum":1.7976931348623157e+308}}}}`,
+		`{"type":"object","properties":{"n":{"type":"object","const":{"minimum":-1.7976931348623157e+308}}}}`,
+		`{"type":"object","properties":{"n":{"type":"array","examples":[{"exclusiveMaximum":1e400}]}}}`,
+		`{"type":"object","properties":{"n":{"enum":[{"maximum":1.7976931348623157e+308}]}}}`,
+	} {
+		raw := json.RawMessage(payload)
+		if got, changed, err := dropVacuousNumericBounds(raw); err != nil || changed || string(got) != string(raw) {
+			t.Fatalf("data payload bounds must be kept verbatim: got %s changed=%v err=%v, want byte-identical", got, changed, err)
+		}
+	}
+
+	// An escaped bound-key spelling does not bypass the rewrite.
+	escaped := json.RawMessage(`{"type":"number","max\u0069mum":1.7976931348623157e+308,"minimum":1}`)
+	got, changed, err = dropVacuousNumericBounds(escaped)
+	if err != nil || !changed || string(got) != `{"type":"number","minimum":1}` {
+		t.Fatalf("escaped bound key: got %s changed=%v err=%v, want vacuous bound dropped", got, changed, err)
+	}
 
 	if _, _, err := dropVacuousNumericBounds(json.RawMessage(`{"maximum":1e400} {}`)); err == nil {
 		t.Fatalf("trailing data must be an error")

@@ -38,6 +38,7 @@ type nativeUpstream struct {
 	path     string
 	model    string
 	session  string
+	body     string
 	response string
 	sse      string
 }
@@ -52,6 +53,7 @@ func (u *nativeUpstream) handler(w http.ResponseWriter, r *http.Request) {
 	u.path = r.URL.Path
 	u.model = probe.Model
 	u.session = r.Header.Get("x-opencode-session")
+	u.body = string(body)
 	u.mu.Unlock()
 	if u.sse != "" {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -68,6 +70,12 @@ func (u *nativeUpstream) got() (path, model, session string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.path, u.model, u.session
+}
+
+func (u *nativeUpstream) gotBody() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.body
 }
 
 func nativeTestModelMap() transcode.ModelMap {
@@ -249,6 +257,33 @@ func TestProxyNativeChatRewrite(t *testing.T) {
 	}
 	if downstream.Model != "chat-model" {
 		t.Fatalf("downstream model = %q, want chat-model", downstream.Model)
+	}
+}
+
+// TestProxyNativeChatForwardsToolSchemaVerbatim proves the native
+// passthrough contract for a tool schema an OpenAI-side validator would
+// size-reject (an enum over both size arms): the document reaches the
+// upstream byte-identical except the model identifier — native serving
+// converts nothing, so the owning upstream's verdict (accept or its own
+// dialect error, relayed) is authoritative and no schema rewrite happens
+// on this path.
+func TestProxyNativeChatForwardsToolSchemaVerbatim(t *testing.T) {
+	up := &nativeUpstream{response: `{"id":"chatcmpl-1","object":"chat.completion","created":1710000000,"model":"wire-chat","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
+	p, _ := newNativeProxy(t, up, nativeRoute(t, transcode.NativeChat, "/v1/chat/completions"))
+
+	enumVals := make([]string, 300)
+	for i := range enumVals {
+		enumVals[i] = `"` + strings.Repeat("x", 100) + `"`
+	}
+	schema := `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(enumVals, ",") + `]}}}`
+	body := `{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"pick","parameters":` + schema + `}}]}`
+	rec := postNative(t, p, "/v1/chat/completions", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	want := strings.Replace(body, `"model":"chat-model"`, `"model":"wire-chat"`, 1)
+	if got := up.gotBody(); got != want {
+		t.Fatalf("forwarded body differs from client body beyond the model rewrite:\n got %s\nwant %s", got, want)
 	}
 }
 

@@ -186,11 +186,10 @@ type CanonicalStructuredOutput struct {
 	Name        string
 	Description string
 	Schema      json.RawMessage
-	// Strict preserves the client's requirement that output follow the
-	// schema, whether explicit or inherent in the source dialect. Renderers
-	// forward the schema unchanged; the upstream decides which schemas it
-	// can enforce.
-	Strict bool
+	// Strict is true when output must follow the schema (explicitly or by the
+	// source dialect); StrictExplicit is true only when an OpenAI client set it.
+	Strict         bool
+	StrictExplicit bool
 }
 
 // SourceArtifacts carries provider-specific data that is not portable. These
