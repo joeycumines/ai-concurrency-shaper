@@ -1,0 +1,46 @@
+{
+  "id": "{{ID}}",
+  "object": "chat.completion",
+  "created": 1710000000,
+  "model": "{{MODEL}}",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{{TEXT}}",
+        "reasoning_details": [
+          {
+            "type": "reasoning.encrypted",
+            "index": 2,
+            "id": "{{ID}}",
+            "format": "openai-responses-v1",
+            "text": null,
+            "summary": null,
+            "data": "DwrlHBbuXP8/RYfhTeHWbfwAHnoxfvfuB5ItKo/+T2Uj",
+            "signature": null
+          },
+          {
+            "type": "reasoning.server_tool_call",
+            "index": 3,
+            "id": "{{ID}}",
+            "format": null,
+            "text": null,
+            "summary": null,
+            "data": null,
+            "signature": null
+          }
+        ]
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": {{PROMPT_TOKENS}},
+    "completion_tokens": {{COMPLETION_TOKENS}},
+    "total_tokens": {{TOTAL_TOKENS}},
+    "completion_tokens_details": {
+      "reasoning_tokens": {{REASONING_TOKENS}}
+    }
+  }
+}

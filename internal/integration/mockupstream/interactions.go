@@ -344,6 +344,22 @@ func (ex *exchange) interactionsRespond(req *interactionsRequest, b interactions
 	}
 
 	if !stream {
+		if len(steps) == 1 && steps[0].Type == "model_output" && len(steps[0].Content) == 1 && steps[0].Content[0].Text != nil {
+			usage := interaction.Usage
+			if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
+				"ID":                   interaction.ID,
+				"MODEL":                req.Model,
+				"TEXT":                 *steps[0].Content[0].Text,
+				"TOTAL_INPUT_TOKENS":   itoa(*usage.TotalInputTokens),
+				"TOTAL_CACHED_TOKENS":  itoa(*usage.TotalCachedTokens),
+				"TOTAL_OUTPUT_TOKENS":  itoa(*usage.TotalOutputTokens),
+				"TOTAL_THOUGHT_TOKENS": itoa(*usage.TotalThoughtTokens),
+				"TOTAL_TOKENS":         itoa(*usage.TotalTokens),
+			}); ok {
+				ex.writeJSONRaw(http.StatusOK, raw)
+				return
+			}
+		}
 		ex.writeJSON(http.StatusOK, interaction)
 		return
 	}
@@ -371,11 +387,8 @@ func (ex *exchange) interactionsRespond(req *interactionsRequest, b interactions
 	for i, step := range steps {
 		index := i
 		start := step
-		switch step.Type {
-		case "model_output":
+		if step.Type == "model_output" {
 			start.Content = nil
-		case "thought":
-			start.Summary = nil
 		}
 		emit(interactionsEvent{EventType: "step.start", Index: &index, Step: &start})
 		switch step.Type {

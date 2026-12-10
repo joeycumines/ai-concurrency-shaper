@@ -20,9 +20,12 @@ const (
 
 // outcome is the pinned CURRENT behaviour of one cell.
 type outcome struct {
-	status     int  // expected HTTP status (200 for a successful exchange)
-	errorEvent bool // for streams: expect a dialect SSE error event after a 200 commit
-	note       string
+	status     int  // expected HTTP status
+	errorEvent bool // the client stream carried a dialect error terminal
+	noCarrier  bool // the carrier turn delivered no re-embeddable reasoning carrier
+	// carrierStatus pins a failed carrier turn (S5's first request).
+	carrierStatus int
+	note          string
 }
 
 // expectationKey identifies one pinned cell.
@@ -43,8 +46,18 @@ func cellKey(cell matrixCell) string {
 var expectationOverrides = map[expectationKey]outcome{}
 
 // scenarioDefaults is each scenario's default expected outcome.
-var scenarioDefaults = map[scenario]outcome{
-	S1: {status: 200},
+var scenarioDefaults = map[scenario]func(stream bool) outcome{
+	S1: func(bool) outcome { return outcome{status: 200} },
+	S2: func(bool) outcome { return outcome{status: 200} },
+	S3: func(bool) outcome { return outcome{status: 200} },
+	S4: func(bool) outcome { return outcome{status: 200} },
+	S5: func(stream bool) outcome {
+		if stream {
+			return outcome{status: 200, errorEvent: true}
+		}
+		return outcome{status: 400}
+	},
+	S6: func(bool) outcome { return outcome{} },
 }
 
 // expect resolves one cell's pinned outcome.
@@ -55,34 +68,28 @@ func expect(s scenario, cell matrixCell, profile string, stream bool) outcome {
 	if o, ok := expectationOverrides[expectationKey{scenario: s, cell: cellKey(cell), profile: profile}]; ok {
 		return o
 	}
-	return scenarioDefaults[s]
+	return scenarioDefaults[s](stream)
 }
 
-// checkOutcome compares an observed result with its pinned outcome.
-func checkOutcome(t *testing.T, want outcome, res httpResult, turn turnResult) {
+// checkOutcome compares an observed result with its pinned outcome and
+// reports mismatches in a copy-pasteable PIN form.
+func checkOutcome(t *testing.T, key expectationKey, want outcome, res httpResult, _ turnResult, consumeErr error) {
 	t.Helper()
-	if res.Status != want.status {
-		t.Errorf("outcome mismatch: got status %d (body %s), pinned %d%s",
-			res.Status, truncate(res.Body, 1024), want.status, pinnedNote(want))
-		return
+	errorEvent := consumeErr != nil
+	if res.Status == 200 && !errorEvent {
+		errorEvent = streamHasErrorEvent(dialectOfCell(key.cell), res.Body)
 	}
-	if want.status != 200 {
-		return
-	}
-	if want.errorEvent {
-		if !strings.Contains(string(res.Body), "error") {
-			t.Errorf("expected a dialect SSE error event, got %s", truncate(res.Body, 1024))
-		}
-		return
-	}
-	if turn.text == "" && len(turn.toolCalls) == 0 && len(turn.rawAssistant) == 0 {
-		t.Errorf("successful exchange carried no assistant content: %s", truncate(res.Body, 1024))
+	if res.Status != want.status || errorEvent != want.errorEvent {
+		t.Errorf("PIN %s %s %s %s status=%d errorEvent=%v (pinned status=%d errorEvent=%v; body %s; err %v)",
+			key.scenario, key.cell, key.profile, streamName(key.stream),
+			res.Status, errorEvent, want.status, want.errorEvent, truncate(res.Body, 600), consumeErr)
 	}
 }
 
-func pinnedNote(want outcome) string {
-	if want.note == "" {
-		return ""
+// dialectOfCell recovers the client dialect from a cell key.
+func dialectOfCell(cell string) clientDialect {
+	if i := strings.Index(cell, "->"); i > 0 {
+		return clientDialect(cell[:i])
 	}
-	return " (" + want.note + ")"
+	return ""
 }

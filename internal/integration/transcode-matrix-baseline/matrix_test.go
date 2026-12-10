@@ -110,6 +110,13 @@ func TestTranscodeMatrixBaseline(t *testing.T) {
 					stream := stream
 					t.Run(profile+"/"+streamName(stream), func(t *testing.T) {
 						t.Run("s1_text", func(t *testing.T) { testS1Text(t, cell, profile, stream) })
+						t.Run("s2_tool_loop", func(t *testing.T) { testS2ToolLoop(t, cell, profile, stream) })
+						t.Run("s3_reasoning_replay", func(t *testing.T) { testS3ReasoningReplay(t, cell, profile, stream) })
+						if stream {
+							t.Run("s4_cancel", func(t *testing.T) { testS4Cancel(t, cell, profile) })
+						}
+						t.Run("s5_tampered", func(t *testing.T) { testS5Tampered(t, cell, profile, stream) })
+						t.Run("s6_relay", func(t *testing.T) { testS6Relay(t, cell, profile, stream) })
 					})
 				}
 			}
@@ -126,12 +133,13 @@ func testS1Text(t *testing.T, cell matrixCell, profile string, stream bool) {
 
 	conv := newConversation(cell.client, modelFor(profile))
 	res, turn, err := runTurn(t, cell, profile, conv, "Hello from the matrix", requestOptions{stream: stream})
-	if err != nil {
-		t.Fatalf("consume answer: %v (body %s)", err, truncate(res.Body, 1024))
+	if err != nil && res.Status == 200 {
+		t.Logf("consume answer: %v (body %s)", err, truncate(res.Body, 1024))
 	}
+	key := expectationKey{scenario: S1, cell: cellKey(cell), profile: profile, stream: stream}
 	want := expect(S1, cell, profile, stream)
-	checkOutcome(t, want, res, turn)
-	if res.Status == 200 && want.status == 200 && !strings.Contains(turn.text, answer) {
+	checkOutcome(t, key, want, res, turn, err)
+	if res.Status == 200 && want.status == 200 && !want.errorEvent && !strings.Contains(turn.text, answer) {
 		t.Errorf("client answer %q does not carry the upstream text %q", turn.text, answer)
 	}
 	assertNoEnvelopeLeak(t, profile)

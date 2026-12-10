@@ -140,11 +140,16 @@ func (c *conversation) renderRequest(prompt string, opts requestOptions) []byte 
 			"generationConfig": map[string]any{"maxOutputTokens": 256},
 		}
 		if opts.tools {
+			schema := weatherToolSchema()
+			if c.dialect == dialectGemini {
+				// GenerateContent rejects additionalProperties.
+				schema = json.RawMessage(`{"type":"object","properties":{"location":{"type":"string","description":"City name"}},"required":["location"]}`)
+			}
 			body["tools"] = []any{map[string]any{
 				"functionDeclarations": []any{map[string]any{
 					"name":        weatherToolName,
 					"description": "Get the current weather for a location",
-					"parameters":  weatherToolSchema(),
+					"parameters":  schema,
 				}},
 			}}
 		}

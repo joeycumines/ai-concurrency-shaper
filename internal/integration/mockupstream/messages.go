@@ -359,6 +359,23 @@ func handleAnthropicOSSUnsigned(ex *exchange) {
 }
 
 func handleAnthropic(ex *exchange, b anthropicBehavior) {
+	if ex.turn.isError() {
+		status := ex.turn.statusOr(http.StatusTooManyRequests)
+		body := ex.turn.ErrorBody
+		if body == "" {
+			kind := "rate_limit_error"
+			if status >= 500 {
+				kind = "api_error"
+			}
+			body = fmt.Sprintf(`{"type":"error","error":{"type":"%s","message":"scripted upstream error %d"}}`, kind, status)
+		}
+		ex.profile.finishRequest(ex.index, "scripted upstream error")
+		ex.w.Header().Set("Content-Type", "application/json")
+		ex.w.WriteHeader(status)
+		_, _ = ex.w.Write([]byte(body))
+		ex.profile.markCompleted(ex.index)
+		return
+	}
 	var req anthropicRequest
 	if err := json.Unmarshal(ex.body, &req); err != nil {
 		ex.reject(http.StatusBadRequest, "malformed request JSON", anthropicError("malformed request JSON: "+err.Error()))
@@ -436,13 +453,11 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 				hasThinking = true
 				artifact := block.Signature
 				kind := "thinking"
-				payload := []byte(block.Thinking)
 				if block.Type == "redacted_thinking" {
 					artifact = block.Data
 					kind = "redacted"
-					payload = []byte(block.Data)
 				}
-				bind := binding(prefix[:], []byte(kind), []byte(strconv.Itoa(j)), payload)
+				bind := binding(prefix[:], []byte(kind), []byte(strconv.Itoa(j)))
 				expected := ex.sim.issueSignature(ex.profile, bind)
 				if artifact == expected {
 					continue
@@ -540,7 +555,7 @@ func (ex *exchange) anthropicContent(req *anthropicRequest, b anthropicBehavior,
 		} else if thinking.Display == "summarized" || (thinking.Type == "enabled" && thinking.Display != "omitted") {
 			text = "The simulator considered the request before answering."
 		}
-		bind := binding(prefix[:], []byte("thinking"), []byte(strconv.Itoa(ordinal)), []byte(text))
+		bind := binding(prefix[:], []byte("thinking"), []byte(strconv.Itoa(ordinal)))
 		sig := ""
 		if !b.emitUnsignedThinking {
 			sig = ex.sim.issueSignature(ex.profile, bind)
@@ -636,6 +651,20 @@ func (ex *exchange) anthropicRespond(req *anthropicRequest, b anthropicBehavior,
 	}
 
 	if !stream {
+		if len(content) == 1 {
+			if block, ok := content[0].(anthropicTextBlock); ok {
+				if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
+					"MODEL":         req.Model,
+					"TEXT":          block.Text,
+					"ID":            message.ID,
+					"INPUT_TOKENS":  itoa(int64(usage.InputTokens)),
+					"OUTPUT_TOKENS": itoa(int64(usage.OutputTokens)),
+				}); ok {
+					ex.writeJSONRaw(http.StatusOK, raw)
+					return
+				}
+			}
+		}
 		ex.writeJSON(http.StatusOK, message)
 		return
 	}

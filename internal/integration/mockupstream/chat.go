@@ -448,6 +448,20 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 			Usage:   usage,
 			Timings: timings,
 		}
+		if len(toolCalls) == 0 && reasoning == "" {
+			if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
+				"ID":                resp.ID,
+				"MODEL":             req.Model,
+				"TEXT":              text,
+				"PROMPT_TOKENS":     itoa(usage.PromptTokens),
+				"COMPLETION_TOKENS": itoa(usage.CompletionTokens),
+				"TOTAL_TOKENS":      itoa(usage.TotalTokens),
+				"REASONING_TOKENS":  itoa(usage.CompletionTokensDetails.ReasoningTokens),
+			}); ok {
+				ex.writeJSONRaw(http.StatusOK, raw)
+				return
+			}
+		}
 		ex.writeJSON(http.StatusOK, resp)
 		return
 	}

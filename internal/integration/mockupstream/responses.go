@@ -625,6 +625,26 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 	}
 
 	if !stream {
+		if len(output) == 1 {
+			if message, ok := output[0].(responsesOutputMessage); ok && len(message.Content) == 1 {
+				if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
+					"ID":               envelope.ID,
+					"MODEL":            t.req.Model,
+					"TEXT":             message.Content[0].Text,
+					"INPUT_TOKENS":     itoa(usage.InputTokens),
+					"OUTPUT_TOKENS":    itoa(usage.OutputTokens),
+					"REASONING_TOKENS": itoa(usage.OutputTokensDetails.ReasoningTokens),
+					"TOTAL_TOKENS":     itoa(usage.TotalTokens),
+					"CACHED_TOKENS":    itoa(usage.InputTokensDetails.CachedTokens),
+				}); ok {
+					if t.behavior.openResponsesHeader {
+						ex.w.Header().Set("OpenResponses-Version", "2026-10-01")
+					}
+					ex.writeJSONRaw(http.StatusOK, raw)
+					return
+				}
+			}
+		}
 		if t.behavior.openResponsesHeader {
 			ex.w.Header().Set("OpenResponses-Version", "2026-10-01")
 		}

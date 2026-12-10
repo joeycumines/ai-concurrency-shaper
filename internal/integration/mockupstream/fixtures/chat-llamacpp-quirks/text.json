@@ -1,0 +1,31 @@
+{
+  "id": "{{ID}}",
+  "object": "chat.completion",
+  "created": 1710000000,
+  "model": "{{MODEL}}",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{{TEXT}}"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": {{PROMPT_TOKENS}},
+    "completion_tokens": {{COMPLETION_TOKENS}},
+    "total_tokens": {{TOTAL_TOKENS}},
+    "completion_tokens_details": {
+      "reasoning_tokens": {{REASONING_TOKENS}}
+    }
+  },
+  "timings": {
+    "prompt_n": 11,
+    "prompt_ms": 12.5,
+    "predicted_n": 10,
+    "predicted_ms": 8.25,
+    "predicted_per_second": 42
+  }
+}

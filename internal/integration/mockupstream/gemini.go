@@ -430,6 +430,22 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream bool)
 		ModelVersion:  model,
 		ResponseID:    ex.simID("resp"),
 	}
+	if len(parts) == 1 && parts[0].Text != nil && parts[0].FunctionCall == nil && parts[0].InlineData == nil && parts[0].ThoughtSignature == nil {
+		usage := resp.UsageMetadata
+		if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
+			"MODEL":                      model,
+			"ID":                         resp.ResponseID,
+			"TEXT":                       *parts[0].Text,
+			"PROMPT_TOKEN_COUNT":         itoa(*usage.PromptTokenCount),
+			"CACHED_CONTENT_TOKEN_COUNT": itoa(*usage.CachedContentTokenCount),
+			"CANDIDATES_TOKEN_COUNT":     itoa(*usage.CandidatesTokenCount),
+			"THOUGHTS_TOKEN_COUNT":       itoa(*usage.ThoughtsTokenCount),
+			"TOTAL_TOKEN_COUNT":          itoa(*usage.TotalTokenCount),
+		}); ok {
+			ex.writeJSONRaw(http.StatusOK, raw)
+			return
+		}
+	}
 	ex.writeJSON(http.StatusOK, resp)
 }
 

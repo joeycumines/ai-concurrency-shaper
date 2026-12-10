@@ -35,6 +35,19 @@ Optional environment variables honored by `hack/run-tests-in-docker-compose.sh`:
 
 If a future manual workflow genuinely requires external network access or operator-supplied credentials, place its compose file outside the automated glob (for example under `integration/manual/*.compose.yaml`) so `gmake integration-tests` never executes it automatically. Document required environment variables in that suite's header and invoke it only explicitly through `hack/run-tests-in-docker-compose.sh`.
 
+## Offline Upstream Simulator (`internal/integration/mockupstream`)
+
+Every automated suite talks to one adversarial upstream simulator instead of a permissive in-test mock. It is its own Compose service (`integration/upstream-sim-compose-include.yaml`, service `upstream`) built from `internal/integration/mockupstream/Dockerfile`, with upstream traffic on `:18080` and a control API on `:18081`.
+
+- **Profiles:** 16 vendor personalities, each mounted under `/p/<profile>` (the provider `-upstream` is `http://upstream:18080/p/<profile>`), covering Anthropic Messages, OpenAI Responses, Gemini GenerateContent, Gemini Interactions, and OpenAI Chat Completions. Each profile validates requests against the published vendor contract with its own strictness rules and renders vendor-shaped JSON/SSE responses from embedded golden fixture templates (`fixtures/<profile>/`, provenance in `fixtures/PROVENANCE.md`).
+- **Control API:** `harnessctl sim` scripts turns (`{"turns":[...]}`), inspects exactly what the proxy sent (`/control/requests`, raw bodies base64-encoded), reads stream lifecycle records (`/control/events`, including `upstreamCanceled`), releases held streams, and waits for a hold.
+- **Signature model:** every opaque artifact a profile issues is an HMAC over a profile-specific canonical binding, so a dropped, reordered, mutated, cross-profile, or cross-conversation artifact is detected exactly the way the vendor detects it.
+- **Import firewall:** neither the simulator, nor `harnessctl`, nor any `internal/integration/<suite>` test package imports a package of this module. Verify with `go list -deps ... | grep 'github.com/joeycumines/ai-concurrency-shaper/'` printing nothing.
+
+## Test Driver (`internal/integration/harnessctl`)
+
+`harnessctl` is a `package main` helper copied into every suite's `main` image (strict `deadcode` treats each `main` as a root, so shared integration code never needs `.deadcodeignore` entries). Subcommands: `wait` (metrics/HTTP/SSH readiness), `ssh` (headless run), `pty` (interactive SSH session on a real local PTY, scripted with send/expect/ctrl-c/sim-wait/sim-release/sleep steps and ANSI-stripped transcript output), `scrape` (one Prometheus family as JSON), `promql` (query a real Prometheus), `sim` (the simulator control API), and `signal` (send `SIGHUP`/`SIGTERM`/`SIGINT` to a named process by scanning `/proc`, used with a `pid: "service:shaper"` join).
+
 ## Implementation Conventions
 
 - **Reusable compose snippets:** Shared service fragments live under `integration/` and MUST NOT end with `.compose.yaml` — use the `*-compose-include.yaml` suffix (for example [shaper-compose-include.yaml](shaper-compose-include.yaml) and [agent-harness-compose-include.yaml](agent-harness-compose-include.yaml)).
