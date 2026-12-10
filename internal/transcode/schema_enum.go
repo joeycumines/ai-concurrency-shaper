@@ -119,16 +119,31 @@ func schemaChildContext(ctx schemaContext, key string) schemaContext {
 	}
 }
 
-// enumOversized reports whether an enum exceeds BOTH limits, and the
-// combined character (rune) length of its string values.
-func enumOversized(values []any) (bool, int) {
-	combined := 0
-	for _, v := range values {
-		if s, ok := v.(string); ok {
-			combined += utf8.RuneCountInString(s)
-		}
+// enumOversized reports whether a raw enum member exceeds BOTH limits,
+// and the combined character (rune) length of its string values. Counting
+// streams raw elements with UseNumber, so a float-overflow element
+// (1e400) counts as a value without failing the decode the way an
+// []any unmarshal would.
+func enumOversized(member json.RawMessage) (bool, int) {
+	decoder := json.NewDecoder(bytes.NewReader(member))
+	decoder.UseNumber()
+	token, err := decoder.Token()
+	if err != nil {
+		return false, 0
 	}
-	return len(values) > maxEnumValues && combined > maxEnumCombinedChars, combined
+	if delim, ok := token.(json.Delim); !ok || delim != '[' {
+		return false, 0
+	}
+	count, combined := 0, 0
+	for decoder.More() {
+		var elem json.RawMessage
+		if err := decoder.Decode(&elem); err != nil {
+			return false, 0
+		}
+		count++
+		combined += enumValueStringChars(elem)
+	}
+	return count > maxEnumValues && combined > maxEnumCombinedChars, combined
 }
 
 // copyTruncatingEnums copies one JSON value from decoder to out,
@@ -170,7 +185,7 @@ func copyTruncatingEnums(decoder *json.Decoder, out *bytes.Buffer, changed *bool
 					}
 					first = false
 					if key == "enum" {
-						if oversized, _ := enumOversized(decodeArray(member)); oversized {
+						if oversized, _ := enumOversized(member); oversized {
 							*changed = true
 							writeEnumPrefix(out, member)
 							continue
@@ -239,17 +254,6 @@ func copyTruncatingEnums(decoder *json.Decoder, out *bytes.Buffer, changed *bool
 func isSchemaDataKey(key string) bool {
 	_, ok := schemaDataKeys[key]
 	return ok
-}
-
-// decodeArray decodes a raw enum array member into values. A non-array
-// enum (invalid per JSON Schema) yields nil and is never oversized; it is
-// copied verbatim.
-func decodeArray(member json.RawMessage) []any {
-	var values []any
-	if err := json.Unmarshal(member, &values); err != nil {
-		return nil
-	}
-	return values
 }
 
 // enumValueStringChars returns the character (rune) length of a raw

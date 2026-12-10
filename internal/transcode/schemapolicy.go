@@ -287,6 +287,16 @@ func checkOpenAIStrictNode(node map[string]any, depth int, isRoot bool, state *o
 		if state.enumValues > openAIStrictMaxEnumValues {
 			return false, fmt.Sprintf("schema exceeds %d enum values", openAIStrictMaxEnumValues)
 		}
+		for _, v := range values {
+			switch v.(type) {
+			case nil, bool, string, float64:
+			default:
+				return false, "enum values must be scalars under strict mode"
+			}
+			if s, ok := v.(string); ok && (strings.Contains(s, "\"") || strings.Contains(s, "\n")) {
+				return false, "enum string values must not contain quotes or newlines under strict mode"
+			}
+		}
 		if len(types) > 0 {
 			for _, v := range values {
 				if !strictValueMatchesType(v, types) {
@@ -310,6 +320,14 @@ func checkOpenAIStrictNode(node map[string]any, depth int, isRoot bool, state *o
 	}
 
 	if constVal, hasConst := node["const"]; hasConst {
+		switch constVal.(type) {
+		case nil, bool, string, float64:
+		default:
+			return false, "const value must be a scalar under strict mode"
+		}
+		if s, ok := constVal.(string); ok && (strings.Contains(s, "\"") || strings.Contains(s, "\n")) {
+			return false, "const string value must not contain quotes or newlines under strict mode"
+		}
 		if len(types) > 0 && !strictValueMatchesType(constVal, types) {
 			return false, "const value does not match the declared type"
 		}
@@ -356,11 +374,14 @@ func openAIStrictRefResolves(ref string, state *openAIStrictState) bool {
 			continue
 		}
 		rest := ref[len(prefix):]
-		if rest == "" || strings.Contains(rest, "/") {
-			return false
-		}
+		// Percent-decode before the segment check (RFC 6901 §6): an
+		// encoded slash is a separator after decoding, not part of one
+		// name. The ~1 spelling still reaches a slash-bearing name below.
 		unescaped, err := url.PathUnescape(rest)
 		if err != nil {
+			return false
+		}
+		if unescaped == "" || strings.Contains(unescaped, "/") {
 			return false
 		}
 		name := strings.ReplaceAll(strings.ReplaceAll(unescaped, "~1", "/"), "~0", "~")
@@ -418,6 +439,13 @@ func strictValueMatchesType(val any, types map[string]bool) bool {
 // on strings (with a supported format value), and numeric bounds only
 // on numbers/integers (as numbers).
 func checkOpenAIStrictKeywordShapes(node map[string]any, types map[string]bool) (bool, string) {
+	for _, key := range []string{"title", "description", "$schema", "$id", "$comment"} {
+		if val, present := node[key]; present {
+			if _, ok := val.(string); !ok {
+				return false, fmt.Sprintf("%q must be a string", key)
+			}
+		}
+	}
 	for _, key := range []string{"properties", "required", "additionalProperties"} {
 		if _, present := node[key]; present && !types["object"] {
 			return false, fmt.Sprintf("%q requires type \"object\"", key)
@@ -488,6 +516,7 @@ func checkOpenAIStrictType(val any) (bool, string) {
 			return false, "type array must be non-empty"
 		}
 		nonNull := 0
+		seen := make(map[string]struct{}, len(t))
 		for _, elem := range t {
 			s, ok := elem.(string)
 			if !ok {
@@ -496,6 +525,10 @@ func checkOpenAIStrictType(val any) (bool, string) {
 			if _, ok := openAIStrictValidTypes[s]; !ok {
 				return false, fmt.Sprintf("unsupported type %q", s)
 			}
+			if _, dup := seen[s]; dup {
+				return false, "type array must not contain duplicates"
+			}
+			seen[s] = struct{}{}
 			if s != "null" {
 				nonNull++
 			}
@@ -531,6 +564,9 @@ func checkOpenAIStrictObject(node map[string]any, depth int, state *openAIStrict
 		return false, fmt.Sprintf("schema exceeds %d object properties", openAIStrictMaxProperties)
 	}
 	for name := range props {
+		if strings.Contains(name, "\"") || strings.Contains(name, "\n") {
+			return false, "property names must not contain quotes or newlines under strict mode"
+		}
 		if !state.chargeChars(utf8.RuneCountInString(name)) {
 			return false, fmt.Sprintf("schema string content exceeds %d characters", openAIStrictMaxChars)
 		}
@@ -552,6 +588,9 @@ func checkOpenAIStrictObject(node map[string]any, depth int, state *openAIStrict
 		}
 		if _, exists := props[name]; !exists {
 			return false, fmt.Sprintf("required lists unknown property %q", name)
+		}
+		if _, dup := reqSet[name]; dup {
+			return false, fmt.Sprintf("required lists property %q more than once", name)
 		}
 		reqSet[name] = struct{}{}
 	}

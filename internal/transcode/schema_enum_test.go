@@ -127,6 +127,18 @@ func TestTruncateOversizedEnums(t *testing.T) {
 		t.Fatalf("first-huge triggering enum: got %s…, want only the first value kept whole", string(got)[:80])
 	}
 
+	// A float-overflow element (1e400) counts as a value without
+	// defeating the oversize count: append it to a both-arms enum.
+	overflowVals := append(longEnumVals(300, 100), "1e400")
+	overflowEnum := json.RawMessage(`{"enum":[` + strings.Join(overflowVals, ",") + `]}`)
+	got, changed, err = truncateOversizedEnums(overflowEnum)
+	if err != nil || !changed {
+		t.Fatalf("overflow-element enum: changed=%v err=%v, want truncation", changed, err)
+	}
+	if want := `{"enum":[` + strings.Join(longEnumVals(300, 100)[:150], ",") + `]}`; string(got) != want {
+		t.Fatalf("overflow-element enum truncation mismatch")
+	}
+
 	// An escaped "enum" key spelling does not bypass truncation.
 	escaped := json.RawMessage(`{"\u0065num":[` + strings.Join(longEnumVals(300, 100), ",") + `]}`)
 	got, changed, err = truncateOversizedEnums(escaped)

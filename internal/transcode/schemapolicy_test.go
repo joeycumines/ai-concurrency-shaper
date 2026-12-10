@@ -75,6 +75,10 @@ func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 			schema: `{"type":"object","properties":{"handle":{"type":"string","pattern":"^@[a-z]+$"},"email":{"type":"string","format":"email"},"temp":{"type":"number","minimum":-130,"maximum":130,"multipleOf":0.5},"tags":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5}},"required":["handle","email","temp","tags"],"additionalProperties":false}`,
 		},
 		{
+			name:   "tilde-escaped definition name ref",
+			schema: `{"type":"object","$defs":{"A/B":{"type":"string"}},"properties":{"v":{"$ref":"#/$defs/A~1B"}},"required":["v"],"additionalProperties":false}`,
+		},
+		{
 			name:   "recursive root ref",
 			schema: `{"type":"object","properties":{"child":{"type":"array","items":{"$ref":"#"}}},"required":["child"],"additionalProperties":false}`,
 		},
@@ -293,6 +297,51 @@ func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 			name:        "fractional const for integer type",
 			schema:      `{"type":"object","properties":{"v":{"type":"integer","const":1.5}},"required":["v"],"additionalProperties":false}`,
 			wantContain: "const value does not match the declared type",
+		},
+		{
+			name:        "composite enum value",
+			schema:      `{"type":"object","properties":{"v":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false,"enum":[{"a":"x"}]}},"required":["v"],"additionalProperties":false}`,
+			wantContain: "enum values must be scalars",
+		},
+		{
+			name:        "composite const value",
+			schema:      `{"type":"object","properties":{"v":{"type":"array","items":{"type":"string"},"const":["a"]}},"required":["v"],"additionalProperties":false}`,
+			wantContain: "const value must be a scalar",
+		},
+		{
+			name:        "enum string with quote",
+			schema:      `{"type":"object","properties":{"v":{"type":"string","enum":["a\"b"]}},"required":["v"],"additionalProperties":false}`,
+			wantContain: "must not contain quotes or newlines",
+		},
+		{
+			name:        "enum string with newline",
+			schema:      "{\"type\":\"object\",\"properties\":{\"v\":{\"type\":\"string\",\"enum\":[\"a\\nb\"]}},\"required\":[\"v\"],\"additionalProperties\":false}",
+			wantContain: "must not contain quotes or newlines",
+		},
+		{
+			name:        "non-string description annotation",
+			schema:      `{"type":"object","properties":{"v":{"type":"string","description":123}},"required":["v"],"additionalProperties":false}`,
+			wantContain: `"description" must be a string`,
+		},
+		{
+			name:        "duplicate type entries",
+			schema:      `{"type":"object","properties":{"v":{"type":["string","null","null"]}},"required":["v"],"additionalProperties":false}`,
+			wantContain: "type array must not contain duplicates",
+		},
+		{
+			name:        "duplicate required entries",
+			schema:      `{"type":"object","properties":{"a":{"type":"string"}},"required":["a","a"],"additionalProperties":false}`,
+			wantContain: "more than once",
+		},
+		{
+			name:        "percent-encoded slash ref segment",
+			schema:      `{"type":"object","$defs":{"A/B":{"type":"string"}},"properties":{"v":{"$ref":"#/$defs/A%2FB"}},"required":["v"],"additionalProperties":false}`,
+			wantContain: "$ref must resolve to a top-level definition",
+		},
+		{
+			name:        "property name with quote",
+			schema:      `{"type":"object","properties":{"a\"b":{"type":"string"}},"required":["a\"b"],"additionalProperties":false}`,
+			wantContain: "property names must not contain quotes or newlines",
 		},
 		{
 			name:        "negative minItems",
