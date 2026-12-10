@@ -27,7 +27,7 @@ services:
   captures-init:
     image: alpine:3.25
     user: "0:0"
-    command: ["chmod", "0777", "/captures"]
+    command: ["sh", "-c", "chown 65532:65532 /captures && chmod 0755 /captures"]
     volumes:
       - ./integration/manual/captures:/captures
 

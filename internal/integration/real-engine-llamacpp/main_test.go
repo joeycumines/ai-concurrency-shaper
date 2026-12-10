@@ -91,9 +91,9 @@ func requestBody(dialect clientDialect, model, prompt string, stream bool, maxTo
 	var body map[string]any
 	switch dialect {
 	case dialectMessages:
-		body = map[string]any{"model": model, "max_tokens": maxTokens, "messages": []any{map[string]any{"role": "user", "content": prompt}}}
+		body = map[string]any{"model": model, "max_tokens": maxTokens, "temperature": 0, "messages": []any{map[string]any{"role": "user", "content": prompt}}}
 	case dialectResponses:
-		body = map[string]any{"model": model, "max_output_tokens": maxTokens, "input": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_text", "text": prompt}}}}}
+		body = map[string]any{"model": model, "max_output_tokens": maxTokens, "temperature": 0, "input": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_text", "text": prompt}}}}}
 	case dialectGemini:
 		body = map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": prompt}}}}, "generationConfig": map[string]any{"maxOutputTokens": maxTokens, "temperature": 0}}
 	case dialectInteractions:
@@ -203,6 +203,9 @@ func parseJSONAnswer(t *testing.T, dialect clientDialect, body []byte) answer {
 			t.Fatalf("invalid Responses JSON: %v (%s)", err, truncate(body, 512))
 		}
 		for _, item := range doc.Output {
+			if item.Type == "reasoning" {
+				out.hasReasoning = true
+			}
 			if item.Type != "message" {
 				continue
 			}
@@ -219,7 +222,8 @@ func parseJSONAnswer(t *testing.T, dialect clientDialect, body []byte) answer {
 			Candidates []struct {
 				Content struct {
 					Parts []struct {
-						Text *string `json:"text"`
+						Text    *string `json:"text"`
+						Thought *bool   `json:"thought"`
 					} `json:"parts"`
 				} `json:"content"`
 			} `json:"candidates"`
@@ -232,6 +236,9 @@ func parseJSONAnswer(t *testing.T, dialect clientDialect, body []byte) answer {
 			for _, part := range candidate.Content.Parts {
 				if part.Text != nil {
 					out.text += *part.Text
+				}
+				if part.Thought != nil && *part.Thought {
+					out.hasReasoning = true
 				}
 			}
 		}
@@ -299,6 +306,17 @@ func parseStreamAnswer(t *testing.T, dialect clientDialect, body []byte) answer 
 		case dialectResponses:
 			if event.Event == "response.completed" {
 				out.terminals++
+			}
+			if event.Event == "response.output_item.done" {
+				var payload struct {
+					Item struct {
+						Type string `json:"type"`
+					} `json:"item"`
+				}
+				_ = json.Unmarshal([]byte(data), &payload)
+				if payload.Item.Type == "reasoning" {
+					out.hasReasoning = true
+				}
 			}
 			if event.Event == "response.output_text.delta" {
 				var payload struct {

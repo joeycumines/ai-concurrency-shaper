@@ -1,6 +1,7 @@
 // Manual live-vendor conformance suite. It is opt-in: it runs only when the
 // operator supplies live vendor endpoints, keys, and models, and it writes
-// redacted captures of every exchange. It asserts that each live vendor
+// redacted captures of every transcoded exchange (native passthrough is not
+// captured). It asserts that each live vendor
 // accepts every replayed turn, in every client dialect, across a 3-turn tool
 // loop with reasoning replay.
 package integration
@@ -22,7 +23,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 )
 
 var integrationTestEnabled = flag.Bool("integration", false, "Run integration tests.")
@@ -530,7 +530,7 @@ func redactCaptures(dir string) error {
 		}
 		vendorName := vendorFromCapture(doc)
 		out := filepath.Join(redactedDir, fmt.Sprintf("%s-%03d.redacted.json", vendorName, count))
-		if err := os.WriteFile(out, append(encoded, '\n'), 0o600); err != nil {
+		if err := os.WriteFile(out, append(encoded, '\n'), 0o644); err != nil {
 			return err
 		}
 		count++
@@ -538,18 +538,28 @@ func redactCaptures(dir string) error {
 	return nil
 }
 
-// vendorFromCapture recovers the vendor name from the client request path.
+// vendorFromCapture recovers the vendor name from the model surrogate, which
+// survives the router's provider-prefix stripping, and the client path.
 func vendorFromCapture(doc any) string {
 	text, err := json.Marshal(doc)
 	if err != nil {
 		return "vendor"
 	}
+	vendor := "vendor"
 	for _, name := range []string{"anthropic", "openai", "gemini", "chat"} {
-		if bytes.Contains(text, []byte("/live-"+name+"/")) {
-			return name
+		if bytes.Contains(text, []byte(`"live-`+name+`-model"`)) || bytes.Contains(text, []byte("/live-"+name+"/")) {
+			vendor = name
+			break
 		}
 	}
-	return "vendor"
+	scenario := "exchange"
+	for _, candidate := range []string{"messages", "responses", "gemini", "interactions", "chat"} {
+		if bytes.Contains(text, []byte("/"+candidate)) {
+			scenario = candidate
+			break
+		}
+	}
+	return vendor + "-" + scenario
 }
 
 // redactValue recursively replaces credentials, sensitive header values,
@@ -565,11 +575,9 @@ func redactValue(value any, secrets []string, emailPattern *regexp.Regexp) any {
 				for _, secret := range secrets {
 					decoded = bytes.ReplaceAll(decoded, []byte(secret), []byte("REDACTED"))
 				}
-				if utf8.Valid(decoded) {
-					var nested any = string(decoded)
-					nested = redactValue(nested, secrets, emailPattern)
-					decoded = []byte(nested.(string))
-				}
+				var nested any = string(decoded)
+				nested = redactValue(nested, secrets, emailPattern)
+				decoded = []byte(nested.(string))
 				typed["base64"] = base64.StdEncoding.EncodeToString(decoded)
 			}
 		}
@@ -619,8 +627,11 @@ func mustReadDir(dir string) []string {
 // sensitiveKey reports header/field names whose values are never shared.
 func sensitiveKey(key string) bool {
 	lower := strings.ToLower(key)
+	if lower == "token" || strings.HasSuffix(lower, "_token") || strings.HasSuffix(lower, "-token") {
+		return true
+	}
 	for _, needle := range []string{
-		"authorization", "api-key", "apikey", "api_key", "x-goog-api-key", "token",
+		"authorization", "api-key", "apikey", "api_key", "x-goog-api-key",
 		"secret", "password", "cookie", "organization", "project", "user-agent", "bearer",
 	} {
 		if strings.Contains(lower, needle) {
