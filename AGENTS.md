@@ -10,7 +10,14 @@ Providing structural information here makes agents lazy, as they stop exploring 
 - **Claims match the code.** "Supported", "covered", and "proven" describe what a reader can reproduce now. Do not claim verification that was not run.
 - **No session-scoped artefacts.** Code, comments, commits, and documents must never reference blueprint task numbers, review-round ids, incident nicknames, or temporary research files. Cite the observed behaviour or a commit instead; a session reference is meaningless to anyone without the same context.
 - **The proxy's scope is not limited to what an analysis finds convenient.** Anything a client needs in order to work — including stateful harness behaviour such as agent/thread lifecycles, mailboxes, and profile routing — can only live here, so never rule work out as "out of scope".
-- **The repository holds the product.** Probes of live vendors, account-specific harnesses, experiment reports, coverage ledgers, and progress inventories stay in gitignored scratch. Production code never imports verification code.
+- **The repository holds the product.** Probes of live vendors, account-specific harnesses, experiment reports, coverage ledgers, and progress inventories stay out of version control. Production code never imports verification code.
+  - *A manual test suite is not a probe.* A probe discovers what a vendor does; its output is evidence. A manual suite verifies what the proxy does, against a live endpoint the operator supplies, with a pass/fail verdict. It is committed under `integration/manual/` only if all hold:
+    1. Every assertion judges proxy behaviour, never records vendor behaviour.
+    2. It passes unchanged for any operator with valid credentials: no account, org, project, model, or endpoint is baked in.
+    3. Credentials and endpoints arrive only through the documented run-time inputs.
+    4. Anything it captures stays out of version control; only the operator promotes a capture into a committed fixture.
+
+    Failing any one makes it a probe.
 - **Explore, don't guess.** Read the actual code before making a claim or an edit.
 - **Cross-platform support.** All checks must pass across Linux, macOS, and Windows; handle Unix vs Windows platform differences explicitly.
 - **No `.deadcodeignore` workarounds.** Never add entries to `.deadcodeignore` to silence unfinished or unreachable code. This project is a CLI binary: wire every implementation into `main.go` (or its active registry) or delete it.
