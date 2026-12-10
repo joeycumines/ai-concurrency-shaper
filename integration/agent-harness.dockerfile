@@ -54,7 +54,7 @@ RUN set -eu; \
     addgroup -g 1000 agent; \
     adduser -D -u 1000 -G agent -s /bin/bash -h /home/agent agent; \
     sed -i 's/^agent:!/agent:*/' /etc/shadow; \
-    mkdir -p /workspace /home/agent/.ssh /run/agent-ssh /etc/ssh/sshd_config.d; \
+    mkdir -p /workspace /home/agent/.ssh /home/agent/.claude /home/agent/.gemini /home/agent/.codex /home/agent/.config/opencode /home/agent/.factory /run/agent-ssh /etc/ssh/sshd_config.d; \
     chown -R agent:agent /workspace /home/agent /run/agent-ssh; \
     chmod 0700 /home/agent/.ssh /run/agent-ssh; \
     su -s /bin/sh agent -c 'git config --global user.name "Integration Agent" && git config --global user.email "agent@integration.local" && git config --global init.defaultBranch main && git config --global safe.directory /workspace && git init -q /workspace'
@@ -103,7 +103,9 @@ set -eu
 ssh-keygen -A >/dev/null 2>&1
 
 AUTH_KEYS="/run/agent-ssh/authorized_keys"
-mkdir -p /run/agent-ssh
+# /run is a tmpfs at runtime; Debian's sshd additionally requires its
+# privilege-separation directory.
+mkdir -p /run/agent-ssh /run/sshd
 
 if [ -n "${AGENT_SSH_AUTHORIZED_KEY:-}" ]; then
     printf '%s\n' "${AGENT_SSH_AUTHORIZED_KEY}" > "${AUTH_KEYS}"
@@ -179,7 +181,7 @@ RUN set -eu; \
     groupadd -g 1000 agent; \
     useradd -u 1000 -g agent -m -d /home/agent -s /bin/bash agent; \
     usermod -p '*' agent; \
-    mkdir -p /workspace /home/agent/.ssh /run/agent-ssh /etc/ssh/sshd_config.d; \
+    mkdir -p /workspace /home/agent/.ssh /home/agent/.claude /home/agent/.gemini /home/agent/.codex /home/agent/.config/opencode /home/agent/.factory /run/agent-ssh /etc/ssh/sshd_config.d; \
     chown -R agent:agent /workspace /home/agent /run/agent-ssh; \
     chmod 0700 /home/agent/.ssh /run/agent-ssh; \
     su -s /bin/sh agent -c 'git config --global user.name "Integration Agent" && git config --global user.email "agent@integration.local" && git config --global init.defaultBranch main && git config --global safe.directory /workspace && git init -q /workspace'
@@ -205,6 +207,7 @@ FROM base AS claude-code
 ARG CLAUDE_CODE_VERSION=2.1.341
 ENV ANTHROPIC_BASE_URL=http://shaper:8080 \
     ANTHROPIC_API_KEY=test-key \
+    ANTHROPIC_AUTH_TOKEN=test-key \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     CLAUDE_CODE_DISABLE_FEATURE_FLAGS=1 \
     DISABLE_TELEMETRY=1 \
@@ -217,6 +220,9 @@ RUN set -eu; \
 COPY --chown=agent:agent --chmod=0600 <<'CLAUDE_JSON_EOF' /home/agent/.claude.json
 {"hasCompletedOnboarding": true, "projects": {"/workspace": {"hasTrustDialogAccepted": true}}}
 CLAUDE_JSON_EOF
+COPY --chown=agent:agent --chmod=0600 <<'CLAUDE_SETTINGS_EOF' /home/agent/.claude/settings.json
+{"apiKeyHelper": "echo test-key"}
+CLAUDE_SETTINGS_EOF
 
 FROM base AS codex
 ARG CODEX_VERSION=0.175.0
@@ -248,8 +254,11 @@ RUN set -eu; \
     chmod -R a+rX /usr/local/bun /usr/local/bin; \
     gemini --version
 COPY --chown=agent:agent --chmod=0600 <<'GEMINI_SETTINGS_EOF' /home/agent/.gemini/settings.json
-{"security": {"auth": {"selectedType": "gemini-api-key"}}, "telemetry": {"enabled": false}, "general": {"checkpointing": {"enabled": false}, "previewFeatures": false}, "ui": {"autoUpdate": false, "checkForUpdates": false}, "updateCheck": false, "trustedFolders": ["/workspace"]}
+{"security": {"auth": {"selectedType": "gemini-api-key"}}, "telemetry": {"enabled": false}, "general": {"checkpointing": {"enabled": false}, "previewFeatures": false}, "ui": {"autoUpdate": false, "checkForUpdates": false}, "updateCheck": false}
 GEMINI_SETTINGS_EOF
+COPY --chown=agent:agent --chmod=0600 <<'GEMINI_TRUST_EOF' /home/agent/.gemini/trustedFolders.json
+{"/workspace": "TRUST_FOLDER"}
+GEMINI_TRUST_EOF
 
 FROM base AS opencode
 ARG OPENCODE_V2_VERSION=2.5.1
