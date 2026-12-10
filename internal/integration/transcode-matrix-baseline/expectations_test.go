@@ -148,7 +148,7 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S3, cell: "interactions->responses", profile: "responses-openai-gpt62-strict@t1", stream: true}:       {status: 200, errorEvent: true},
 	{scenario: S3, cell: "interactions->gemini", profile: "gemini-gc-strict-v4@t1", stream: false}:                   {status: 502},
 	{scenario: S5, cell: "interactions->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                  {status: 400},
-	{scenario: S3, cell: "interactions->interactions", profile: "gemini-interactions-cloud@t2", stream: true}:        {status: 400},
+	{scenario: S3, cell: "interactions->interactions", profile: "gemini-interactions-cloud@t2", stream: true}:        {status: 200},
 	{scenario: S5, cell: "interactions->interactions", profile: "gemini-interactions-cloud@main", stream: true}:      {status: 400},
 	{scenario: S2, cell: "interactions->chat", profile: "chat-deepseek-kimi-strict@t2", stream: false}:               {status: 400},
 	{scenario: S3, cell: "interactions->chat", profile: "chat-deepseek-kimi-strict@t1", stream: false}:               {status: 502},

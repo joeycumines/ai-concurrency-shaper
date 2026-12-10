@@ -77,8 +77,12 @@ func runTurn(t *testing.T, cell matrixCell, profile string, conv *conversation, 
 func assertNoEnvelopeLeak(t *testing.T, profile string) {
 	t.Helper()
 	for i, body := range upstreamBodies(t, profile) {
-		if bytes.Contains(body, []byte("YWNzLWVudmVsb3Bl")) {
-			t.Errorf("upstream request %d leaked the envelope family prefix: %s", i+1, truncate(body, 512))
+		// YWNzLWVudmVsb3Bl = base64("acs-envelope") (the v2 family) and
+		// YWNzLXJlYXNvbmluZy0y = base64("acs-reasoning-2") (the current codec).
+		for _, prefix := range []string{"YWNzLWVudmVsb3Bl", "YWNzLXJlYXNvbmluZy0y"} {
+			if bytes.Contains(body, []byte(prefix)) {
+				t.Errorf("upstream request %d leaked the envelope prefix %q: %s", i+1, prefix, truncate(body, 512))
+			}
 		}
 		if bytes.Contains(body, []byte("shaper-synth-thinking-1")) {
 			t.Errorf("upstream request %d leaked the synthetic thinking marker: %s", i+1, truncate(body, 512))

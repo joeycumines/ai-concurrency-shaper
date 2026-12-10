@@ -18,8 +18,7 @@ var fixtureFS embed.FS
 // renderFixture substitutes {{KEY}} placeholders in one embedded template.
 // Values are inserted verbatim: callers pass fixtureString for JSON string
 // members and raw numerals for numeric members. Keys are substituted in sorted
-// order so a value containing another placeholder can never be re-expanded
-// nondeterministically.
+// order so replacement is deterministic.
 func renderFixture(profile, name string, vars map[string]string) ([]byte, bool) {
 	data, err := fixtureFS.ReadFile("fixtures/" + profile + "/" + name)
 	if err != nil {

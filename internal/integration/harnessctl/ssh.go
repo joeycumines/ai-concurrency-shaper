@@ -22,11 +22,7 @@ var (
 
 func sshKeyPath() (string, error) {
 	sshKeyOnce.Do(func() {
-		source := os.Getenv("AGENT_SSH_KEY")
-		if source == "" {
-			source = "/run/ssh-auth/id_ed25519"
-		}
-		data, err := os.ReadFile(source)
+		data, err := os.ReadFile("/run/ssh-auth/id_ed25519")
 		if err != nil {
 			sshKeyErr = fmt.Errorf("read agent SSH key: %w", err)
 			return

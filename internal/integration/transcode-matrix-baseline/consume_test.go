@@ -59,6 +59,8 @@ type messagesStreamBlock struct {
 	id        string
 	name      string
 	input     strings.Builder
+	content   json.RawMessage
+	encrypted string
 }
 
 func consumeMessagesStream(events []sseEvent) (turnResult, error) {
@@ -70,18 +72,29 @@ func consumeMessagesStream(events []sseEvent) (turnResult, error) {
 			var payload struct {
 				Index        int `json:"index"`
 				ContentBlock struct {
-					Type  string          `json:"type"`
-					Text  string          `json:"text"`
-					ID    string          `json:"id"`
-					Name  string          `json:"name"`
-					Data  string          `json:"data"`
-					Input json.RawMessage `json:"input"`
+					Type             string          `json:"type"`
+					Text             string          `json:"text"`
+					ID               string          `json:"id"`
+					Name             string          `json:"name"`
+					Data             string          `json:"data"`
+					Input            json.RawMessage `json:"input"`
+					Content          json.RawMessage `json:"content"`
+					Signature        string          `json:"signature"`
+					EncryptedContent string          `json:"encrypted_content"`
 				} `json:"content_block"`
 			}
 			if err := decodeEventData(ev, &payload); err != nil {
 				return turnResult{}, err
 			}
-			block := &messagesStreamBlock{typ: payload.ContentBlock.Type, id: payload.ContentBlock.ID, name: payload.ContentBlock.Name, data: payload.ContentBlock.Data}
+			block := &messagesStreamBlock{
+				typ:       payload.ContentBlock.Type,
+				id:        payload.ContentBlock.ID,
+				name:      payload.ContentBlock.Name,
+				data:      payload.ContentBlock.Data,
+				content:   payload.ContentBlock.Content,
+				signature: payload.ContentBlock.Signature,
+				encrypted: payload.ContentBlock.EncryptedContent,
+			}
 			block.text.WriteString(payload.ContentBlock.Text)
 			if len(payload.ContentBlock.Input) > 0 && string(payload.ContentBlock.Input) != "{}" {
 				block.input.Write(payload.ContentBlock.Input)
@@ -149,6 +162,20 @@ func consumeMessagesStream(events []sseEvent) (turnResult, error) {
 			raws = append(raws, json.RawMessage(`{"type":"tool_use","id":`+strconvQuote(block.id)+`,"name":`+strconvQuote(block.name)+`,"input":`+input+`}`))
 		case "redacted_thinking":
 			raws = append(raws, mustRaw(map[string]any{"type": "redacted_thinking", "data": block.data}))
+		case "compaction":
+			raw := map[string]any{"type": "compaction"}
+			if len(block.content) > 0 {
+				raw["content"] = json.RawMessage(block.content)
+			} else {
+				raw["content"] = nil
+			}
+			if block.encrypted != "" {
+				raw["encrypted_content"] = block.encrypted
+			}
+			if block.signature != "" {
+				raw["signature"] = block.signature
+			}
+			raws = append(raws, mustRaw(raw))
 		}
 	}
 	out, err := messagesFromBlocks(raws)
@@ -468,6 +495,10 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 				Type      string  `json:"type"`
 				Text      *string `json:"text"`
 				Signature *string `json:"signature"`
+				Content   *struct {
+					Type string  `json:"type"`
+					Text *string `json:"text"`
+				} `json:"content"`
 			} `json:"delta"`
 			Usage json.RawMessage `json:"usage"`
 			Error *struct {
@@ -497,6 +528,9 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 			}
 			if payload.Delta.Text != nil {
 				step.text.WriteString(*payload.Delta.Text)
+			}
+			if payload.Delta.Content != nil && payload.Delta.Content.Text != nil {
+				step.text.WriteString(*payload.Delta.Content.Text)
 			}
 			if payload.Delta.Signature != nil {
 				step.signature = *payload.Delta.Signature

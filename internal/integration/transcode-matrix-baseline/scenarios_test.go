@@ -111,7 +111,9 @@ func testS2ToolLoop(t *testing.T, cell matrixCell, profile string, stream bool) 
 			second := string(requests[1].body(t))
 			switch {
 			case cell.upstream == upstreamGemini:
-				identitySurvived = strings.Contains(second, weatherToolName)
+				identitySurvived = strings.Contains(second, `"functionCall"`) &&
+					strings.Contains(second, `"functionResponse"`) &&
+					strings.Contains(second, weatherToolName)
 			case callID != "":
 				identitySurvived = strings.Contains(second, callID)
 			default:

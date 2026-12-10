@@ -109,6 +109,9 @@ func handleGeminiStrict(ex *exchange) {
 		return
 	}
 	stream := action == "streamGenerateContent"
+	// The real API answers a stream request without alt=sse as a JSON array of
+	// chunks, so a client that forgets the parameter observes that shape.
+	sseRequested := ex.query.Get("alt") == "sse"
 
 	var req geminiRequest
 	if err := json.Unmarshal(ex.body, &req); err != nil {
@@ -261,7 +264,7 @@ func handleGeminiStrict(ex *exchange) {
 	}
 
 	ex.accept()
-	ex.geminiRespond(&req, model, stream)
+	ex.geminiRespond(&req, model, stream, sseRequested)
 }
 
 func mustDecodeAny(raw []byte) any {
@@ -285,12 +288,19 @@ func geminiCanonicalRequest(body []byte) ([]byte, error) {
 	}
 	if object, ok := v.(map[string]any); ok {
 		delete(object, "continuationToken")
+		delete(object, "continuation_token")
 	}
 	return canonicalJSON(v), nil
 }
 
 // geminiRespond renders the scripted answer, or a continuation hop.
-func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream bool) {
+func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseRequested bool) {
+	// Without alt=sse a stream request is answered as a JSON array.
+	wrapArray := stream && !sseRequested
+	if wrapArray {
+		stream = false
+	}
+
 	offered := make([]toolSpec, 0)
 	for _, tool := range req.Tools {
 		for _, decl := range tool.FunctionDeclarations {
@@ -435,7 +445,7 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream bool)
 		ModelVersion:  model,
 		ResponseID:    ex.simID("resp"),
 	}
-	if len(parts) == 1 && parts[0].Text != nil && parts[0].FunctionCall == nil && parts[0].InlineData == nil && parts[0].ThoughtSignature == nil {
+	if !wrapArray && len(parts) == 1 && parts[0].Text != nil && parts[0].FunctionCall == nil && parts[0].InlineData == nil && parts[0].ThoughtSignature == nil {
 		usage := resp.UsageMetadata
 		if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
 			"MODEL":                      fixtureString(model),
@@ -450,6 +460,14 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream bool)
 			ex.writeJSONRaw(http.StatusOK, raw)
 			return
 		}
+	}
+	if wrapArray {
+		data, err := json.Marshal([]geminiResponse{resp})
+		if err != nil {
+			return
+		}
+		ex.writeJSONRaw(http.StatusOK, data)
+		return
 	}
 	ex.writeJSON(http.StatusOK, resp)
 }

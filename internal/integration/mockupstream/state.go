@@ -68,8 +68,6 @@ type profileState struct {
 // conversationState remembers what a profile issued so replayed artifacts can
 // be verified the way a vendor verifies them.
 type conversationState struct {
-	// issued maps a binding key to the signature the simulator issued for it.
-	issued map[string]string
 	// lastThinkingTurn tracks the unbroken-run rule per conversation digest.
 	lastThinkingTurn map[string]int
 	// pairs records the output items that immediately followed a reasoning
@@ -104,7 +102,6 @@ func newProfileState(name string, id byte) *profileState {
 
 func newConversationState() conversationState {
 	return conversationState{
-		issued:            make(map[string]string),
 		lastThinkingTurn:  make(map[string]int),
 		pairs:             make(map[string][]string),
 		pairOwners:        make(map[string]string),
@@ -259,13 +256,6 @@ func (p *profileState) finishHeld(h *heldStream) {
 		close(h.release)
 	}
 	delete(p.held, h.requestID)
-}
-
-// recordIssued remembers an artifact the profile issued, keyed by its binding.
-func (p *profileState) recordIssued(binding []byte, sig string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.conv.issued[string(binding)] = sig
 }
 
 // recordPair remembers which output items followed a reasoning item.

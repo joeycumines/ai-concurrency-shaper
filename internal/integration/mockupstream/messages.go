@@ -563,7 +563,7 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 	}
 
 	ex.accept()
-	ex.anthropicRespond(&req, b, thinking, transformations, drop)
+	ex.anthropicRespond(&req, b, thinking, transformations)
 }
 
 func hasToolUse(blocks []anthropicInboundBlock) bool {
@@ -590,7 +590,6 @@ func (ex *exchange) anthropicContent(req *anthropicRequest, b anthropicBehavior,
 	if ex.turn.Redacted {
 		bind := binding(prefix[:], []byte("redacted"), []byte(strconv.Itoa(ordinal)))
 		data := ex.sim.issueSignature(ex.profile, bind)
-		ex.profile.recordIssued(bind, data)
 		content = append(content, anthropicRedactedThinkingBlock{Type: "redacted_thinking", Data: data})
 		ordinal++
 	}
@@ -610,7 +609,6 @@ func (ex *exchange) anthropicContent(req *anthropicRequest, b anthropicBehavior,
 		sig := ""
 		if !b.emitUnsignedThinking {
 			sig = ex.sim.issueSignature(ex.profile, bind)
-			ex.profile.recordIssued(bind, sig)
 		}
 		content = append(content, anthropicThinkingBlock{Type: "thinking", Thinking: text, Signature: sig})
 	}
@@ -645,12 +643,10 @@ func (ex *exchange) anthropicContent(req *anthropicRequest, b anthropicBehavior,
 	case "threshold":
 		bind := binding(prefix[:], []byte("compaction"))
 		sig := ex.sim.issueSignature(ex.profile, bind)
-		ex.profile.recordIssued(bind, sig)
 		content = append(content, anthropicCompactionBlock{Type: "compaction", Content: nil, EncryptedContent: sig})
 	case "on_demand":
 		bind := binding(prefix[:], []byte("compaction-signed"))
 		sig := ex.sim.issueSignature(ex.profile, bind)
-		ex.profile.recordIssued(bind, sig)
 		content = append(content, anthropicCompactionBlock{Type: "compaction", Content: "Summary of the conversation so far.", Signature: sig})
 		stop = "compaction"
 	}
@@ -658,8 +654,7 @@ func (ex *exchange) anthropicContent(req *anthropicRequest, b anthropicBehavior,
 }
 
 // anthropicRespond renders either the JSON message or the SSE stream.
-func (ex *exchange) anthropicRespond(req *anthropicRequest, b anthropicBehavior, thinking *anthropicThinkingConfig, transformations []anthropicTransformation, drop map[int]map[int]bool) {
-	_ = drop
+func (ex *exchange) anthropicRespond(req *anthropicRequest, b anthropicBehavior, thinking *anthropicThinkingConfig, transformations []anthropicTransformation) {
 	stream := req.Stream != nil && *req.Stream
 	switch ex.turn.Stream {
 	case "force":
@@ -696,12 +691,12 @@ func (ex *exchange) anthropicRespond(req *anthropicRequest, b anthropicBehavior,
 	if b.emitExtensions {
 		message.XEngine = map[string]string{"name": "oss"}
 	}
-	if b.prefixMode == "warn" && len(transformations) > 0 && !stream {
+	if b.prefixMode == "warn" && len(transformations) > 0 && !stream && anthropicHasBeta(ex.r.Header, anthropicThinkingBeta) {
 		message.InputTransformations = transformations
 	}
 
 	if !stream {
-		if len(content) == 1 {
+		if len(content) == 1 && len(transformations) == 0 {
 			if block, ok := content[0].(anthropicTextBlock); ok {
 				if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
 					"MODEL":         fixtureString(req.Model),
@@ -724,7 +719,7 @@ func (ex *exchange) anthropicRespond(req *anthropicRequest, b anthropicBehavior,
 	startMessage.Content = []any{}
 	startMessage.StopReason = nil
 	startMessage.Usage.OutputTokens = 1
-	if b.prefixMode == "warn" && len(transformations) > 0 {
+	if b.prefixMode == "warn" && len(transformations) > 0 && anthropicHasBeta(ex.r.Header, anthropicThinkingBeta) {
 		startMessage.InputTransformations = transformations
 	}
 	ex.anthropicEvent("message_start", anthropicMessageStartEvent{Type: "message_start", Message: startMessage})

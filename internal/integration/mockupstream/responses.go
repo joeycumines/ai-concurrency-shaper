@@ -504,7 +504,6 @@ func (ex *exchange) responsesOutput(t *responsesTurnRequest) ([]any, responsesUs
 			if include {
 				bind := binding([]byte(itemID), []byte(t.conversationKey))
 				sig := ex.sim.issueSignature(ex.profile, bind)
-				ex.profile.recordIssued(bind, sig)
 				encrypted = &sig
 			}
 		}
@@ -597,14 +596,12 @@ func (ex *exchange) responsesOutput(t *responsesTurnRequest) ([]any, responsesUs
 		cmpID := ex.simID("cmp")
 		bind := binding([]byte(cmpID), []byte(t.conversationKey))
 		sig := ex.sim.issueSignature(ex.profile, bind)
-		ex.profile.recordIssued(bind, sig)
 		output = append(output, responsesCompactionItem{ID: cmpID, Type: "compaction", EncryptedContent: sig})
 	}
 	if t.hasCompaction && ex.turn.Compaction == "" {
 		cmpID := ex.simID("cmp")
 		bind := binding([]byte(cmpID), []byte(t.conversationKey))
 		sig := ex.sim.issueSignature(ex.profile, bind)
-		ex.profile.recordIssued(bind, sig)
 		output = append(output, responsesCompactionItem{ID: cmpID, Type: "compaction", EncryptedContent: sig})
 	}
 
@@ -664,7 +661,7 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 	}
 
 	if !stream {
-		if len(output) == 1 {
+		if len(output) == 1 && len(t.transformations) == 0 {
 			if message, ok := output[0].(responsesOutputMessage); ok && len(message.Content) == 1 {
 				if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
 					"ID":               fixtureString(envelope.ID),

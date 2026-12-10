@@ -242,6 +242,16 @@ func handleChat(ex *exchange, b chatBehavior) {
 					signed = true
 				}
 			}
+			if message.ExtraContent != nil && message.ExtraContent.Google != nil && message.ExtraContent.Google.ThoughtSignature != "" {
+				var contentText string
+				_ = json.Unmarshal(message.Content, &contentText)
+				if !ex.sim.verifySignature(ex.profile, message.ExtraContent.Google.ThoughtSignature, binding([]byte("message"), []byte(contentText))) {
+					ex.reject(http.StatusBadRequest, "invalid message thought_signature", map[string]any{
+						"error": map[string]any{"code": 400, "message": "Corrupted thought signature.", "status": "INVALID_ARGUMENT"},
+					})
+					return
+				}
+			}
 			if message.Role == "assistant" && len(message.ToolCalls) > 0 && !signed {
 				ex.reject(http.StatusBadRequest, "tool call missing thought_signature", map[string]any{
 					"error": map[string]any{
@@ -291,6 +301,12 @@ func handleChat(ex *exchange, b chatBehavior) {
 						return
 					}
 					seen[key] = true
+					if detail.Type == "reasoning.text" && detail.Signature != nil && detail.Text != nil {
+						if !ex.sim.verifySignature(ex.profile, *detail.Signature, binding([]byte("reasoning-text"), []byte(*detail.Text))) {
+							ex.reject(http.StatusBadRequest, "invalid reasoning text signature", chatError("Invalid reasoning details: signature mismatch", "invalid_request_error", nil, nil))
+							return
+						}
+					}
 					if detail.Type == "reasoning.encrypted" && detail.Data != nil {
 						if !ex.sim.verifySignature(ex.profile, *detail.Data, binding([]byte("openrouter-encrypted"), []byte(id))) {
 							ex.reject(http.StatusBadRequest, "foreign encrypted reasoning", chatError("Invalid encrypted reasoning: content was produced by a different provider", "invalid_request_error", nil, nil))
@@ -434,7 +450,7 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 		message.ReasoningDetails = ex.openRouterDetails(reasoning)
 	case "geminiCompat":
 		if reasoning != "" {
-			message.ExtraContent = &chatExtraContent{Google: &chatGoogle{ThoughtSignature: ex.sim.issueSignature(ex.profile, binding([]byte("message"), []byte(reasoning)))}}
+			message.ExtraContent = &chatExtraContent{Google: &chatGoogle{ThoughtSignature: ex.sim.issueSignature(ex.profile, binding([]byte("message"), []byte(text)))}}
 		}
 	}
 	message.ToolCalls = &toolCalls
@@ -523,7 +539,7 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 	case "geminiCompat":
 		if reasoning != "" {
 			chunk := base
-			chunk.Choices = []chatChoice{{Index: 0, Delta: &chatMessage{Role: "assistant", ExtraContent: &chatExtraContent{Google: &chatGoogle{ThoughtSignature: ex.sim.issueSignature(ex.profile, binding([]byte("message"), []byte(reasoning)))}}}}}
+			chunk.Choices = []chatChoice{{Index: 0, Delta: &chatMessage{Role: "assistant", ExtraContent: &chatExtraContent{Google: &chatGoogle{ThoughtSignature: ex.sim.issueSignature(ex.profile, binding([]byte("message"), []byte(text)))}}}}}
 			emit(chunk)
 		}
 	}
@@ -610,9 +626,14 @@ func (ex *exchange) openRouterFragments(reasoning string) []json.RawMessage {
 		out = append(out, raw)
 	}
 	if reasoning != "" {
-		half := len(reasoning) / 2
-		add(fragment{Type: "reasoning.text", Index: 0, Text: stringPtr(reasoning[:half])})
-		add(fragment{Type: "reasoning.text", Index: 0, Text: stringPtr(reasoning[half:]), Signature: stringPtr(ex.sim.issueSignature(ex.profile, binding([]byte("reasoning-text"), []byte(reasoning))))})
+		halves := splitText(reasoning, 2)
+		for i, half := range halves {
+			fragment := fragment{Type: "reasoning.text", Index: 0, Text: stringPtr(half)}
+			if i == len(halves)-1 {
+				fragment.Signature = stringPtr(ex.sim.issueSignature(ex.profile, binding([]byte("reasoning-text"), []byte(reasoning))))
+			}
+			add(fragment)
+		}
 		add(fragment{Type: "reasoning.summary", Index: 1, Summary: stringPtr(reasoning)})
 	}
 	data := ex.sim.issueSignature(ex.profile, binding([]byte("openrouter-encrypted"), []byte("enc_0")))

@@ -17,9 +17,6 @@ func simBase(flagValue string) string {
 	if flagValue != "" {
 		return strings.TrimRight(flagValue, "/")
 	}
-	if env := os.Getenv("SIM_CONTROL_URL"); env != "" {
-		return strings.TrimRight(env, "/")
-	}
 	return "http://upstream:18081"
 }
 
