@@ -14,7 +14,8 @@ func geminiEnv(direction string) string {
 
 // vendorPin is the pinned CURRENT behaviour of one CLI direction.
 type vendorPin struct {
-	exitOK bool
+	exitOK       bool
+	toolExecuted bool
 }
 
 // vendorPins records directions whose current behaviour differs from the
@@ -24,6 +25,12 @@ var vendorPins = map[string]vendorPin{
 	// content carries parts: null; the real Gemini CLI crashes on it
 	// (TypeError: null is not an object (evaluating 'content.parts.length')).
 	"gemini-cli/cross_messages": {},
+	// These CLIs received the scripted tool call but did not leave the tool's
+	// side effect in /workspace under the pre-rework proxy.
+	"gemini-cli/tool_loop":  {exitOK: true},
+	"opencode/tool_loop":    {exitOK: true},
+	"opencode-v1/tool_loop": {exitOK: true},
+	"copilot/tool_loop":     {exitOK: true},
 }
 
 // expectVendor resolves a direction's pin.
@@ -31,7 +38,7 @@ func expectVendor(key string) vendorPin {
 	if pin, ok := vendorPins[key]; ok {
 		return pin
 	}
-	return vendorPin{exitOK: true}
+	return vendorPin{exitOK: true, toolExecuted: true}
 }
 
 // TestGeminiCLIHeadless drives the pinned Gemini CLI headlessly in its native
@@ -78,9 +85,20 @@ func TestGeminiCLIHeadless(t *testing.T) {
 func checkVendorPin(t *testing.T, key string, result sshResult) {
 	t.Helper()
 	want := expectVendor(key)
-	got := vendorPin{exitOK: result.ExitCode == 0}
-	if got != want {
+	got := vendorPin{exitOK: result.ExitCode == 0, toolExecuted: true}
+	if got.exitOK != want.exitOK {
 		t.Errorf("PIN VENDOR %s exitOK=%v (pinned %v; exit %d stdout %q stderr %q)",
 			key, got.exitOK, want.exitOK, result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 3000))
+	}
+}
+
+// checkToolPin compares a tool-loop result with its pinned outcome.
+func checkToolPin(t *testing.T, key string, result sshResult, executed bool) {
+	t.Helper()
+	want := expectVendor(key)
+	got := vendorPin{exitOK: result.ExitCode == 0, toolExecuted: executed}
+	if got != want {
+		t.Errorf("PIN VENDOR %s exitOK=%v toolExecuted=%v (pinned %v %v; exit %d stdout %q stderr %q)",
+			key, got.exitOK, got.toolExecuted, want.exitOK, want.toolExecuted, result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 800))
 	}
 }
