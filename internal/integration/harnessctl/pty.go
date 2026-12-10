@@ -1,0 +1,224 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/creack/pty"
+)
+
+// ptyStep is one scripted interaction step.
+type ptyStep struct {
+	Send        string `json:"send"`
+	Expect      string `json:"expect"`
+	Timeout     string `json:"timeout"`
+	CtrlC       bool   `json:"ctrlc"`
+	SimWaitHeld string `json:"simWaitHeld"`
+	SimRelease  string `json:"simRelease"`
+	Sleep       string `json:"sleep"`
+}
+
+type ptyScript struct {
+	Steps []ptyStep `json:"steps"`
+}
+
+// captured is the growing PTY transcript.
+type captured struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *captured) Write(p []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.buf.Write(p)
+}
+
+func (c *captured) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+// waitFor polls the transcript until the pattern matches or the deadline hits.
+func (c *captured) waitFor(pattern *regexp.Regexp, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if pattern.MatchString(c.String()) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out after %s waiting for %q", timeout, pattern.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// runPTY implements the `pty` subcommand: drive an interactive SSH session
+// attached to a real local PTY.
+func runPTY(args []string) error {
+	fs := newFlagSet("pty")
+	target := fs.String("target", "", "agent container service name")
+	scriptPath := fs.String("script", "", "JSON step script")
+	controlURL := fs.String("control", "", "simulator control base URL (default http://upstream:18081)")
+	globalTimeout := fs.Duration("timeout", 180*time.Second, "overall script timeout")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *target == "" || *scriptPath == "" {
+		return fmt.Errorf("-target and -script are required")
+	}
+	raw, err := os.ReadFile(*scriptPath)
+	if err != nil {
+		return err
+	}
+	var script ptyScript
+	if err := json.Unmarshal(raw, &script); err != nil {
+		return fmt.Errorf("parse script: %w", err)
+	}
+
+	sshCommand, err := sshArgs(true, *target, "")
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("ssh", sshCommand...)
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 160})
+	if err != nil {
+		return fmt.Errorf("start PTY: %w", err)
+	}
+	defer func() {
+		_ = ptmx.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_, _ = cmd.Process.Wait()
+	}()
+
+	transcript := &captured{}
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := ptmx.Read(buf)
+			if n > 0 {
+				transcript.Write(buf[:n])
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	deadline := time.Now().Add(*globalTimeout)
+	stepTimings := make([]map[string]any, 0, len(script.Steps))
+	for i, step := range script.Steps {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("script timed out before step %d", i+1)
+		}
+		started := time.Now()
+		switch {
+		case step.Send != "":
+			if _, err := ptmx.Write([]byte(step.Send)); err != nil {
+				return fmt.Errorf("step %d send: %w", i+1, err)
+			}
+		case step.CtrlC:
+			if _, err := ptmx.Write([]byte{0x03}); err != nil {
+				return fmt.Errorf("step %d ctrl-c: %w", i+1, err)
+			}
+		case step.Expect != "":
+			pattern, err := regexp.Compile(step.Expect)
+			if err != nil {
+				return fmt.Errorf("step %d expect: %w", i+1, err)
+			}
+			timeout := 90 * time.Second
+			if step.Timeout != "" {
+				if timeout, err = time.ParseDuration(step.Timeout); err != nil {
+					return fmt.Errorf("step %d timeout: %w", i+1, err)
+				}
+			}
+			if err := transcript.waitFor(pattern, timeout); err != nil {
+				return fmt.Errorf("step %d: %w", i+1, err)
+			}
+		case step.SimWaitHeld != "":
+			timeout := 30 * time.Second
+			if step.Timeout != "" {
+				if timeout, err = time.ParseDuration(step.Timeout); err != nil {
+					return fmt.Errorf("step %d timeout: %w", i+1, err)
+				}
+			}
+			if err := simWaitHeld(*controlURL, step.SimWaitHeld, timeout); err != nil {
+				return fmt.Errorf("step %d: %w", i+1, err)
+			}
+		case step.SimRelease != "":
+			if err := simPost(*controlURL, "/control/release?profile="+step.SimRelease); err != nil {
+				return fmt.Errorf("step %d: %w", i+1, err)
+			}
+		case step.Sleep != "":
+			duration, err := time.ParseDuration(step.Sleep)
+			if err != nil {
+				return fmt.Errorf("step %d sleep: %w", i+1, err)
+			}
+			time.Sleep(duration)
+		}
+		stepTimings = append(stepTimings, map[string]any{"step": i + 1, "durationMs": time.Since(started).Milliseconds()})
+	}
+
+	// Let the scripted exit sequence finish, then stop the session.
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+	}
+
+	writeJSON(os.Stdout, map[string]any{
+		"transcript": stripANSI(transcript.String()),
+		"steps":      stepTimings,
+	})
+	return nil
+}
+
+// stripANSI removes terminal escape sequences from captured PTY output.
+func stripANSI(s string) string {
+	var out strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c != 0x1b {
+			out.WriteByte(c)
+			continue
+		}
+		if i+1 >= len(s) {
+			break
+		}
+		switch s[i+1] {
+		case '[': // CSI ... final byte @-~
+			j := i + 2
+			for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
+				j++
+			}
+			i = j
+		case ']': // OSC ... BEL or ST
+			j := i + 2
+			for j < len(s) && s[j] != 0x07 {
+				if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+					j++
+					break
+				}
+				j++
+			}
+			i = j
+		default:
+			i++
+		}
+	}
+	return out.String()
+}
