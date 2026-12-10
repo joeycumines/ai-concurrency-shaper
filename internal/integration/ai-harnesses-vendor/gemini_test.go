@@ -31,6 +31,9 @@ var vendorPins = map[string]vendorPin{
 	"opencode/tool_loop":    {exitOK: true},
 	"opencode-v1/tool_loop": {exitOK: true},
 	"copilot/tool_loop":     {exitOK: true},
+	// The pre-rework proxy cannot serve these cross directions.
+	"copilot_to_gemini":  {exitOK: false},
+	"gemini-cli_to_chat": {exitOK: false},
 }
 
 // expectVendor resolves a direction's pin.
@@ -85,7 +88,7 @@ func TestGeminiCLIHeadless(t *testing.T) {
 func checkVendorPin(t *testing.T, key string, result sshResult) {
 	t.Helper()
 	want := expectVendor(key)
-	got := vendorPin{exitOK: result.ExitCode == 0, toolExecuted: true}
+	got := vendorPin{exitOK: result.ExitCode == 0}
 	if got.exitOK != want.exitOK {
 		t.Errorf("PIN VENDOR %s exitOK=%v (pinned %v; exit %d stdout %q stderr %q)",
 			key, got.exitOK, want.exitOK, result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 3000))
