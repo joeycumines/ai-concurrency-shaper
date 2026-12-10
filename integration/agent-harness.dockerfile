@@ -376,3 +376,99 @@ RUN set -eu; \
     chmod -R a+rX /usr/local/bun /usr/local/bin /usr/local/lib/node_modules; \
     copilot --version
 
+# ---
+# Extended BYOK agent targets. Versions were checked against their live
+# registries before pinning.
+
+FROM base-glibc AS base-glibc-python
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends python3 python3-venv; \
+    rm -rf /var/lib/apt/lists/*
+
+FROM base AS pi
+ARG PI_VERSION=1.9.0
+RUN set -eu; \
+    bun-install --bun -p "@earendil-works/pi-coding-agent@${PI_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    pi --version
+
+# OBSERVED: droid's native binary is glibc-linked (its ELF interpreter is
+# /lib/ld-linux-aarch64.so.1, absent on musl), so this target uses base-glibc.
+FROM base-glibc AS droid
+ARG DROID_VERSION=1.31.0
+RUN set -eu; \
+    bun-install --bun --trust droid -p "droid@${DROID_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin /usr/local/lib/node_modules; \
+    droid --version
+
+# OBSERVED: cline's native binary is glibc-linked, so this target uses base-glibc.
+FROM base-glibc AS cline
+ARG CLINE_VERSION=3.0.76
+RUN set -eu; \
+    bun-install --bun --trust cline -p "cline@${CLINE_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin /usr/local/lib/node_modules; \
+    cline --version
+
+FROM base AS kilo
+ARG KILO_VERSION=7.8.40
+RUN set -eu; \
+    bun-install --bun -p "@kilocode/cli@${KILO_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    { kilo --version || kilocode --version; }
+
+FROM base AS qwen-code
+ARG QWEN_CODE_VERSION=0.29.9
+RUN set -eu; \
+    bun-install --bun -p "@qwen-code/qwen-code@${QWEN_CODE_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    qwen --version
+
+FROM base AS crush
+ARG CRUSH_VERSION=1.0.0
+RUN set -eu; \
+    bun-install --bun -p "@charmland/crush@${CRUSH_VERSION}"; \
+    chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    crush --version
+
+FROM base AS continue-cli
+ARG CONTINUE_VERSION=1.5.47
+# Its published package runs under Bun on musl, but the bin symlink breaks
+# Bun's relative module resolution, so the bin is a wrapper around the real
+# entry point: no Node.js is needed.
+RUN set -eu; \
+    bun add -g "@continuedev/cli@${CONTINUE_VERSION}"; \
+    chmod -R a+rX /usr/local/bun; \
+    rm -f /usr/local/bin/cn; \
+    printf '#!/bin/sh\nexec /usr/local/bin/bun /usr/local/bun/install/global/node_modules/@continuedev/cli/dist/cn.js "$@"\n' > /usr/local/bin/cn; \
+    chmod 0755 /usr/local/bin/cn; \
+    cn --version
+
+FROM base-glibc-python AS aider
+ARG AIDER_VERSION=0.86.2
+RUN set -eu; \
+    python3 -m venv /opt/aider; \
+    /opt/aider/bin/pip install --no-cache-dir "aider-chat==${AIDER_VERSION}"; \
+    ln -sf /opt/aider/bin/aider /usr/local/bin/aider; \
+    aider --version
+
+FROM base-glibc AS goose
+ARG GOOSE_VERSION=v1.63.0
+ARG GOOSE_ASSET_ARM64=goose-aarch64-unknown-linux-gnu.tar.gz
+ARG GOOSE_SHA256_ARM64=7b86555205552bd91c17d5e27c57adff5b4202b88194a177500ab57c5d363958
+ARG GOOSE_ASSET_AMD64=goose-x86_64-unknown-linux-gnu.tar.gz
+ARG GOOSE_SHA256_AMD64=8d193e48ebb5deb9fe8f1f151b49127d04c7cfa8d174beb9084ab0c7e7f0842e
+RUN set -eu; \
+    case "$(uname -m)" in \
+        aarch64|arm64) asset="${GOOSE_ASSET_ARM64}"; sha="${GOOSE_SHA256_ARM64}" ;; \
+        x86_64|amd64) asset="${GOOSE_ASSET_AMD64}"; sha="${GOOSE_SHA256_AMD64}" ;; \
+        *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/block/goose/releases/download/${GOOSE_VERSION}/${asset}" -o /tmp/goose.tar.gz; \
+    echo "${sha}  /tmp/goose.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/goose.tar.gz -C /tmp; \
+    rm /tmp/goose.tar.gz; \
+    mv /tmp/goose /usr/local/bin/goose; \
+    chmod 0755 /usr/local/bin/goose; \
+    goose --version
+
