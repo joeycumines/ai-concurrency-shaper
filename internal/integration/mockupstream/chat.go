@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // OpenAI Chat Completions upstream, covering every reasoning dialect a
@@ -237,14 +238,15 @@ func handleChat(ex *exchange, b chatBehavior) {
 				return
 			}
 			signed := false
-			for _, call := range message.ToolCalls {
+			for i, call := range message.ToolCalls {
 				if call.ExtraContent != nil && call.ExtraContent.Google != nil && call.ExtraContent.Google.ThoughtSignature != "" {
-					signed = true
+					if i == 0 {
+						signed = true
+					}
 				}
 			}
 			if message.ExtraContent != nil && message.ExtraContent.Google != nil && message.ExtraContent.Google.ThoughtSignature != "" {
-				var contentText string
-				_ = json.Unmarshal(message.Content, &contentText)
+				contentText := messageContentText(message.Content)
 				if !ex.sim.verifySignature(ex.profile, message.ExtraContent.Google.ThoughtSignature, binding([]byte("message"), []byte(contentText))) {
 					ex.reject(http.StatusBadRequest, "invalid message thought_signature", map[string]any{
 						"error": map[string]any{"code": 400, "message": "Corrupted thought signature.", "status": "INVALID_ARGUMENT"},
@@ -478,7 +480,7 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 			Usage:   usage,
 			Timings: timings,
 		}
-		if len(toolCalls) == 0 && reasoning == "" {
+		if len(toolCalls) == 0 && reasoning == "" && ex.turn.FinishReason == "" {
 			if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
 				"ID":                fixtureString(resp.ID),
 				"MODEL":             fixtureString(req.Model),
@@ -647,4 +649,25 @@ func stringOrNil(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// messageContentText extracts the text of a chat message content, which is
+// either a string or an array of typed parts.
+func messageContentText(raw json.RawMessage) string {
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return text
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &parts); err == nil {
+		var out strings.Builder
+		for _, part := range parts {
+			out.WriteString(part.Text)
+		}
+		return out.String()
+	}
+	return ""
 }

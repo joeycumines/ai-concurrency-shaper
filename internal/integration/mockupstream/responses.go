@@ -329,8 +329,8 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 			if item.Type == "compaction_trigger" {
 				hasCompactionTrigger = true
 			} else if item.Type == "configuration_update" {
-				// Accepted and recorded: the scripted mid-conversation change.
-				ex.profile.recordConfigurationUpdate(string(raw))
+				// Accepted: the scripted mid-conversation change is recorded
+				// by the request log itself.
 			} else {
 				ex.reject(http.StatusBadRequest, "unknown input item type", responsesError(fmt.Sprintf("Invalid value: '%s'. Supported values are ...", item.Type), "invalid_request_error", strPtr(fmt.Sprintf("input[%d].type", i)), strPtr("invalid_value")))
 				return

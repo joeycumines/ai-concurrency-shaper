@@ -395,9 +395,9 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 		if !streamHasErrorEvent(cell.client, out.Body) {
 			t.Errorf("expected a dialect SSE error event after the commit, got %s", truncate(out.Body, 1024))
 		}
-		if cell.client == dialectGemini && bytes.Contains(out.Body, []byte(": queue-wait")) {
-			t.Errorf("Gemini client received SSE comment lines")
-		}
+	}
+	if cell.client == dialectGemini && bytes.Contains(out.Body, []byte(": queue-wait")) {
+		t.Errorf("Gemini client received SSE comment lines")
 	}
 	after := breakerStates(t)
 	if fmt.Sprint(before) != fmt.Sprint(after) {

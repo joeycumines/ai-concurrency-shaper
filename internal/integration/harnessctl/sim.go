@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// simBase resolves the simulator control URL: explicit flag, then environment,
-// then the Compose service name.
+// simBase resolves the simulator control URL: explicit flag, else the
+// Compose service name.
 func simBase(flagValue string) string {
 	if flagValue != "" {
 		return strings.TrimRight(flagValue, "/")

@@ -449,7 +449,6 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 
 	// Signature and prefix verification.
 	var transformations []anthropicTransformation
-	drop := make(map[int]map[int]bool)
 	dropBlock := thinking != nil && thinking.BlockBinding != nil &&
 		thinking.BlockBinding.PrefixMismatchBehavior == "drop_block" &&
 		anthropicHasBeta(ex.r.Header, anthropicThinkingBeta)
@@ -525,10 +524,6 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 					continue
 				}
 				if dropBlock {
-					if drop[i] == nil {
-						drop[i] = make(map[int]bool)
-					}
-					drop[i][j] = true
 					continue
 				}
 				ex.reject(http.StatusBadRequest, "thinking block bound to a different conversation",

@@ -78,8 +78,6 @@ type conversationState struct {
 	reasoningPrefixes map[string][32]byte
 	// safetyIDs records the safety identifier seen per conversation.
 	safetyIDs map[string]string
-	// configUpdates records configuration_update input items seen.
-	configUpdates []string
 	// continuationRequest is the canonical original Gemini request and
 	// continuationHop the hop currently being served.
 	continuationRequest []byte
@@ -305,12 +303,6 @@ func (p *profileState) recordSafetyIdentifier(conversation, value string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.conv.safetyIDs[conversation] = value
-}
-
-func (p *profileState) recordConfigurationUpdate(raw string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.conv.configUpdates = append(p.conv.configUpdates, raw)
 }
 
 // requestRejected reports whether the recorded request was refused.

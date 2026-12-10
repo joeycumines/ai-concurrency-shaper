@@ -22,7 +22,7 @@ func (s *simulator) serveUpstream(w http.ResponseWriter, r *http.Request) {
 		writePlainJSON(w, http.StatusNotFound, map[string]string{"error": "unknown profile"})
 		return
 	}
-	if !validVendorPath(profile.protocol, rest) {
+	if !validVendorPath(profile.name, profile.protocol, rest) {
 		writeVendorNotFound(w, profile.protocol, rest)
 		return
 	}
@@ -69,21 +69,36 @@ func (s *simulator) serveUpstream(w http.ResponseWriter, r *http.Request) {
 
 // validVendorPath reports whether the path is one the protocol actually
 // serves; the simulator must never answer an arbitrary path.
-func validVendorPath(protocol protoKind, path string) bool {
+func validVendorPath(profile string, protocol protoKind, path string) bool {
 	switch protocol {
 	case protoMessages:
 		return path == "/v1/messages"
 	case protoResponses:
-		return path == "/v1/responses" || path == "/openai/v1/responses"
+		if profile == "responses-azure-stateless" {
+			return path == "/openai/v1/responses"
+		}
+		return path == "/v1/responses"
 	case protoInteractions:
 		return path == "/v1beta/interactions"
 	case protoChat:
-		return strings.HasSuffix(path, "/chat/completions")
+		switch profile {
+		case "chat-gemini-openai-compat":
+			return path == "/v1beta/openai/chat/completions"
+		case "chat-openrouter-details":
+			return path == "/api/v1/chat/completions"
+		default:
+			return path == "/v1/chat/completions"
+		}
 	case protoGemini:
-		if !strings.Contains(path, "/models/") {
+		const prefix = "/v1beta/models/"
+		if !strings.HasPrefix(path, prefix) {
 			return false
 		}
-		_, action, ok := splitModelAction(lastPathSegment(path))
+		segment := path[len(prefix):]
+		if strings.Contains(segment, "/") {
+			return false
+		}
+		_, action, ok := splitModelAction(segment)
 		return ok && (action == "generateContent" || action == "streamGenerateContent")
 	}
 	return false

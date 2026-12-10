@@ -177,6 +177,10 @@ func handleInteractions(ex *exchange, b interactionsBehavior) {
 		ex.reject(http.StatusBadRequest, "missing required field "+missing, interactionsErrorEnvelope("INVALID_ARGUMENT", missing+": field required"))
 		return
 	}
+	if req.Store != nil && *req.Store {
+		ex.reject(http.StatusBadRequest, "store true on the Interactions upstream", interactionsErrorEnvelope("INVALID_ARGUMENT", "store must be false; send the full conversation in input"))
+		return
+	}
 	steps, err := interactionsInputSteps(req.Input)
 	if err != nil {
 		ex.reject(http.StatusBadRequest, "invalid input", interactionsErrorEnvelope("INVALID_ARGUMENT", "Invalid input."))

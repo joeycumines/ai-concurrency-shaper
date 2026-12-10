@@ -295,6 +295,12 @@ func geminiCanonicalRequest(body []byte) ([]byte, error) {
 
 // geminiRespond renders the scripted answer, or a continuation hop.
 func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseRequested bool) {
+	switch ex.turn.Stream {
+	case "force":
+		stream = true
+	case "forbid":
+		stream = false
+	}
 	// Without alt=sse a stream request is answered as a JSON array.
 	wrapArray := stream && !sseRequested
 	if wrapArray {
@@ -344,6 +350,14 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 			UsageMetadata: ex.geminiUsage(hop),
 			ModelVersion:  model,
 			ResponseID:    ex.simID("resp"),
+		}
+		if wrapArray {
+			data, err := json.Marshal([]geminiResponse{resp})
+			if err != nil {
+				return
+			}
+			ex.writeJSONRaw(http.StatusOK, data)
+			return
 		}
 		ex.emitGemini(resp, stream, true)
 		return
@@ -445,7 +459,7 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 		ModelVersion:  model,
 		ResponseID:    ex.simID("resp"),
 	}
-	if !wrapArray && len(parts) == 1 && parts[0].Text != nil && parts[0].FunctionCall == nil && parts[0].InlineData == nil && parts[0].ThoughtSignature == nil {
+	if !wrapArray && ex.turn.FinishReason == "" && len(parts) == 1 && parts[0].Text != nil && parts[0].FunctionCall == nil && parts[0].InlineData == nil && parts[0].ThoughtSignature == nil {
 		usage := resp.UsageMetadata
 		if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
 			"MODEL":                      fixtureString(model),

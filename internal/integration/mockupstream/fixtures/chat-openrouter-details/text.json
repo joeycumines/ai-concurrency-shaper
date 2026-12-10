@@ -8,29 +8,7 @@
       "index": 0,
       "message": {
         "role": "assistant",
-        "content": {{TEXT}},
-        "reasoning_details": [
-          {
-            "type": "reasoning.encrypted",
-            "index": 2,
-            "id": {{ID}},
-            "format": "openai-responses-v1",
-            "text": null,
-            "summary": null,
-            "data": "DwrlHBbuXP8/RYfhTeHWbfwAHnoxfvfuB5ItKo/+T2Uj",
-            "signature": null
-          },
-          {
-            "type": "reasoning.server_tool_call",
-            "index": 3,
-            "id": {{ID}},
-            "format": null,
-            "text": null,
-            "summary": null,
-            "data": null,
-            "signature": null
-          }
-        ]
+        "content": {{TEXT}}
       },
       "finish_reason": "stop"
     }

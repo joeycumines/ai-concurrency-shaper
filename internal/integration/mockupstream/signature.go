@@ -11,9 +11,14 @@ import (
 
 // The signature model: every opaque artifact the simulator issues is
 // base64(StdEncoding) of profileID(1) || HMAC-SHA-256(simKey, profile name ||
-// canonical binding input). Replayed artifacts are recomputed and compared, so
-// dropped, reordered, mutated, cross-profile, or cross-conversation artifacts
-// are detected exactly the way the vendor would detect them.
+// canonical binding input). Artifacts a vendor validates on replay (Anthropic
+// thinking/compaction signatures, Responses encrypted reasoning and compaction,
+// Gemini function-call signatures, Interactions step signatures, chat reasoning
+// details) are recomputed and compared on replay, so dropped, reordered,
+// mutated, cross-profile, or cross-conversation artifacts are detected exactly
+// the way the vendor detects them. Artifacts a vendor does not validate on
+// replay (for example Gemini thought/text part signatures) are issued for wire
+// fidelity only.
 
 // issueSignature renders one opaque artifact for a profile.
 func (s *simulator) issueSignature(profile *profileState, binding []byte) string {
