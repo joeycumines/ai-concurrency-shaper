@@ -131,3 +131,58 @@ func truncate(s string, n int) string {
 	}
 	return s[:n] + "..."
 }
+
+// simEvent mirrors the simulator's stream lifecycle record.
+type simEvent struct {
+	Index            int  `json:"index"`
+	HeldAtChunk      int  `json:"heldAtChunk"`
+	UpstreamCanceled bool `json:"upstreamCanceled"`
+	Completed        bool `json:"completed"`
+}
+
+// simEvents returns every stream lifecycle record of the profile.
+func simEvents(t *testing.T, profile string) []simEvent {
+	t.Helper()
+	var out []simEvent
+	harnessctlJSON(t, &out, "sim", "events", "-profile", profile)
+	return out
+}
+
+// waitFor polls until check succeeds or the deadline passes.
+func waitFor(t *testing.T, what string, timeout time.Duration, check func() error) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last error
+	for {
+		if err := check(); err == nil {
+			return
+		} else {
+			last = err
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out after %s waiting for %s: %v", timeout, what, last)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// activeSessions reads the shaper_active gauge.
+func activeSessions(t *testing.T) float64 {
+	t.Helper()
+	var samples []struct {
+		Value string `json:"value"`
+	}
+	harnessctlJSON(t, &samples, "scrape", "-url", metricsURL+"/metrics", "-family", "shaper_active")
+	if len(samples) == 0 {
+		t.Fatalf("shaper_active has no samples")
+	}
+	var total float64
+	for _, sample := range samples {
+		var value float64
+		if _, err := fmt.Sscanf(sample.Value, "%g", &value); err != nil {
+			t.Fatalf("unparsable shaper_active sample %q: %v", sample.Value, err)
+		}
+		total += value
+	}
+	return total
+}

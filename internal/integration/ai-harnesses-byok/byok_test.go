@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -210,6 +211,15 @@ func expectByok(key string) byokPin {
 	return byokPin{exitOK: true}
 }
 
+// checkByokPin compares one direction's observed outcome with its pin.
+func checkByokPin(t *testing.T, key string, ok bool, detail string) {
+	t.Helper()
+	want := expectByok(key)
+	if got := (byokPin{exitOK: ok}); got != want {
+		t.Errorf("PIN BYOK %s ok=%v (pinned %v; %s)", key, ok, want.exitOK, detail)
+	}
+}
+
 // TestBYOKHeadless drives every listed direction and pins its outcome.
 func TestBYOKHeadless(t *testing.T) {
 	for _, target := range byokTargets {
@@ -228,12 +238,8 @@ func TestBYOKHeadless(t *testing.T) {
 			} else if last := requests[len(requests)-1]; last.Verdict != "accepted" {
 				t.Errorf("upstream rejected the request: %s %s", last.Verdict, truncate(last.Rejection, 400))
 			}
-			want := expectByok(target.name)
-			got := byokPin{exitOK: result.ExitCode == 0}
-			if got != want {
-				t.Errorf("PIN BYOK %s exitOK=%v (pinned %v; exit %d stdout %q stderr %q)",
-					target.name, got.exitOK, want.exitOK, result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 800))
-			}
+			checkByokPin(t, target.name, result.ExitCode == 0,
+				fmt.Sprintf("exit %d stdout %q stderr %q", result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 800)))
 		})
 	}
 }
