@@ -4,15 +4,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
-### Fixed
-
-- Natively served requests to upstreams enforcing the OpenAI-side enum size rule (more than 250 values and a combined string length over 15000 characters — observed 2026-12-11 as a 400 breaking Copilot CLI Chat traffic to opencode-go `muse-ember-1.1-free`) no longer fail when the operator opts in with the new provider flag `-native-truncate-enums`: oversized tool-schema enums on native routes are truncated to the longest in-limit prefix (splicing only the schema span), gated by the `tool_schema_enum_size` loss approval (deny with `-transcode-allow-loss '!tool_schema_enum_size'` to refuse locally with a 400 instead) and logged as one `native:` request loss line per exchange. Off by default: native serving stays byte-identical and the upstream's rejection is relayed unchanged.
+## [0.11.0] - 2026-12-11
 
 ### Added
 
+- Natively served routes can truncate oversized tool-schema enums: the new provider flag `-native-truncate-enums` (off by default) truncates an enum over BOTH arms of the OpenAI-side size limit (more than 250 values and a combined string length over 15000 characters — observed 2026-12-11 as a 400 breaking Copilot CLI Chat traffic to opencode-go `muse-ember-1.1-free`) to the longest in-limit prefix, splicing only the schema span, on every native dialect (Chat `tools[].function.parameters`, Messages `tools[].input_schema`, Responses `tools[].parameters` including namespace children, Interactions `tools[].parameters`, Gemini `parametersJsonSchema` only). The narrowing is gated by the `tool_schema_enum_size` loss approval (deny with `-transcode-allow-loss '!tool_schema_enum_size'` to refuse locally with a dialect-shaped 400 instead, without contacting the upstream) and logged as one `native:` request loss line per exchange; startup names each opted-in route's approved or denied verdict. Off by default, native serving stays byte-identical and the upstream's rejection is relayed unchanged.
 - Anthropic server-side tools (`anthropic_server_tools`: type-discriminated `tools[]` definitions such as the advisor tool Claude Code sends on every request, and server-executed content blocks) are now approved by default in the CLI loss policy: they drop observably on a chat target instead of refusing the whole request, so ordinary Claude Code traffic works out of the box. Deny with `-transcode-allow-loss '!anthropic_server_tools'` or withdraw all defaults with `-transcode-strict-defaults` to restore the refusal.
 - A dialect-enforced structured-output schema from a Messages, Gemini, or Interactions client that uses constructs outside OpenAI's `strict:true` subset (such as optional properties omitted from `required`, open objects, or unsupported keywords) now reaches an OpenAI target (Chat `response_format` or Responses `text.format`) as `strict:false` with the schema bytes untouched, under the new default-approved `structured_output_strictness` loss (deniable with `-transcode-allow-loss '!structured_output_strictness'`, refused under strict policy); schemas inside the subset still emit `strict:true`, and an explicit OpenAI client strictness is always forwarded verbatim.
 - A tool-schema `enum` over BOTH arms of the OpenAI-side size limit that some chat providers enforce (more than 250 values and a combined string length over 15000 characters — observed 2026-12-10 as a 400 from an opencode-zen chat endpoint) is truncated to the longest prefix that does not breach either arm (the first value is always kept whole) when rendered to a Chat target, keeping every other key's order and every number's spelling in a rewritten schema; an enum over only one arm passes through byte-identical. Truncation narrows the client's schema (dropped values become unselectable), so it is recorded as the default-approved, deniable `tool_schema_enum_size` loss rather than an ungated note.
+
+### Fixed
+
+- Oversized tool-schema enums are counted over the raw token stream: a float-overflow element (such as `1e400`) no longer defeats the both-arms count by failing the `[]any` decode, and an explicit `strict:true` forwarded verbatim is now noted observably instead of silently. The OpenAI-strict checker downgrades rather than claiming strict compatibility for composite `enum`/`const` values, quote/newline string literals and property names, non-string annotations, and duplicate `type`/`required` entries; `$ref` percent-escapes decode (`%2F` becomes a separator) before segment checks.
 
 ## [0.10.0] - 2026-12-06
 
@@ -271,7 +274,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - The four request renderers now agree on every turn role, not just the assistant role: a marker-signature thinking part is scrubbed from a system or user turn as well as an assistant one, and a thinking part with any other signature is refused centrally instead of being dropped by the first renderer that walked past it.
 
 
-[Unreleased]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.1...v0.9.2
