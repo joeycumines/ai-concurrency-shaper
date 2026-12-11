@@ -27,7 +27,8 @@ var vendorPins = map[string]vendorPin{
 	"gemini-cli/cross_messages": {},
 	// These CLIs exited cleanly but left no tool side effect in /workspace
 	// under the pre-rework proxy; the test asserts exactly that observation.
-	"gemini-cli/tool_loop":  {exitOK: true},
+	// (gemini-cli's tool loop now executes: the simulator reads the
+	// parametersJsonSchema spelling the shaper renders.)
 	"opencode/tool_loop":    {exitOK: true},
 	"opencode-v1/tool_loop": {exitOK: true},
 	"copilot/tool_loop":     {exitOK: true},
