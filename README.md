@@ -523,6 +523,7 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 | `-transcode-max-response-mb` | provider | `10` | Max unmarshaled non-streaming response body size (MB) for transcoding |
 | `-transcode-flowlog-dir` | provider | `` (disabled) | Existing directory that receives one unredacted JSON record per transcoded exchange, capturing the full flow (client request, converted upstream request, upstream response, downstream response); empty disables the recorder |
 | `-native-route` | provider | _(repeatable)_ | Natively served route: `protocol@path` with protocol `responses`, `messages`, `chat`, `gemini`, or `interactions` (model identifier rewritten, body otherwise forwarded verbatim; a Gemini path takes the form `<prefix>/models/{model}:generateContent`). A request whose model's `via` dialect matches is forwarded with only the model identifier rewritten; a mismatch — or a model the native map cannot resolve at all, such as a `-transcode-profile` name — falls through to any transcode mapping on the same path (see [Native passthrough](#native-passthrough)) |
+| `-native-truncate-enums` | provider | `false` | Opt-in for natively served routes only: truncate a tool-schema `enum` over BOTH arms of the OpenAI-side size limit (more than 250 values and a combined string length over 15000 characters) to the longest prefix that does not breach either arm, splicing only the schema span. Gated by the `tool_schema_enum_size` loss approval (deny with `-transcode-allow-loss '!tool_schema_enum_size'` to refuse locally instead) and logged as one `native:` request loss line per truncated exchange. Off by default: native serving stays byte-identical and the upstream's own verdict is authoritative |
 | `-opencode` | provider | `false` | Emit the opencode first-party request shape upstream: `User-Agent`, `x-opencode-client`, session affinity and identity headers (see [opencode Zen and Go](#opencode-zen-and-go)) |
 | `-opencode-user-agent` | provider | `opencode/1.18.35` | `User-Agent` the `-opencode` preset asserts upstream |
 | `-opencode-client` | provider | `cli` | `x-opencode-client` the `-opencode` preset asserts upstream |
@@ -1364,6 +1365,20 @@ ai-concurrency-shaper -upstream https://opencode.ai/zen/go -name zen-go \
 A native request also has the reasoning the proxy itself owns removed (thinking
 it synthesized and [envelopes](#reasoning-envelopes--transcode-envelope-key) it
 sealed), since the upstream refuses a signature it did not issue.
+
+Some upstreams enforce the OpenAI-side enum size rule on native traffic too
+(observed 2026-12-11: opencode-go rejects a Chat request whose tool enum has
+more than 250 values and a combined string length over 15000 characters, which
+breaks Copilot CLI's first turn). `-native-truncate-enums` (provider scope, off
+by default) opts a provider's native routes into truncating such enums to the
+longest in-limit prefix — the same rewrite the transcoded Chat renderer
+applies — gated by the `tool_schema_enum_size` loss approval: deny it with
+`-transcode-allow-loss '!tool_schema_enum_size'` and the oversized request is
+refused locally with a dialect-shaped 400 instead of reaching the upstream.
+Every truncation is logged as one `native:` request loss line. With the flag
+off (the default), native serving remains byte-identical and the upstream's
+own rejection is relayed unchanged.
+
 Otherwise a request is forwarded with only the model identifier rewritten when its
 model's `via` dialect matches the route protocol; non-streaming responses get
 the client-facing name restored, and streaming responses pass through

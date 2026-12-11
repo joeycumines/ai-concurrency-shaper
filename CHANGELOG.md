@@ -4,6 +4,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+### Fixed
+
+- Natively served requests to upstreams enforcing the OpenAI-side enum size rule (more than 250 values and a combined string length over 15000 characters — observed 2026-12-11 as a 400 breaking Copilot CLI Chat traffic to opencode-go `muse-ember-1.1-free`) no longer fail when the operator opts in with the new provider flag `-native-truncate-enums`: oversized tool-schema enums on native routes are truncated to the longest in-limit prefix (splicing only the schema span), gated by the `tool_schema_enum_size` loss approval (deny with `-transcode-allow-loss '!tool_schema_enum_size'` to refuse locally with a 400 instead) and logged as one `native:` request loss line per exchange. Off by default: native serving stays byte-identical and the upstream's rejection is relayed unchanged.
+
 ### Added
 
 - Anthropic server-side tools (`anthropic_server_tools`: type-discriminated `tools[]` definitions such as the advisor tool Claude Code sends on every request, and server-executed content blocks) are now approved by default in the CLI loss policy: they drop observably on a chat target instead of refusing the whole request, so ordinary Claude Code traffic works out of the box. Deny with `-transcode-allow-loss '!anthropic_server_tools'` or withdraw all defaults with `-transcode-strict-defaults` to restore the refusal.

@@ -51,11 +51,34 @@ type NativeRoute struct {
 	// BodyLimits bounds request/response bodies on this route. Zero
 	// values fall back to the proxy defaults.
 	BodyLimits transcode.BodyLimits
+
+	// TruncateEnums opts this route into oversized tool-schema enum
+	// truncation: a natively served request whose tool enum trips BOTH
+	// arms of the OpenAI-side size limit (more than 250 values and a
+	// combined string length over 15000 characters) has the enum
+	// truncated to the longest in-limit prefix, splicing only the schema
+	// span so every other byte is preserved. Off by default: the native
+	// contract stays byte-identical and the upstream's own verdict is
+	// authoritative. When on, LossPolicy gates the narrowing — a denied
+	// feature refuses the exchange locally, and every truncation is
+	// logged as one native request loss line.
+	TruncateEnums bool
+
+	// LossPolicy gates the opt-in enum truncation above. It is required
+	// (non-nil Allowed map) whenever TruncateEnums is set, so the gate
+	// can never silently default to deny-all or allow-all by accident.
+	LossPolicy transcode.LossPolicy
 }
 
 // Validate checks the route shape so a misconfigured native route fails at
 // startup, never on the first request.
 func (r NativeRoute) Validate() error {
+	if r.TruncateEnums && r.LossPolicy.Allowed == nil {
+		return fmt.Errorf(
+			"native route %s %s: enum truncation requires a loss policy; configure one so the narrowing is gated, never silent",
+			r.RouteKey.Method, r.RouteKey.Path,
+		)
+	}
 	if r.RouteKey.Method != http.MethodPost {
 		return fmt.Errorf(
 			"native serving is supported only for POST create routes, got %s %s",
@@ -389,6 +412,13 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		return r, nativeError
 	}
 	out = transcode.ScrubNativeReasoning(nr.Protocol, out)
+	if nr.TruncateEnums {
+		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, out)
+		if refused {
+			return r, nativeError
+		}
+		out = truncated
+	}
 	if int64(len(out)) > limits.DecodedRequestBytes {
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusRequestEntityTooLarge, "request body too large")
 		return r, nativeError
@@ -530,6 +560,13 @@ func (p *Proxy) nativeGeminiServe(
 		finalBody = rewritten
 	}
 	finalBody = transcode.ScrubNativeReasoning(nr.Protocol, finalBody)
+	if nr.TruncateEnums {
+		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, finalBody)
+		if refused {
+			return r, nativeError
+		}
+		finalBody = truncated
+	}
 	// The decoded-body bound applies to the final forwarded body in both
 	// branches, exactly as the other native dialects enforce it after their
 	// rewrite: the accepted-request read above bounds a different limit.
@@ -738,6 +775,29 @@ type nativePrefixBody struct {
 
 func (b *nativePrefixBody) Close() error {
 	return b.closer.Close()
+}
+
+// truncateNativeEnumsOrRefuse applies the route's opt-in enum truncation
+// to a natively served request body. A policy refusal is answered locally
+// with the dialect's 400 naming the feature and path (the upstream is
+// never contacted, so the exchange classifies as a local failure); a
+// truncator failure is a local 500. A successful truncation is logged as
+// one native request loss line. refused reports that an error was already
+// written and the caller must stop.
+func truncateNativeEnumsOrRefuse(w http.ResponseWriter, r *http.Request, nr *NativeRoute, limits transcode.BodyLimits, body []byte) ([]byte, bool) {
+	var report transcode.ConversionReport
+	out, err := transcode.TruncateNativeRequestEnums(nr.Protocol, body, nr.LossPolicy, &report)
+	if err != nil {
+		if refused, ok := transcode.IsNativeEnumRefused(err); ok {
+			writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest,
+				transcode.BoundErrorMessage("natively served request: "+refused.Error(), limits.ErrorMessageBytes))
+			return body, true
+		}
+		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
+		return body, true
+	}
+	transcode.LogNativeConversionReport(report, r)
+	return out, false
 }
 
 // isNativeUpgrade reports whether the request asks for a protocol upgrade,

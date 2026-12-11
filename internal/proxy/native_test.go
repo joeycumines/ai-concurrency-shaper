@@ -287,6 +287,109 @@ func TestProxyNativeChatForwardsToolSchemaVerbatim(t *testing.T) {
 	}
 }
 
+func nativeEnumRoute(t *testing.T, protocol transcode.NativeProtocol, path string, allow bool) NativeRoute {
+	t.Helper()
+	r := nativeRoute(t, protocol, path)
+	r.TruncateEnums = true
+	allowed := map[transcode.Feature]struct{}{}
+	if allow {
+		allowed[transcode.FeatureToolSchemaEnumSize] = struct{}{}
+	}
+	r.LossPolicy = transcode.LossPolicy{Allowed: allowed}
+	return r
+}
+
+func nativeOversizedEnumSchema() string {
+	enumVals := make([]string, 300)
+	for i := range enumVals {
+		enumVals[i] = `"` + strings.Repeat("x", 100) + `"`
+	}
+	return `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(enumVals, ",") + `]}}}`
+}
+
+// TestProxyNativeChatTruncatesOversizedEnumWhenOptedIn proves the opt-in
+// capability truncates an enum over both size arms on a native Chat route:
+// the upstream receives the truncated schema (150 values at 100 chars
+// each fit the combined limit exactly), every other byte identical.
+func TestProxyNativeChatTruncatesOversizedEnumWhenOptedIn(t *testing.T) {
+	up := &nativeUpstream{response: `{"id":"chatcmpl-1","object":"chat.completion","created":1710000000,"model":"wire-chat","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
+	p, _ := newNativeProxy(t, up, nativeEnumRoute(t, transcode.NativeChat, "/v1/chat/completions", true))
+
+	schema := nativeOversizedEnumSchema()
+	body := `{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"pick","parameters":` + schema + `}}]}`
+	rec := postNative(t, p, "/v1/chat/completions", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	got := up.gotBody()
+	if strings.Contains(got, `"model":"chat-model"`) || !strings.Contains(got, `"model":"wire-chat"`) {
+		t.Fatalf("forwarded body lost the model rewrite: %.200s", got)
+	}
+	// The truncated enum holds 150 values (15000 combined chars), not 300.
+	if n := strings.Count(got, `"`+strings.Repeat("x", 100)+`"`); n != 150 {
+		t.Fatalf("forwarded enum values = %d, want 150 (longest in-limit prefix)", n)
+	}
+	if !strings.Contains(got, `"name":"pick"`) {
+		t.Fatalf("forwarded body lost sibling keys: %.300s", got)
+	}
+}
+
+// TestProxyNativeChatEnumTruncationRefusedWhenDenied proves a denied
+// tool_schema_enum_size policy refuses the oversized-enum request locally
+// with a 400 naming the feature, and the upstream is never contacted.
+func TestProxyNativeChatEnumTruncationRefusedWhenDenied(t *testing.T) {
+	up := &nativeUpstream{response: `{}`}
+	p, _ := newNativeProxy(t, up, nativeEnumRoute(t, transcode.NativeChat, "/v1/chat/completions", false))
+
+	schema := nativeOversizedEnumSchema()
+	body := `{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"pick","parameters":` + schema + `}}]}`
+	rec := postNative(t, p, "/v1/chat/completions", body)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "tool_schema_enum_size") {
+		t.Fatalf("body = %s, want it to name the denied feature", rec.Body.String())
+	}
+	if path, _, _ := up.got(); path != "" {
+		t.Fatalf("upstream reached at %q, want no upstream contact on refusal", path)
+	}
+}
+
+// TestProxyNativeResponsesTruncatesNestedNamespaceEnum proves the opt-in
+// truncation reaches namespace-children parameters on a native Responses
+// route, not only top-level function parameters.
+func TestProxyNativeResponsesTruncatesNestedNamespaceEnum(t *testing.T) {
+	up := &nativeUpstream{response: `{"id":"resp_1","object":"response","model":"wire-resp","status":"completed","output":[]}`}
+	p, _ := newNativeProxy(t, up, nativeEnumRoute(t, transcode.NativeResponses, "/v1/responses", true))
+
+	schema := nativeOversizedEnumSchema()
+	body := `{"model":"resp-model","input":"hi","tools":[{"type":"namespace","name":"ns","tools":[{"type":"function","name":"f","parameters":` + schema + `,"strict":true}]}]}`
+	rec := postNative(t, p, "/v1/responses", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if n := strings.Count(up.gotBody(), `"`+strings.Repeat("x", 100)+`"`); n != 150 {
+		t.Fatalf("forwarded nested enum values = %d, want 150", n)
+	}
+}
+
+// TestProxyNativeMessagesTruncatesInputSchemaEnum proves the opt-in
+// truncation reaches Messages input_schema on a native Messages route.
+func TestProxyNativeMessagesTruncatesInputSchemaEnum(t *testing.T) {
+	up := &nativeUpstream{response: `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"hi"}],"model":"wire-msg","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`}
+	p, _ := newNativeProxy(t, up, nativeEnumRoute(t, transcode.NativeMessages, "/v1/messages", true))
+
+	schema := nativeOversizedEnumSchema()
+	body := `{"model":"msg-model","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":` + schema + `}]}`
+	rec := postNative(t, p, "/v1/messages", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if n := strings.Count(up.gotBody(), `"`+strings.Repeat("x", 100)+`"`); n != 150 {
+		t.Fatalf("forwarded input_schema enum values = %d, want 150", n)
+	}
+}
+
 // TestProxyNativeKnownViaMismatchIsLocal404 proves a known model sent to
 // the wrong native dialect fails closed locally naming its native dialect,
 // instead of reaching the upstream with a surrogate it does not know.

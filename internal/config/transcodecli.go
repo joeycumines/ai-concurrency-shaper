@@ -696,6 +696,7 @@ type geminiPresetFlags struct {
 
 type transcodeCLIOptions struct {
 	geminiPresets       geminiPresetFlags
+	nativeTruncateEnums bool
 	lossPolicy          transcode.LossPolicy
 	negatedLosses       map[transcode.Feature]struct{}
 	capabilities        transcode.ChatCapabilities
