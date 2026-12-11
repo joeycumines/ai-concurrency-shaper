@@ -1068,7 +1068,7 @@ services:
       - "interactions@/v1beta/interactions=gemini@/v1beta"
       - "--provider=crush-interactions"
       - "-upstream"
-      - "http://upstream:18080/p/gemini-interactions-cloud"
+      - "http://upstream:18080/p/gemini-interactions-developer"
       - "-prefix"
       - "/crush-interactions"
       - "-concurrency"

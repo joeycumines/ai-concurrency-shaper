@@ -132,7 +132,7 @@ var byokTargets = []byokTarget{
 	{
 		name:    "crush/messages_interactions",
 		service: "crush",
-		profile: "gemini-interactions-cloud",
+		profile: "gemini-interactions-developer",
 		command: `crush run -y -m shaper-messages/model-crush-interactions "Say hello"`,
 	},
 	{
@@ -195,7 +195,12 @@ type byokPin struct {
 
 // byokPins records directions whose current behaviour differs from the default
 // (a clean exit). Filled only from observed runs.
-var byokPins = map[string]byokPin{}
+var byokPins = map[string]byokPin{
+	// OBSERVED 2026-12-11: crush's headless `run` receives a valid streamed
+	// tool_use block from the shaper but exits without executing the call
+	// (its interactive TUI is crush's tool-execution surface).
+	"crush/tool_loop": {exitOK: false},
+}
 
 // expectByok resolves a direction's pin.
 func expectByok(key string) byokPin {
