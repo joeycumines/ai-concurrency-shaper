@@ -788,3 +788,31 @@ func TestInboundAuthMissingCredentialRejectsBeforeEnvelopeOpen(t *testing.T) {
 		})
 	}
 }
+
+// TestOmittedDisplayEmptyThinkingRoundTrips proves a thinking block with empty
+// text and a populated signature (Anthropic's omitted display) survives every
+// client dialect in streaming and non-streaming alike.
+func TestOmittedDisplayEmptyThinkingRoundTrips(t *testing.T) {
+	for _, d := range envelopeDirections() {
+		if d.upstream.protocol != UpstreamMessages {
+			continue
+		}
+		r := modelReply{Blocks: []modelBlock{{Kind: modelReasoning, Text: "", Opaque: "omitted-signature"}}, Stop: "end"}
+		for streamed, reply := range map[bool]string{false: d.upstream.batch(r), true: strings.Join(d.upstream.stream(r, splitHalves), "")} {
+			t.Run(fmt.Sprintf("%s/stream=%v", d.name(), streamed), func(t *testing.T) {
+				path, body := d.client.request(streamed)
+				rec, _ := d.envelopeExchange(t, testReasoningCodec(t, "key"), streamed, path, body, reply, nil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("turn 1: %d %s", rec.Code, rec.Body)
+				}
+				history := d.history(t, rec, streamed)
+				nextPath, nextBody := d.continuation(history, r)
+				_, received := d.envelopeExchange(t, testReasoningCodec(t, "key"), false, nextPath, nextBody, d.upstream.batch(r), nil)
+				text := string(received)
+				if !strings.Contains(text, `"thinking":""`) || !strings.Contains(text, "omitted-signature") {
+					t.Fatalf("the replayed upstream request lost the empty thinking block: %.600s", text)
+				}
+			})
+		}
+	}
+}

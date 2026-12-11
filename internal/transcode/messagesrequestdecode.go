@@ -299,6 +299,11 @@ func DecodeMessagesRequest(
 				)
 			}
 		}
+		if envelope.Thinking.BlockBinding != nil {
+			// The wire union already restricts block_binding to the enabled and
+			// adaptive arms.
+			thinking.BlockBinding = envelope.Thinking.BlockBinding.PrefixMismatchBehavior
+		}
 		// budget_tokens belongs to the enabled arm alone; accepting it on
 		// another arm would silently tolerate a contradictory union member.
 		if envelope.Thinking.Type != "enabled" && envelope.Thinking.BudgetTokens != nil {

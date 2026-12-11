@@ -16,6 +16,7 @@ const (
 	ReasoningEnvelopeMissEphemeralKeyMismatch = "ephemeral_key_mismatch"
 	ReasoningEnvelopeMissForeignScope         = "foreign_scope"
 	ReasoningEnvelopeMissSizeLimit            = "size_limit_exceeded"
+	ReasoningEnvelopeMissThinkingRunGapPruned = "thinking_run_gap_pruned"
 )
 
 // Envelope operation and outcome labels for the metrics families.
@@ -587,6 +588,13 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 		context.sealPrefixDigest = digest
 	}
 	turns := make([]CanonicalTurn, 0, len(request.Turns))
+	// Anthropic thinking-run bookkeeping for the cascade policy: the policy
+	// repairs linkage gaps when the visible history is unchanged.
+	cascade := ""
+	if context != nil {
+		cascade = context.AnthropicThinkingCascade
+	}
+	cascadeRuns := make([]thinkingRun, 0, len(request.Turns))
 	var budget EnvelopeBudget
 	if context != nil && context.ReasoningCodec != nil {
 		budget.MaxCount = context.ReasoningCodec.MaxCount
@@ -605,6 +613,7 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			prefixDigest = digest
 		}
 		parts := make([]CanonicalPart, 0, len(turn.Parts))
+		run := thinkingRun{outputIndex: -1}
 		signatures := map[string]string{}
 		for j, part := range turn.Parts {
 			reasoning, ok := part.(CanonicalReasoning)
@@ -613,6 +622,9 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 				continue
 			}
 			path := fmt.Sprintf("turns[%d].parts[%d]", i, j)
+			// A Messages upstream carries only Anthropic thinking artifacts,
+			// so every envelope part is a thinking-run carrier.
+			run.carrier = true
 			var units []ReplayUnit
 			var err error
 			if context.ReasoningCodec != nil {
@@ -622,6 +634,7 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			}
 			switch {
 			case resolvableReasoningError(err):
+				run.dropped = true
 				reason := reasoningEnvelopeMissReason(err)
 				context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeMiss, Reason: reason, Bytes: len(reasoning.Token)})
 				feature := FeatureAuthenticatedThinking
@@ -639,6 +652,7 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 				context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeReject, Reason: envelopeRejectionReason(err), Bytes: len(reasoning.Token)})
 				return fmt.Errorf("%s: %w", path, err)
 			}
+			run.retained = true
 			context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeOK, Bytes: len(reasoning.Token)})
 			restored, callSignatures, err := restoreReasoningUnits(units)
 			if err != nil {
@@ -661,13 +675,112 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			if i < retained {
 				request.RetainedTurns--
 			}
+			cascadeRuns = append(cascadeRuns, run)
 			continue
 		}
 		turn.Parts = parts
 		turns = append(turns, turn)
+		run.outputIndex = len(turns) - 1
+		cascadeRuns = append(cascadeRuns, run)
+	}
+	if cascade != "" && cascade != "none" {
+		pruned, err := applyThinkingCascade(context, request, turns, cascadeRuns, report, retained)
+		if err != nil {
+			return err
+		}
+		turns = pruned
 	}
 	request.Turns = turns
 	return nil
+}
+
+// thinkingRun is one input turn's Anthropic thinking bookkeeping.
+type thinkingRun struct {
+	outputIndex int
+	carrier     bool
+	dropped     bool
+	retained    bool
+}
+
+// applyThinkingCascade repairs thinking linkage gaps: Anthropic requires a
+// replayed thinking run to be contiguous, so a drop followed by a later
+// retained block is pruned according to the configured policy.
+func applyThinkingCascade(
+	context *ExchangeContext,
+	request *CanonicalRequest,
+	turns []CanonicalTurn,
+	runs []thinkingRun,
+	report *ConversionReport,
+	retained int,
+) ([]CanonicalTurn, error) {
+	dropTurns := make(map[int]bool)
+	switch context.AnthropicThinkingCascade {
+	case "drop-all":
+		for i, run := range runs {
+			if run.carrier && run.outputIndex >= 0 {
+				dropTurns[i] = true
+			}
+		}
+	default: // prune-prefix
+		lastRetained := -1
+		for i, run := range runs {
+			if run.retained && run.outputIndex >= 0 {
+				lastRetained = i
+			}
+		}
+		cut := -1
+		for i, run := range runs {
+			if run.dropped && i < lastRetained {
+				cut = i
+			}
+		}
+		if cut >= 0 {
+			for i, run := range runs {
+				if i <= cut && run.carrier && run.outputIndex >= 0 {
+					dropTurns[i] = true
+				}
+			}
+		}
+	}
+	if len(dropTurns) == 0 {
+		return turns, nil
+	}
+	out := make([]CanonicalTurn, 0, len(turns))
+	for i, run := range runs {
+		if run.outputIndex < 0 {
+			continue
+		}
+		turn := turns[run.outputIndex]
+		if dropTurns[i] {
+			kept := turn.Parts[:0]
+			for _, part := range turn.Parts {
+				if _, ok := part.(CanonicalReasoning); ok {
+					if err := report.loseWithCause(
+						context.lossPolicy(),
+						FeatureAuthenticatedThinking,
+						fmt.Sprintf("turns[%d]", i),
+						"the thinking run has a gap; the older thinking blocks are pruned so the upstream sees one contiguous run",
+						ReasoningEnvelopeMissThinkingRunGapPruned,
+					); err != nil {
+						return nil, err
+					}
+					context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeMiss, Reason: ReasoningEnvelopeMissThinkingRunGapPruned})
+					continue
+				}
+				kept = append(kept, part)
+			}
+			turn.Parts = kept
+			// An assistant message emptied by pruning is omitted entirely.
+			if len(kept) == 0 {
+				if i < retained {
+					request.RetainedTurns--
+				}
+				continue
+			}
+		}
+		out = append(out, turn)
+	}
+	return out, nil
 }
 
 // errEnvelopeArtifactTooLarge marks a response-side artifact above

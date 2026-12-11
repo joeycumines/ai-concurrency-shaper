@@ -603,3 +603,76 @@ func TestReasoningEnvelopePrefixBindingRoundTrip(t *testing.T) {
 		t.Fatalf("altered history miss reasons = %v, want [%s]", reasons, EnvelopeReasonPrefixMismatch)
 	}
 }
+
+// TestThinkingRunGapCascade proves the Anthropic thinking-run repair: a gap
+// between retained runs prunes the older prefix (prune-prefix), may drop every
+// thinking block (drop-all), or is left alone (none).
+func TestThinkingRunGapCascade(t *testing.T) {
+	scope := testEnvelopeScope()
+	codec := testEnvelopeCodec(t, strings.Repeat("k", 32))
+	valid, _ := sealArtifact(t, codec, scope, reasoningAnthropicBlock, familyArtifact(reasoningAnthropicBlock))
+	foreign := scope
+	foreign.Principal = "user-b"
+	gapped, _ := sealArtifact(t, codec, foreign, reasoningAnthropicBlock, familyArtifact(reasoningAnthropicBlock))
+
+	assistant := func(token string) CanonicalTurn {
+		return CanonicalTurn{Role: CanonicalAssistant, Parts: []CanonicalPart{CanonicalReasoning{Token: token}}}
+	}
+	user := func(text string) CanonicalTurn {
+		return CanonicalTurn{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: text}}}
+	}
+	thinking := func(turn CanonicalTurn) int {
+		count := 0
+		for _, part := range turn.Parts {
+			if _, ok := part.(CanonicalReasoning); ok {
+				count++
+			}
+		}
+		return count
+	}
+
+	for _, tc := range []struct {
+		name    string
+		cascade string
+		total   int
+		pruned  bool
+	}{
+		{"prune-prefix", "prune-prefix", 1, true},
+		{"drop-all", "drop-all", 0, true},
+		{"none", "none", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &CanonicalRequest{Turns: []CanonicalTurn{
+				user("one"), assistant(valid),
+				user("two"), assistant(gapped),
+				user("three"), assistant(valid),
+				user("four"),
+			}}
+			context := &ExchangeContext{
+				IDs:                      NewExchangeIDs(),
+				LossPolicy:               allLossesPolicy(),
+				ReasoningCodec:           codec,
+				ReasoningExchangeScope:   scope,
+				AnthropicThinkingCascade: tc.cascade,
+			}
+			var report ConversionReport
+			if err := resolveReasoning(request, context, &report); err != nil {
+				t.Fatal(err)
+			}
+			total := 0
+			for _, turn := range request.Turns {
+				total += thinking(turn)
+			}
+			if total != tc.total {
+				t.Errorf("retained thinking blocks = %d, want %d", total, tc.total)
+			}
+			pruned := false
+			for _, loss := range report.Losses {
+				pruned = pruned || loss.Cause == ReasoningEnvelopeMissThinkingRunGapPruned
+			}
+			if pruned != tc.pruned {
+				t.Errorf("gap-pruned loss recorded = %v, want %v: %+v", pruned, tc.pruned, report.Losses)
+			}
+		})
+	}
+}

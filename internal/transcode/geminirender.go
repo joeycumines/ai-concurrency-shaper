@@ -614,6 +614,16 @@ func geminiControlLosses(request CanonicalRequest, policy LossPolicy, report *Co
 				return err
 			}
 		}
+		if request.Thinking.BlockBinding != "" {
+			if err := report.Lose(
+				policy,
+				FeatureRequestReasoning,
+				"thinking.block_binding",
+				"the thinking block-binding control cannot be reproduced by a Gemini request",
+			); err != nil {
+				return err
+			}
+		}
 		switch request.Thinking.Type {
 		case "adaptive":
 			// Delegation to the model is the absence of thinkingConfig, which is

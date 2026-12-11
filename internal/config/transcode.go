@@ -230,6 +230,16 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	// hashes the specification rather than any resolved credential value, so
 	// it never retains a secret.
 	reasoningAccountSource := p.AuthSource + "|" + p.TranscodeAuthSource
+	switch p.TranscodeAnthropicThinkingCascade {
+	case "", "prune-prefix", "drop-all", "none":
+	default:
+		return fmt.Errorf("-transcode-anthropic-thinking-cascade: want prune-prefix, drop-all, or none, got %q", p.TranscodeAnthropicThinkingCascade)
+	}
+	switch p.TranscodeAnthropicBlockBinding {
+	case "", "off", "error", "drop_block":
+	default:
+		return fmt.Errorf("-transcode-anthropic-thinking-block-binding: want off, error, or drop_block, got %q", p.TranscodeAnthropicBlockBinding)
+	}
 	if p.TranscodeReasoningGroup != "" && !transcode.ValidReasoningGroup(p.TranscodeReasoningGroup) {
 		return fmt.Errorf("-transcode-reasoning-group: want 1-128 chars of [A-Za-z0-9._-], got %q", p.TranscodeReasoningGroup)
 	}
@@ -468,6 +478,8 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		}
 		mappings[i].FlowLogDir = p.TranscodeFlowLogDir
 		mappings[i].Mapping.ReasoningGroup = p.TranscodeReasoningGroup
+		mappings[i].Mapping.AnthropicBlockBinding = p.TranscodeAnthropicBlockBinding
+		mappings[i].Mapping.AnthropicThinkingCascade = p.TranscodeAnthropicThinkingCascade
 		mappings[i].Mapping.ReasoningAccountDomain = p.TranscodeEnvelopeAccountDomain
 		mappings[i].Mapping.ReasoningAccountSourceSpec = reasoningAccountSource
 		if mappings[i].ClientProtocol == transcode.ClientMessages {

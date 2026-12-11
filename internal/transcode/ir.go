@@ -227,6 +227,10 @@ type CanonicalThinking struct {
 	// other spelling, which is why a plain string loses no presence for a
 	// legal value.
 	Display string
+	// BlockBinding is the replayed-thinking prefix check behavior (error or
+	// drop_block) the client asked for; empty means absent. It is valid only
+	// when Type is enabled or adaptive.
+	BlockBinding string
 }
 
 // CanonicalRequest is the decoded request in canonical form.
@@ -386,6 +390,17 @@ type ExchangeContext struct {
 	// prefix binding is enabled: the request history preceding the position
 	// the artifact will occupy on replay.
 	sealPrefixDigest []byte
+	// AnthropicThinkingCascade is the provider's -transcode-anthropic-thinking-cascade
+	// policy (prune-prefix, drop-all, or none) applied to a Messages target.
+	AnthropicThinkingCascade string
+	// AnthropicBlockBinding is the provider's -transcode-anthropic-thinking-block-binding
+	// value (off, error, or drop_block), applied when the client asked for no
+	// block_binding of its own.
+	AnthropicBlockBinding string
+	// UpstreamAnthropicBetas are Anthropic-Beta members the exchange requires
+	// (for example the thinking block-binding beta). They are merged into the
+	// outgoing header after authentication.
+	UpstreamAnthropicBetas []string
 
 	// continuityMappingKey scopes previous_response_id chains to the caller
 	// and the upstream account (see ContinuityStore.ScopeDigest).

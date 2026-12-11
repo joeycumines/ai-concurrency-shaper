@@ -293,7 +293,14 @@ type Provider struct {
 	TranscodeAuthHeader        string
 	TranscodeAnthropicVersion  string
 	TranscodeAnthropicPing     time.Duration
-	TranscodeEnvelopeKeys      []string
+	// TranscodeAnthropicBlockBinding is the provider's thinking block_binding
+	// prefix-mismatch behavior for a Messages upstream: off, error, or
+	// drop_block.
+	TranscodeAnthropicBlockBinding string
+	// TranscodeAnthropicThinkingCascade is the thinking-run gap policy for a
+	// Messages upstream: prune-prefix, drop-all, or none.
+	TranscodeAnthropicThinkingCascade string
+	TranscodeEnvelopeKeys             []string
 
 	// Principal holds this provider's principal-resolver settings, merged
 	// over the server scope field by field.

@@ -555,6 +555,16 @@ func RenderResponsesRequest(
 				return nil, report, err
 			}
 		}
+		if request.Thinking.BlockBinding != "" {
+			if err := report.Lose(
+				context.lossPolicy(),
+				FeatureRequestReasoning,
+				"thinking.block_binding",
+				"the thinking block-binding control cannot be reproduced by a Responses request",
+			); err != nil {
+				return nil, report, err
+			}
+		}
 		switch request.Thinking.Type {
 		case "enabled":
 			if request.Thinking.BudgetTokens == nil {

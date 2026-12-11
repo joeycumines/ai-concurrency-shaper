@@ -278,6 +278,14 @@ type Mapping struct {
 	// axis for a dynamic source so the axis tracks the source, not a value.
 	ReasoningAccountSourceSpec string
 
+	// AnthropicBlockBinding is the provider's thinking block_binding behavior
+	// for a Messages upstream (off, error, or drop_block).
+	AnthropicBlockBinding string
+
+	// AnthropicThinkingCascade is the thinking-run gap policy for a Messages
+	// upstream (prune-prefix, drop-all, or none).
+	AnthropicThinkingCascade string
+
 	// ReasoningGroup widens the target-compatibility axis to a named group
 	// (-transcode-reasoning-group or a model-table ;reasoning_group= fact) so
 	// models known to share a backend can replay each other's envelopes.

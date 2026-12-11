@@ -378,6 +378,15 @@ type ThinkingConfig struct {
 	Type         string  `json:"type"`
 	BudgetTokens *int    `json:"budget_tokens,omitempty"`
 	Display      *string `json:"display,omitempty"`
+	// BlockBinding is the replayed-thinking prefix check control. It is valid
+	// only on the enabled and adaptive arms.
+	BlockBinding *ThinkingBlockBinding `json:"block_binding,omitempty"`
+}
+
+// ThinkingBlockBinding is the block_binding control: what the upstream does
+// with a replayed thinking block whose preceding prefix does not match.
+type ThinkingBlockBinding struct {
+	PrefixMismatchBehavior string `json:"prefix_mismatch_behavior"`
 }
 
 // UnmarshalJSON applies the selected arm's field set before decoding into the
@@ -394,31 +403,34 @@ func (t *ThinkingConfig) UnmarshalJSON(data []byte) error {
 	switch probe.Type {
 	case "enabled":
 		var shadow struct {
-			Type         string  `json:"type"`
-			BudgetTokens *int    `json:"budget_tokens"`
-			Display      *string `json:"display,omitempty"`
+			Type         string                `json:"type"`
+			BudgetTokens *int                  `json:"budget_tokens"`
+			Display      *string               `json:"display,omitempty"`
+			BlockBinding *ThinkingBlockBinding `json:"block_binding,omitempty"`
 		}
 		if err := wire.Decode(data, &shadow); err != nil {
 			return fmt.Errorf("thinking enabled: %w", err)
 		}
-		config = ThinkingConfig{Type: shadow.Type, BudgetTokens: shadow.BudgetTokens, Display: shadow.Display}
+		config = ThinkingConfig{Type: shadow.Type, BudgetTokens: shadow.BudgetTokens, Display: shadow.Display, BlockBinding: shadow.BlockBinding}
 	case "adaptive":
 		var shadow struct {
-			Type    string  `json:"type"`
-			Display *string `json:"display,omitempty"`
+			Type         string                `json:"type"`
+			Display      *string               `json:"display,omitempty"`
+			BlockBinding *ThinkingBlockBinding `json:"block_binding,omitempty"`
 		}
 		if err := wire.Decode(data, &shadow); err != nil {
 			return fmt.Errorf("thinking adaptive: %w", err)
 		}
-		config = ThinkingConfig{Type: shadow.Type, Display: shadow.Display}
+		config = ThinkingConfig{Type: shadow.Type, Display: shadow.Display, BlockBinding: shadow.BlockBinding}
 	case "disabled", "between_tools":
 		var shadow struct {
-			Type string `json:"type"`
+			Type         string                `json:"type"`
+			BlockBinding *ThinkingBlockBinding `json:"block_binding,omitempty"`
 		}
 		if err := wire.Decode(data, &shadow); err != nil {
 			return fmt.Errorf("thinking %s: %w", probe.Type, err)
 		}
-		config.Type = shadow.Type
+		config = ThinkingConfig{Type: shadow.Type, BlockBinding: shadow.BlockBinding}
 	default:
 		return fmt.Errorf("thinking type %q is invalid (want enabled, disabled, between_tools, or adaptive)", probe.Type)
 	}
@@ -445,7 +457,7 @@ func (t ThinkingConfig) Validate() error {
 			return &wire.DecodeError{Kind: wire.DecodeContradictoryUnion, Message: "thinking adaptive cannot carry budget_tokens"}
 		}
 	case "disabled", "between_tools":
-		if t.BudgetTokens != nil || t.Display != nil {
+		if t.BudgetTokens != nil || t.Display != nil || t.BlockBinding != nil {
 			return &wire.DecodeError{Kind: wire.DecodeContradictoryUnion, Message: fmt.Sprintf("thinking %s accepts no other field", t.Type)}
 		}
 	default:
@@ -458,7 +470,23 @@ func (t ThinkingConfig) Validate() error {
 			return fmt.Errorf("thinking display %q is invalid (want summarized, omitted, or updates)", *t.Display)
 		}
 	}
+	if err := ValidateThinkingBlockBinding(t.BlockBinding); err != nil {
+		return err
+	}
 	return nil
+}
+
+// ValidateThinkingBlockBinding checks the block_binding control's closed enum.
+func ValidateThinkingBlockBinding(binding *ThinkingBlockBinding) error {
+	if binding == nil {
+		return nil
+	}
+	switch binding.PrefixMismatchBehavior {
+	case "error", "drop_block":
+		return nil
+	default:
+		return fmt.Errorf("thinking block_binding prefix_mismatch_behavior %q is invalid (want error or drop_block)", binding.PrefixMismatchBehavior)
+	}
 }
 
 func (t ThinkingConfig) MarshalJSON() ([]byte, error) {

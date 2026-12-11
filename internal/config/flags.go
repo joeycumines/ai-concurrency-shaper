@@ -465,6 +465,8 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.stringVar(&p.TranscodeEnvelopeAccountDomain, "transcode-envelope-account-domain", "", "explicit account-domain override for reasoning envelopes; empty derives it from the upstream target and the credential source (path-scoped tenants such as Vertex projects never collide)")
 	r.stringVar(&p.TranscodeReasoningGroup, "transcode-reasoning-group", "", "target-compatibility group shared by models known to run on the same backend (1-128 chars [A-Za-z0-9._-]); empty means the exact upstream protocol and model")
 	r.durationVar(&p.TranscodeAnthropicPing, "transcode-anthropic-ping-interval", 0, "emit Anthropic SSE ping keepalives at this interval on converted Messages streams, between message_start and the terminal event (0 disables)")
+	r.stringVar(&p.TranscodeAnthropicBlockBinding, "transcode-anthropic-thinking-block-binding", "", "Anthropic thinking block_binding prefix-mismatch behavior for a Messages upstream: off | error | drop_block (default off); the thinking-binding beta is merged into any existing Anthropic-Beta header")
+	r.stringVar(&p.TranscodeAnthropicThinkingCascade, "transcode-anthropic-thinking-cascade", "", "Anthropic thinking-run gap policy for a Messages upstream: prune-prefix (default) | drop-all | none")
 
 	// Upstream transport and Sesame endpoint options.
 	r.stringVar(&p.Transport, "transport", "", "upstream transport mode: direct | sesame (default: direct unless an RC dial target, -rc-server or -sesame-endpoint, is configured)")

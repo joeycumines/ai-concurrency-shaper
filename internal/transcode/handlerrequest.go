@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 )
 
 // readRequestBody reads and bounds the client request body.
@@ -80,14 +81,22 @@ func (h *TranscodeHandler) convertRequest(
 		// (parsed below with full media-range and q-value semantics — q=0
 		// excludes, malformed ranges are ignored). The response media type
 		// must agree with the resolved intent.
-		StreamIntent:         AcceptIsEventStream(r.Header.Get("Accept")),
-		GeminiSignatures:     h.cfg.GeminiSignatures,
-		GeminiSignatureScope: h.cfg.GeminiSignatureScope,
-		ReasoningCodec:       h.pinReasoningCodec(),
-		inboundCredential:    inbound,
-		envelopeObserver:     h.cfg.EnvelopeObserver,
+		StreamIntent:          AcceptIsEventStream(r.Header.Get("Accept")),
+		GeminiSignatures:      h.cfg.GeminiSignatures,
+		GeminiSignatureScope:  h.cfg.GeminiSignatureScope,
+		ReasoningCodec:        h.pinReasoningCodec(),
+		AnthropicBlockBinding: mapping.AnthropicBlockBinding,
+		inboundCredential:     inbound,
+		envelopeObserver:      h.cfg.EnvelopeObserver,
 	}
 	context.continuityMappingKey = h.continuityMappingKey(principal)
+	// The thinking-run cascade repairs Anthropic linkage gaps only.
+	if mapping.UpstreamProtocol == UpstreamMessages {
+		context.AnthropicThinkingCascade = mapping.AnthropicThinkingCascade
+		if context.AnthropicThinkingCascade == "" {
+			context.AnthropicThinkingCascade = "prune-prefix"
+		}
+	}
 
 	// Resolve the client model through the mapping once the decoded request
 	// reveals it. The client-facing alias is returned in the response; the
@@ -566,6 +575,10 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	); err != nil {
 		return nil, err
 	}
+	// Anthropic-Beta is stripped by authentication, so the exchange's own
+	// members are merged afterwards -- never a blind Set that drops the
+	// client's betas.
+	mergeAnthropicBetas(outReq.Header, context.UpstreamAnthropicBetas)
 
 	return outReq, nil
 }
@@ -603,6 +616,36 @@ func resolveExchangeScope(context *ExchangeContext, mapping Mapping, accountDoma
 		context.UpstreamModel,
 		context.ResolvedReasoningGroup,
 	)
+}
+
+// mergeAnthropicBetas merges members into every existing Anthropic-Beta value,
+// splitting on commas and deduplicating while preserving first occurrence.
+func mergeAnthropicBetas(header http.Header, betas []string) {
+	if len(betas) == 0 || header == nil {
+		return
+	}
+	seen := make(map[string]bool)
+	var merged []string
+	add := func(raw string) {
+		for _, member := range strings.Split(raw, ",") {
+			member = strings.TrimSpace(member)
+			if member == "" || seen[member] {
+				continue
+			}
+			seen[member] = true
+			merged = append(merged, member)
+		}
+	}
+	for _, value := range header.Values("Anthropic-Beta") {
+		add(value)
+	}
+	for _, beta := range betas {
+		add(beta)
+	}
+	header.Del("Anthropic-Beta")
+	if len(merged) > 0 {
+		header.Set("Anthropic-Beta", strings.Join(merged, ","))
+	}
 }
 
 // checkDecodedRequestSize rejects decoded requests that amplify beyond the
