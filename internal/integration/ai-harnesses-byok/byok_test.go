@@ -201,6 +201,10 @@ var byokPins = map[string]byokPin{
 	// tool_use block from the shaper but exits without executing the call
 	// (its interactive TUI is crush's tool-execution surface).
 	"crush/tool_loop": {exitOK: false},
+	// OBSERVED 2026-12-11: cline's `--id` resume implies an interactive
+	// session, and its JSON output mode refuses interactive sessions:
+	// "JSON output mode requires a prompt argument or piped stdin".
+	"cline/resume": {exitOK: false},
 }
 
 // expectByok resolves a direction's pin.

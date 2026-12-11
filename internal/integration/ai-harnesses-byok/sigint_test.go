@@ -143,6 +143,9 @@ func TestBYOKSIGINT(t *testing.T) {
 				}
 				return nil
 			})
+			// Reap the whole process group so nothing retries in the
+			// background and consumes a later direction's scripted turns.
+			sshRun(t, target.service, `kill -KILL -- "-$(cat /tmp/cli.pid)" 2>/dev/null || true`, 30*time.Second)
 
 			recovery := sshRun(t, target.service, `cd /workspace && `+target.recover, 150*time.Second)
 			checkByokPin(t, target.name+"/sigint_recovery", recovery.ExitCode == 0,
