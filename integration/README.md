@@ -50,6 +50,27 @@ Both suites run each agentic CLI in its own isolated SSH container against the o
 - **Vendor suite:** claude-code, codex, gemini-cli, opencode, opencode-v1, copilot. Each target is driven through its assigned directions (native and cross-dialect), headless multi-turn, a scripted tool loop, mid-stream `SIGINT` (upstream cancel observed, `shaper_active` back to 0) plus a recovery prompt, and a mid-turn follow-up in its fixed interaction mode (`ptySteering` through a real PTY, or `headlessResume`).
 - **BYOK suite:** pi, droid, cline, kilo, qwen-code, crush, continue-cli, aider, goose, each with offline provider configs baked into its image target. Across the suite every upstream dialect is reached cross-dialect by at least two targets; each target proves tool execution (aider applies an edit block; crush is the one exception: both its headless run and its TUI replay no executed tool call in this harness, so crush has no tool-execution proof and the observation is pinned), `SIGINT` cancellation + recovery, a resumed follow-up where the CLI supports one headlessly, and a PTY follow-up for the interactive-only targets (pi, kilo, crush). pi also switches models mid-session across two upstream mounts.
 
+### Reference-handle stores (`integration/envelope-reference-stores.compose.yaml`)
+
+Two `shaper` replicas share the Redis 8 backend over `rediss://` with an ACL
+user; Valkey 9 and Redis 6.0 (the single-argument `AUTH` form) are each served
+by one replica. The driver hosts the scripted upstream and speaks RESP itself, so
+it can assert what actually lands in the store (ciphertext only, a tampered
+value fails closed) and can stop a dedicated Redis mid-run to prove the named
+`reference_store_error` loss with no inline fallback. It also covers
+authorize-then-delete single-use semantics across accounts, TTL expiry as a
+clean miss, hybrid spillover, and keyless native scrubbing of a reference
+handle.
+
+### Envelope key lifecycle and reload (`integration/envelope-key-lifecycle-reload.compose.yaml`)
+
+Two `shaper` containers race `init-file:` on a shared volume; one rotates on a
+real `SIGHUP` (the driver joins the shaper's PID namespace) and the other on
+`-transcode-envelope-key-reload-interval`. The suite also proves a corrupt
+keyfile rolls back to the previous keyring, an `exec:` key helper and a
+Kubernetes-style symlinked `file:` source serve envelopes, and a request
+already in flight when the keyring rotates finishes on its pinned snapshot.
+
 ### Why `amp` is not a harness target
 
 `amp` (`@ampcode/cli`) requires `amp login` and routes custom-URL requests from Amp's cloud servers rather than the local container, so it cannot run inside `networks: default: internal: true`.

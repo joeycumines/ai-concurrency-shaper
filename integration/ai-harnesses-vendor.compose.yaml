@@ -12,6 +12,20 @@ include:
   - integration/upstream-sim-compose-include.yaml
 
 services:
+  # Reference-handle mode needs a shared store and a key file both the shaper
+  # and the driver can see.
+  redis:
+    image: redis:8-alpine
+
+  keyinit:
+    image: alpine:3.25
+    command:
+      - "sh"
+      - "-c"
+      - "if [ ! -s /keys/envelope.key ]; then printf '%s\n' 'abcdefghijklmnopqrstuvwxyz012345' > /keys/envelope.key; fi; chown -R 65532:65532 /keys"
+    volumes:
+      - keyfiles:/keys
+
   shaper:
     environment:
       - SIM_UPSTREAM_KEY=test-key
@@ -20,6 +34,12 @@ services:
       - ":8080"
       - "-metrics-bind"
       - ":9090"
+      - "-transcode-envelope-key"
+      - "file:/keys/envelope.key"
+      - "-transcode-envelope-mode"
+      - "reference"
+      - "-transcode-envelope-store"
+      - "redis://redis:6379"
       - "-model-table"
       - "model-claude-code-messages@claude-code-messages=wire-claude-code-messages;via=messages;max_output=1024"
       - "-model-table"
@@ -1146,6 +1166,13 @@ services:
       - "gemini@/v1beta/models/{model}:generateContent=interactions@/v1beta/interactions"
       - "-native-route"
       - "interactions@/v1beta/interactions"
+    depends_on:
+      redis:
+        condition: service_started
+      keyinit:
+        condition: service_completed_successfully
+    volumes:
+      - keyfiles:/keys
 
   claude-code:
     build:
@@ -1212,13 +1239,21 @@ services:
     build:
       context: .
       dockerfile: internal/integration/ai-harnesses-vendor/Dockerfile
+    # The driver rotates the envelope key with a real SIGHUP, which needs the
+    # shaper's PID namespace.
+    pid: "service:shaper"
     volumes:
       - ssh-auth:/run/ssh-auth:ro
+      - keyfiles:/keys
     depends_on:
       shaper:
         condition: service_started
       upstream:
         condition: service_started
+      redis:
+        condition: service_started
+      keyinit:
+        condition: service_completed_successfully
       ssh-init:
         condition: service_completed_successfully
       claude-code:
@@ -1233,6 +1268,9 @@ services:
         condition: service_healthy
       copilot:
         condition: service_healthy
+
+volumes:
+  keyfiles:
 
 networks:
   default:

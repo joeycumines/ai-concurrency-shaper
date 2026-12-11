@@ -411,6 +411,7 @@ func (m Model) dashboardLines() []string {
 		{"Circuit rejects", m.snap.TotalCircuitRejected},
 		{"Envelope ops", envelopeOps},
 		{"Envelope rejects", envelopeRejects},
+		{"Keyring reloads", serverTotal(m.server.KeyringReload)},
 	}
 	summaryParts := make([]string, 0, len(summaryMetrics))
 	for _, sm := range summaryMetrics {
@@ -421,6 +422,15 @@ func (m Model) dashboardLines() []string {
 	}
 
 	return lines
+}
+
+// serverTotal sums one server-scope counter map.
+func serverTotal(counts map[string]int64) int64 {
+	var total int64
+	for _, count := range counts {
+		total += count
+	}
+	return total
 }
 
 // cachedDashboardLines returns the dashboard lines for the current Update

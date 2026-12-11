@@ -31,7 +31,9 @@ func TestComposedSignatureCaptureThenReplay(t *testing.T) {
 	if len(batch.Events) == 0 {
 		t.Fatal("composed converter emitted no client events")
 	}
-	if got, ok := store.Get("prov", "call_chain"); !ok || got != "sig-chain" {
+	flushPendingSignatures(ctx)
+	chainKey := store.Key("prov", "call_chain", "", "lookup", json.RawMessage(`{"city":"Paris"}`))
+	if got, ok := store.Get(chainKey); !ok || got != "sig-chain" {
 		t.Fatalf("stored chain signature = %q (ok=%v), want sig-chain", got, ok)
 	}
 
@@ -41,7 +43,7 @@ func TestComposedSignatureCaptureThenReplay(t *testing.T) {
 	request := baseUserRequest()
 	request.Turns = append(request.Turns,
 		CanonicalTurn{Role: CanonicalAssistant, Parts: []CanonicalPart{
-			CanonicalFunctionCall{CallID: "call_chain", Name: "lookup", Arguments: json.RawMessage(`{}`)},
+			CanonicalFunctionCall{CallID: "call_chain", Name: "lookup", Arguments: json.RawMessage(`{"city":"Paris"}`)},
 		}},
 		CanonicalTurn{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "and now?"}}},
 	)

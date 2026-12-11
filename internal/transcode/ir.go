@@ -119,6 +119,16 @@ type CanonicalFunctionResult struct {
 
 func (CanonicalFunctionResult) isCanonicalPart() {}
 
+// GeminiCallSignature is one function-call thought signature a Gemini
+// upstream attached, with the call identity the signature store keys on.
+type GeminiCallSignature struct {
+	CallID    string
+	Namespace string
+	Function  string
+	Arguments json.RawMessage
+	Signature string
+}
+
 // CanonicalTurn is one conversation turn. An assistant turn may contain
 // multiple parts; turn boundaries are preserved across conversion.
 type CanonicalTurn struct {
@@ -380,6 +390,10 @@ type ExchangeContext struct {
 	// continuityMappingKey scopes previous_response_id chains to the caller
 	// and the upstream account (see ContinuityStore.ScopeDigest).
 	continuityMappingKey string
+
+	// pendingSignatures holds thought signatures the stream accepted; they
+	// are written to GeminiSignatures only when the whole stream succeeds.
+	pendingSignatures []pendingSignature
 }
 
 // lossPolicy returns the exchange loss policy, or the strictest policy when
@@ -650,10 +664,10 @@ type ResponseSourceArtifacts struct {
 	ResponsesServiceTier string
 
 	// GeminiCallSignatures carries the thought signatures a Gemini upstream
-	// attached to its function-call parts, keyed by call id. They are retained
-	// in the signature store so a later request replays them, and never cross
-	// to another protocol.
-	GeminiCallSignatures map[string]string
+	// attached to its function-call parts, with the call identity the
+	// signature store keys on. They are retained so a later request replays
+	// them, and never cross to another protocol.
+	GeminiCallSignatures []GeminiCallSignature
 }
 
 // CanonicalResponse is the decoded model response in canonical form: an

@@ -28,7 +28,7 @@ func FuzzClassifyEnvelope(f *testing.F) {
 			}
 		}
 		// The open paths must be total on anything the classifier accepted.
-		ring, err := NewEnvelopeKeyring([]byte("0123456789abcdef0123456789abcdef"))
+		ring, err := NewEnvelopeKeys([]byte("0123456789abcdef0123456789abcdef"))
 		if err != nil {
 			t.Fatal(err)
 		}

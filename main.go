@@ -403,6 +403,9 @@ func run() error {
 	if err := cfg.ResolveAndValidate(); err != nil {
 		return err
 	}
+	// Releases the reference-store pools, principal resolvers, and keyring
+	// state once the servers have stopped.
+	defer cfg.Close()
 
 	// Embedded RC server and RC dialer lifecycle: close the dialers and stop
 	// the server after the HTTP servers shut down (runServerLifecycle below).
@@ -620,6 +623,43 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Keyring reloads: SIGHUP where supported, plus the opt-in interval. The
+	// goroutine is tied to the shutdown context, and reloads are serialized by
+	// the coalescing mutex in Config.ReloadEnvelopeKeys.
+	reloadSignals := envelopeReloadSignals()
+	reloadCh := make(chan os.Signal, 1)
+	if len(reloadSignals) > 0 {
+		signal.Notify(reloadCh, reloadSignals...)
+		defer signal.Stop(reloadCh)
+	}
+	if len(reloadSignals) > 0 || cfg.Server.TranscodeEnvelopeKeyReloadInterval > 0 {
+		go func() {
+			var tick <-chan time.Time
+			if interval := cfg.Server.TranscodeEnvelopeKeyReloadInterval; interval > 0 {
+				ticker := time.NewTicker(interval)
+				defer ticker.Stop()
+				tick = ticker.C
+			}
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-reloadCh:
+				case <-tick:
+				}
+				performed, err := cfg.ReloadEnvelopeKeys(ctx)
+				switch {
+				case !performed:
+					log.Printf("transcode: envelope keyring reload already scheduled")
+				case err != nil:
+					log.Printf("transcode: envelope keyring reload: %v", err)
+				default:
+					log.Printf("transcode: envelope keyring reloaded")
+				}
+			}
+		}()
+	}
+
 	var tuiProgram *tea.Program
 	tuiDone := make(chan struct{})
 
@@ -683,8 +723,13 @@ func run() error {
 								NextRetry:           s.NextRetry,
 							}
 						}
+						update := tui.ProviderUpdate{Index: i, Snapshot: snap}
+						if i == 0 {
+							serverSnap := cfg.ServerCollector().Snapshot()
+							update.Server = &serverSnap
+						}
 						select {
-						case updCh <- tui.ProviderUpdate{Index: i, Snapshot: snap}:
+						case updCh <- update:
 						case <-ctx.Done():
 							return
 						}

@@ -35,6 +35,10 @@ func TestClaudeCodeHeadless(t *testing.T) {
 		t.Errorf("simulator rejected the upstream request: %s", requests[0].Rejection)
 	}
 
+	// A live key rotation between turns: the session's envelope handles must
+	// survive it.
+	rotateEnvelopeKey(t)
+
 	// A second headless turn resumes the same session and proves multi-turn.
 	beforeResume := len(simRequests(t, "anthropic-fable-strict"))
 	second := sshRun(t, "claude-code",

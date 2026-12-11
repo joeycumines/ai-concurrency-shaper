@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
@@ -100,6 +101,21 @@ type Config struct {
 	// serverCollector holds server-scope metrics (JWKS refresh outcomes),
 	// rebuilt by ResolveAndValidate.
 	serverCollector *metrics.ServerCollector
+	// referenceStores holds one reference store per distinct configuration,
+	// shared by every provider that resolves to it and closed by Close.
+	referenceStores []transcode.ReasoningReferenceStore
+	// keyring is the fleet-wide atomically reloadable envelope key state.
+	keyring *transcode.EnvelopeKeyring
+	// envelopeSettings and envelopeStores are the resolved per-provider
+	// transport configuration, re-applied to every reloaded codec so a key
+	// reload never changes modes or stores.
+	envelopeSettings []envelopeSettings
+	envelopeStores   []transcode.ReasoningReferenceStore
+	// reloadMu serializes keyring reloads; a trigger during a reload sets
+	// reloadPending so exactly one follow-up runs.
+	reloadMu      sync.Mutex
+	reloading     bool
+	reloadPending bool
 }
 
 // Server holds the server/global section settings (legacy -bind/-tui/-version).
@@ -135,6 +151,10 @@ type Server struct {
 	// Envelope holds the server-scope reasoning-envelope tuning; a provider
 	// inherits every field it does not set itself.
 	Envelope envelopeSettings
+	// TranscodeEnvelopeKeyExecTimeout bounds an exec: key helper.
+	TranscodeEnvelopeKeyExecTimeout time.Duration
+	// TranscodeEnvelopeKeyReloadInterval enables periodic keyring reloads.
+	TranscodeEnvelopeKeyReloadInterval time.Duration
 	// Help is set by -h/-help at server scope (or legacy top level): the
 	// caller prints usage and exits 0 instead of running the proxy.
 	Help bool
@@ -250,28 +270,30 @@ type Provider struct {
 	Opencode bool
 	// OpencodeUserAgent and OpencodeClient override the pinned
 	// first-party values when the client did not supply its own.
-	OpencodeUserAgent         string
-	OpencodeClient            string
-	TranscodeStrictDefaults   bool
-	TranscodeAllowLosses      []string
-	TranscodeChatCapabilities []string
-	TranscodeAllowClientQuery []string
-	TranscodeModelMap         []string
-	TranscodeProfiles         []string
-	TranscodeMaxRequestMB     int64
-	TranscodeFlowLogDir       string
-	TranscodeMaxResponseMB    int64
-	TranscodeContinuity       bool
-	TranscodeContinuityCap    int
-	TranscodeContinuityTTL    time.Duration
-	TranscodeSignatureCap     int
-	TranscodeSignatureTTL     time.Duration
-	TranscodeAuth             string
-	TranscodeAuthSource       string
-	TranscodeAuthHeader       string
-	TranscodeAnthropicVersion string
-	TranscodeAnthropicPing    time.Duration
-	TranscodeEnvelopeKeys     []string
+	OpencodeUserAgent          string
+	OpencodeClient             string
+	TranscodeStrictDefaults    bool
+	TranscodeAllowLosses       []string
+	TranscodeChatCapabilities  []string
+	TranscodeAllowClientQuery  []string
+	TranscodeModelMap          []string
+	TranscodeProfiles          []string
+	TranscodeMaxRequestMB      int64
+	TranscodeFlowLogDir        string
+	TranscodeMaxResponseMB     int64
+	TranscodeContinuity        bool
+	TranscodeContinuityCap     int
+	TranscodeContinuityTTL     time.Duration
+	TranscodeSignatureCap      int
+	TranscodeSignatureTTL      time.Duration
+	TranscodeSignatureMaxBytes int64
+	TranscodeSignatureMaxEntry int
+	TranscodeAuth              string
+	TranscodeAuthSource        string
+	TranscodeAuthHeader        string
+	TranscodeAnthropicVersion  string
+	TranscodeAnthropicPing     time.Duration
+	TranscodeEnvelopeKeys      []string
 
 	// Principal holds this provider's principal-resolver settings, merged
 	// over the server scope field by field.
@@ -622,6 +644,10 @@ func (c *Config) Close() {
 		_ = resolver.Close()
 	}
 	c.principalResolvers = nil
+	for _, store := range c.referenceStores {
+		_ = store.Close()
+	}
+	c.referenceStores = nil
 	for _, p := range c.Providers {
 		p.closeRCDialer()
 		// The channel credential belongs to the dialer: a failed resolve

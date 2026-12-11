@@ -1,0 +1,183 @@
+# Paths in this file resolve relative to the repository root.
+#
+# Envelope key lifecycle and live reload suite: two shaper replicas race an
+# init-file on a shared volume, one rotates on SIGHUP (the driver joins its PID
+# namespace) and the other on the reload interval, an exec: key helper, a
+# Kubernetes-style symlinked file: source, and a corrupt-file rollback.
+volumes:
+  keyfiles:
+  helpertools:
+
+services:
+  # Prepares the Kubernetes-style symlink source before any shaper starts.
+  # It deliberately leaves the init-file path absent so the two shapers race.
+  setup:
+    image: alpine:3.25
+    command:
+      - "sh"
+      - "-c"
+      - "rm -rf /keys/* && mkdir -p /keys/data && printf 'abcdefghijklmnopqrstuvwxyz012345\n' > /keys/data/key && ln -sfn data/key /keys/current && chown -R 65532:65532 /keys && chmod 0700 /keys"
+    volumes:
+      - keyfiles:/keys
+
+  helper-init:
+    build:
+      context: .
+      dockerfile: internal/integration/envelope-key-lifecycle-reload/Dockerfile
+    entrypoint: ["/bin/cp", "/usr/local/bin/harnessctl", "/helper/harnessctl"]
+    volumes:
+      - helpertools:/helper
+
+  shaper-a:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - ENVELOPE_KEYFILE=/keys/envelope.key
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "init-file:/keys/envelope.key"
+      - "--provider=p"
+      - "-upstream"
+      - "http://main:18080/p"
+      - "-prefix"
+      - "/p"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      # A Kubernetes-style source: the path is a symlink swapped atomically.
+      - "--provider=symlink"
+      - "-upstream"
+      - "http://main:18080/symlink"
+      - "-prefix"
+      - "/symlink"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-key"
+      - "file:/keys/current"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      # A provider whose upstream blocks, for the in-flight snapshot proof.
+      - "--provider=slow"
+      - "-upstream"
+      - "http://main:18080/slow"
+      - "-prefix"
+      - "/slow"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "30s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      # An exec: key helper, the same discipline as an auth helper.
+      - "--provider=exec"
+      - "-upstream"
+      - "http://main:18080/exec"
+      - "-prefix"
+      - "/exec"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-key"
+      - 'exec:["/helper/harnessctl","keygen"]'
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+    volumes:
+      - keyfiles:/keys
+      - helpertools:/helper:ro
+    depends_on:
+      helper-init:
+        condition: service_completed_successfully
+      setup:
+        condition: service_completed_successfully
+
+  shaper-b:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "init-file:/keys/envelope.key"
+      - "-transcode-envelope-key-reload-interval"
+      - "1s"
+      - "--provider=p"
+      - "-upstream"
+      - "http://main:18080/p"
+      - "-prefix"
+      - "/p"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+    volumes:
+      - keyfiles:/keys
+    depends_on:
+      helper-init:
+        condition: service_completed_successfully
+      setup:
+        condition: service_completed_successfully
+
+  main:
+    build:
+      context: .
+      dockerfile: internal/integration/envelope-key-lifecycle-reload/Dockerfile
+    # The driver signals the shaper through its PID namespace.
+    pid: "service:shaper-a"
+    volumes:
+      - keyfiles:/keys
+      - helpertools:/helper:ro
+    depends_on:
+      shaper-a:
+        condition: service_started
+      shaper-b:
+        condition: service_started
+
+networks:
+  default:
+    internal: true

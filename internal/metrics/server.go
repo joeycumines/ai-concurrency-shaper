@@ -24,8 +24,45 @@ import (
 // state that belongs to the process rather than to one route. It is exported
 // next to the provider collectors and reset with them.
 type ServerCollector struct {
-	mu          sync.Mutex
-	jwksRefresh map[string]int64
+	mu            sync.Mutex
+	jwksRefresh   map[string]int64
+	keyringReload map[string]int64
+	storeOps      map[string]int64
+	// storeReadings are registered reference stores, read at scrape time.
+	storeReadings []ReferenceStoreReading
+}
+
+// ReferenceStoreStatsFunc reports one reference store's bounded state.
+type ReferenceStoreStatsFunc func() (entries int, bytes int64, evictions int64, idleConns, openConns int)
+
+// ReferenceStoreReading is one registered reference store.
+type ReferenceStoreReading struct {
+	Scope   string
+	Backend string
+	Stats   ReferenceStoreStatsFunc
+}
+
+// RegisterReferenceStore adds one store to the scrape-time gauge set.
+func (c *ServerCollector) RegisterReferenceStore(scope, backend string, stats ReferenceStoreStatsFunc) {
+	if c == nil || scope == "" || backend == "" || stats == nil {
+		return
+	}
+	c.mu.Lock()
+	c.storeReadings = append(c.storeReadings, ReferenceStoreReading{Scope: scope, Backend: backend, Stats: stats})
+	c.mu.Unlock()
+}
+
+// IncReferenceStoreOperation records one store operation outcome.
+func (c *ServerCollector) IncReferenceStoreOperation(scope, backend, op, outcome string) {
+	if c == nil || scope == "" || op == "" || outcome == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.storeOps == nil {
+		c.storeOps = make(map[string]int64)
+	}
+	c.storeOps[scope+"\x00"+backend+"\x00"+op+"\x00"+outcome]++
+	c.mu.Unlock()
 }
 
 // NewServerCollector returns an empty server collector.
@@ -46,6 +83,19 @@ func (c *ServerCollector) IncJWKSRefresh(scope, result string) {
 	c.mu.Unlock()
 }
 
+// IncEnvelopeKeyringReload records one keyring reload outcome.
+func (c *ServerCollector) IncEnvelopeKeyringReload(result string) {
+	if c == nil || result == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.keyringReload == nil {
+		c.keyringReload = make(map[string]int64)
+	}
+	c.keyringReload[result]++
+	c.mu.Unlock()
+}
+
 // Reset zeroes every server-scope counter.
 func (c *ServerCollector) Reset() {
 	if c == nil {
@@ -53,6 +103,8 @@ func (c *ServerCollector) Reset() {
 	}
 	c.mu.Lock()
 	c.jwksRefresh = nil
+	c.keyringReload = nil
+	c.storeOps = nil
 	c.mu.Unlock()
 }
 
@@ -60,6 +112,24 @@ func (c *ServerCollector) Reset() {
 type ServerSnapshot struct {
 	// JWKSRefresh counts refresh results, keyed as "scope\x00result".
 	JWKSRefresh map[string]int64
+	// KeyringReload counts keyring reload outcomes.
+	KeyringReload map[string]int64
+	// StoreOps counts reference-store operations, keyed as
+	// "scope\x00backend\x00op\x00outcome".
+	StoreOps map[string]int64
+	// ReferenceStores carries each registered store's current reading.
+	ReferenceStores []ReferenceStoreSnapshot
+}
+
+// ReferenceStoreSnapshot is one reference store's scrape-time reading.
+type ReferenceStoreSnapshot struct {
+	Scope     string
+	Backend   string
+	Entries   int
+	Bytes     int64
+	Evictions int64
+	IdleConns int
+	OpenConns int
 }
 
 // Snapshot copies the current server-scope counters.
@@ -73,6 +143,21 @@ func (c *ServerCollector) Snapshot() ServerSnapshot {
 	if len(c.jwksRefresh) > 0 {
 		out.JWKSRefresh = make(map[string]int64, len(c.jwksRefresh))
 		maps.Copy(out.JWKSRefresh, c.jwksRefresh)
+	}
+	if len(c.keyringReload) > 0 {
+		out.KeyringReload = make(map[string]int64, len(c.keyringReload))
+		maps.Copy(out.KeyringReload, c.keyringReload)
+	}
+	if len(c.storeOps) > 0 {
+		out.StoreOps = make(map[string]int64, len(c.storeOps))
+		maps.Copy(out.StoreOps, c.storeOps)
+	}
+	for _, reading := range c.storeReadings {
+		entries, bytes, evictions, idle, open := reading.Stats()
+		out.ReferenceStores = append(out.ReferenceStores, ReferenceStoreSnapshot{
+			Scope: reading.Scope, Backend: reading.Backend, Entries: entries,
+			Bytes: bytes, Evictions: evictions, IdleConns: idle, OpenConns: open,
+		})
 	}
 	return out
 }

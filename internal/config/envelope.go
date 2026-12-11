@@ -16,17 +16,16 @@
 package config
 
 import (
+	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"os"
-	"path/filepath"
+	"os/exec"
 	"runtime"
 	"strings"
 	"time"
@@ -44,6 +43,26 @@ type envelopeSettings struct {
 	MaxArtifactBytes int
 	MaxRequestBytes  int
 	BindPrefix       bool
+
+	// Mode is inline, reference, or hybrid; SpillBytes is the hybrid
+	// threshold on encoded inline bytes; SingleUse deletes a reference after
+	// its first authorized open.
+	Mode       string
+	SpillBytes int
+	SingleUse  bool
+
+	// Reference store configuration. Store is memory, empty, or a
+	// redis:// / rediss:// URL; StoreAuth is the credential source.
+	Store         string
+	StoreAuth     string
+	StoreUser     string
+	StoreCA       string
+	StoreCert     string
+	StoreKey      string
+	StoreCapacity int
+	StoreMaxBytes int64
+	StoreTTL      time.Duration
+	StoreTimeout  time.Duration
 }
 
 // effectiveEnvelopeSettings overlays a provider's set fields on the server's.
@@ -56,6 +75,19 @@ func (p *Provider) effectiveEnvelopeSettings(server envelopeSettings) envelopeSe
 		MaxArtifactBytes: dualScalar(p.sectionSet("transcode-envelope-max-artifact-bytes"), own.MaxArtifactBytes, server.MaxArtifactBytes, 0),
 		MaxRequestBytes:  dualScalar(p.sectionSet("transcode-envelope-max-request-bytes"), own.MaxRequestBytes, server.MaxRequestBytes, 0),
 		BindPrefix:       dualScalar(p.sectionSet("transcode-envelope-bind-prefix"), own.BindPrefix, server.BindPrefix, false),
+		Mode:             dualScalar(p.sectionSet("transcode-envelope-mode"), own.Mode, server.Mode, ""),
+		SpillBytes:       dualScalar(p.sectionSet("transcode-envelope-spill-bytes"), own.SpillBytes, server.SpillBytes, 0),
+		SingleUse:        dualScalar(p.sectionSet("transcode-envelope-reference-single-use"), own.SingleUse, server.SingleUse, false),
+		Store:            dualScalar(p.sectionSet("transcode-envelope-store"), own.Store, server.Store, ""),
+		StoreAuth:        dualScalar(p.sectionSet("transcode-envelope-store-auth"), own.StoreAuth, server.StoreAuth, ""),
+		StoreUser:        dualScalar(p.sectionSet("transcode-envelope-store-user"), own.StoreUser, server.StoreUser, ""),
+		StoreCA:          dualScalar(p.sectionSet("transcode-envelope-store-ca"), own.StoreCA, server.StoreCA, ""),
+		StoreCert:        dualScalar(p.sectionSet("transcode-envelope-store-cert"), own.StoreCert, server.StoreCert, ""),
+		StoreKey:         dualScalar(p.sectionSet("transcode-envelope-store-key"), own.StoreKey, server.StoreKey, ""),
+		StoreCapacity:    dualScalar(p.sectionSet("transcode-envelope-store-capacity"), own.StoreCapacity, server.StoreCapacity, 0),
+		StoreMaxBytes:    dualScalar(p.sectionSet("transcode-envelope-store-max-bytes"), own.StoreMaxBytes, server.StoreMaxBytes, 0),
+		StoreTTL:         dualScalar(p.sectionSet("transcode-envelope-store-ttl"), own.StoreTTL, server.StoreTTL, 0),
+		StoreTimeout:     dualScalar(p.sectionSet("transcode-envelope-store-timeout"), own.StoreTimeout, server.StoreTimeout, 0),
 	}
 }
 
@@ -78,12 +110,16 @@ func (e envelopeSettings) validate() error {
 // return the codec itself, so the shared ephemeral codec keeps its identity
 // when nothing overrides its defaults; otherwise a copy is configured, because
 // the underlying codec may be shared by several providers.
-func (e envelopeSettings) configured(codec *transcode.ReasoningCodec) *transcode.ReasoningCodec {
-	if codec == nil || e == (envelopeSettings{}) {
+func (e envelopeSettings) configured(codec *transcode.ReasoningCodec, store transcode.ReasoningReferenceStore) *transcode.ReasoningCodec {
+	if codec == nil {
+		return nil
+	}
+	if e == (envelopeSettings{}) && store == nil {
 		return codec
 	}
 	out := *codec
 	e.apply(&out)
+	out.Store = store
 	return &out
 }
 
@@ -91,6 +127,16 @@ func (e envelopeSettings) configured(codec *transcode.ReasoningCodec) *transcode
 func (e envelopeSettings) apply(codec *transcode.ReasoningCodec) {
 	if codec == nil {
 		return
+	}
+	if e.Mode != "" {
+		codec.Mode = e.Mode
+	}
+	if e.SpillBytes > 0 {
+		codec.SpillBytes = e.SpillBytes
+	}
+	codec.SingleUse = e.SingleUse
+	if e.StoreTTL > 0 {
+		codec.StoreTTL = e.StoreTTL
 	}
 	codec.Pad = e.Pad
 	codec.MaxAge = e.MaxAge
@@ -120,6 +166,7 @@ const (
 	envelopeSourceEnv envelopeSourceKind = iota + 1
 	envelopeSourceFile
 	envelopeSourceInitFile
+	envelopeSourceExec
 )
 
 type parsedEnvelopeSource struct {
@@ -143,7 +190,22 @@ const minEnvelopeKeyBytes = 32
 // validation. Parsed keys stay local to this function so Provider retains no
 // duplicate raw master-key copies after codecs are built, and startup mode
 // logging runs only after every codec succeeds.
-func (c *Config) resolveReasoningEnvelopes() error {
+// loadEnvelopeCodecs runs the staged key load (pure validation, read-only
+// sources, active-scope init-files, sibling graph) and returns one codec per
+// provider plus the ephemeral codec. It never mutates live state: a reload that
+// fails here leaves the published snapshot untouched.
+// resolveReasoningEnvelopes validates, loads, and wires every provider's
+// envelope codec after all providers have resolved. Phasing syntax validation
+// and read-only source loading ahead of init-file creation ensures no key file
+// is written to disk when any flag, provider, or read-only source fails
+// validation. Parsed keys stay local to this function so Provider retains no
+// duplicate raw master-key copies after codecs are built, and startup mode
+// logging runs only after every codec succeeds.
+// loadEnvelopeCodecs runs the staged key load (pure validation, read-only
+// sources, active-scope init-files, sibling graph) and returns one codec per
+// provider plus the ephemeral codec. It never mutates live state: a reload that
+// fails here leaves the published snapshot untouched.
+func (c *Config) loadEnvelopeCodecs(ctx context.Context) (codecs []*transcode.ReasoningCodec, ephemeral *transcode.ReasoningCodec, err error) {
 	multi := len(c.Providers) > 1
 	providerErr := func(index int, err error) error {
 		if !multi {
@@ -156,13 +218,13 @@ func (c *Config) resolveReasoningEnvelopes() error {
 	// every provider (including non-transcoding providers), with zero I/O.
 	serverParsed, err := parseEnvelopeSources(c.Server.TranscodeEnvelopeKeys)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	providerParsed := make([]parsedEnvelopeScope, len(c.Providers))
 	for i, p := range c.Providers {
 		parsed, err := parseEnvelopeSources(p.TranscodeEnvelopeKeys)
 		if err != nil {
-			return providerErr(i, err)
+			return nil, nil, providerErr(i, err)
 		}
 		providerParsed[i] = parsed
 	}
@@ -190,22 +252,37 @@ func (c *Config) resolveReasoningEnvelopes() error {
 					return fmt.Errorf("-transcode-envelope-key %s: %w", src.raw, err)
 				}
 				slots[j] = keys
+			case envelopeSourceExec:
+				keys, err := loadExecEnvelopeKey(src.raw, src.arg, c.Server.TranscodeEnvelopeKeyExecTimeout)
+				if err != nil {
+					return err
+				}
+				slots[j] = keys
 			}
 		}
 		return nil
 	}
 	if err := loadReadOnly(serverParsed, serverSlots); err != nil {
-		return err
+		return nil, nil, err
 	}
 	for i := range providerParsed {
 		if err := loadReadOnly(providerParsed[i], providerSlots[i]); err != nil {
-			return providerErr(i, err)
+			return nil, nil, providerErr(i, err)
 		}
 	}
 
 	// Phase 3: create or read init-file: sources only after every pure check
 	// and read-only source across the entire configuration has succeeded.
-	loadInitFiles := func(parsed parsedEnvelopeScope, slots [][][]byte) error {
+	// Creation happens only for scopes an active transcoding mapping actually
+	// consumes: an unused server or provider scope never writes a key file.
+	serverConsumed := false
+	for _, p := range c.Providers {
+		serverConsumed = serverConsumed || (len(p.transcodeMappings) > 0 && len(p.TranscodeEnvelopeKeys) == 0)
+	}
+	loadInitFiles := func(parsed parsedEnvelopeScope, slots [][][]byte, active bool) error {
+		if !active {
+			return nil
+		}
 		for j, src := range parsed.sources {
 			if src.kind != envelopeSourceInitFile {
 				continue
@@ -218,12 +295,12 @@ func (c *Config) resolveReasoningEnvelopes() error {
 		}
 		return nil
 	}
-	if err := loadInitFiles(serverParsed, serverSlots); err != nil {
-		return err
+	if err := loadInitFiles(serverParsed, serverSlots, serverConsumed); err != nil {
+		return nil, nil, err
 	}
 	for i := range providerParsed {
-		if err := loadInitFiles(providerParsed[i], providerSlots[i]); err != nil {
-			return providerErr(i, err)
+		if err := loadInitFiles(providerParsed[i], providerSlots[i], len(c.Providers[i].transcodeMappings) > 0); err != nil {
+			return nil, nil, providerErr(i, err)
 		}
 	}
 
@@ -261,15 +338,41 @@ func (c *Config) resolveReasoningEnvelopes() error {
 		}
 	}
 
-	if needsEphemeral {
-		ephemeral, err := transcode.NewEphemeralReasoningCodec(explicitSiblingKeys...)
-		if err != nil {
-			return err
+	// Two distinct keys anywhere across server and provider scopes must not
+	// collide on the truncated 64-bit identifier: an envelope could not name
+	// one unambiguously.
+	seenKids := make(map[[8]byte][]byte)
+	checkKeyIDs := func(keys [][]byte) error {
+		for _, key := range keys {
+			kid, err := transcode.EnvelopeKeyID(key)
+			if err != nil {
+				return err
+			}
+			if existing, ok := seenKids[kid]; ok && !bytes.Equal(existing, key) {
+				return fmt.Errorf("-transcode-envelope-key: two distinct keys collide on key identifier %x; choose different keys", kid)
+			}
+			seenKids[kid] = key
 		}
-		c.ephemeralReasoningCodec = ephemeral
+		return nil
+	}
+	if err := checkKeyIDs(serverSpec.keys); err != nil {
+		return nil, nil, err
+	}
+	for i := range effective {
+		if err := checkKeyIDs(effective[i].keys); err != nil {
+			return nil, nil, fmt.Errorf("provider %q: %w", effectiveName(c.Providers[i]), err)
+		}
 	}
 
-	codecs := make([]*transcode.ReasoningCodec, len(c.Providers))
+	ephemeral = c.ephemeralReasoningCodec
+	if needsEphemeral && ephemeral == nil {
+		ephemeral, err = transcode.NewEphemeralReasoningCodec(explicitSiblingKeys...)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	codecs = make([]*transcode.ReasoningCodec, len(c.Providers))
 	for i, p := range c.Providers {
 		if len(p.transcodeMappings) == 0 {
 			continue
@@ -282,18 +385,31 @@ func (c *Config) resolveReasoningEnvelopes() error {
 		case len(spec.keys) > 0:
 			codec, err = transcode.NewReasoningCodecWithSiblingKeys(explicitSiblingKeys, spec.keys...)
 			if err != nil {
-				return fmt.Errorf("provider %q: -transcode-envelope-key: %w", effectiveName(p), err)
+				return nil, nil, fmt.Errorf("provider %q: -transcode-envelope-key: %w", effectiveName(p), err)
 			}
-			if c.ephemeralReasoningCodec != nil {
-				codec = codec.WithSiblingCodecs(c.ephemeralReasoningCodec)
+			if ephemeral != nil {
+				codec = codec.WithSiblingCodecs(ephemeral)
 			}
 		default:
-			codec = c.ephemeralReasoningCodec
+			codec = ephemeral
 		}
 		codecs[i] = codec
 	}
+	return codecs, ephemeral, nil
+}
 
-	for i, p := range c.Providers {
+// resolveReasoningEnvelopes validates, loads, and wires every provider's
+// envelope codec after all providers have resolved. Startup mode logging runs
+// only after every codec succeeds.
+func (c *Config) resolveReasoningEnvelopes() error {
+	// The keyring must exist before the mappings are wired to it; the first
+	// snapshot is published once every codec is known.
+	if c.keyring == nil {
+		c.keyring = transcode.NewEnvelopeKeyring()
+	}
+	// Validate every scope's transport and store configuration before any key
+	// source is read or created, so a bad flag never leaves a key file behind.
+	for _, p := range c.Providers {
 		if len(p.transcodeMappings) == 0 {
 			continue
 		}
@@ -301,12 +417,165 @@ func (c *Config) resolveReasoningEnvelopes() error {
 		if err := settings.validate(); err != nil {
 			return fmt.Errorf("provider %q: %w", effectiveName(p), err)
 		}
-		for j := range p.transcodeMappings {
-			p.transcodeMappings[j].Mapping.ReasoningCodec = settings.configured(codecs[i])
+		if err := settings.validateStore(); err != nil {
+			return fmt.Errorf("provider %q: %w", effectiveName(p), err)
 		}
-		logReasoningEnvelopeMode(p, settings.configured(codecs[i]))
 	}
+	codecs, ephemeral, err := c.loadEnvelopeCodecs(context.Background())
+	if err != nil {
+		return err
+	}
+	c.ephemeralReasoningCodec = ephemeral
+
+	stores := make(map[string]transcode.ReasoningReferenceStore)
+	// rawStores keeps the unwrapped instance so every provider sharing one
+	// store can still decide (for example) whether it is Redis-backed.
+	rawStores := make(map[string]transcode.ReasoningReferenceStore)
+	c.envelopeSettings = make([]envelopeSettings, len(c.Providers))
+	c.envelopeStores = make([]transcode.ReasoningReferenceStore, len(c.Providers))
+	for i, p := range c.Providers {
+		if len(p.transcodeMappings) == 0 {
+			continue
+		}
+		settings := p.effectiveEnvelopeSettings(c.Server.Envelope)
+		if settings.needsStore() && codecs[i] == nil {
+			return fmt.Errorf("provider %q: -transcode-envelope-mode reference or hybrid cannot be used with -transcode-envelope-key none", effectiveName(p))
+		}
+		// One store instance per distinct configuration, shared by every
+		// provider that resolves to it and closed exactly once by Close.
+		var store transcode.ReasoningReferenceStore
+		var rawStore transcode.ReasoningReferenceStore
+		if settings.Store != "" {
+			identity := referenceStoreIdentity(settings)
+			store = stores[identity]
+			rawStore = rawStores[identity]
+			if store == nil {
+				rawStore, err = newReferenceStore(context.Background(), settings)
+				if err != nil {
+					return fmt.Errorf("provider %q: %w", effectiveName(p), err)
+				}
+				// One observed wrapper per shared store keeps the operation
+				// counters exact and the gauges readable at scrape time.
+				store = observeReferenceStore(c.serverCollector, rawStore, effectiveName(p))
+				stores[identity] = store
+				rawStores[identity] = rawStore
+				c.referenceStores = append(c.referenceStores, store)
+			}
+		}
+		if p.geminiSignatureStore != nil {
+			p.geminiSignatureStore.BoundMaxAge(settings.MaxAge)
+		}
+		c.envelopeSettings[i] = settings
+		c.envelopeStores[i] = store
+		codec := settings.configured(codecs[i], store)
+		// The published snapshot must carry the CONFIGURED codec: the
+		// handler pins from the snapshot, so an unconfigured one would lose
+		// the transport mode and store.
+		codecs[i] = codec
+		for j := range p.transcodeMappings {
+			p.transcodeMappings[j].Mapping.ReasoningCodec = codec
+		}
+		// A Redis reference store also backs previous_response_id continuity,
+		// so two replicas resolve each other's response ids.
+		if _, redis := rawStore.(*transcode.RedisReferenceStore); !redis {
+			// The in-process continuity store already serves a memory
+			// backend; only a shared Redis needs the remote path.
+			rawStore = nil
+		}
+		if rawStore != nil && p.continuityStore != nil {
+			providerName := effectiveName(p)
+			// The closure follows the live keyring so a rotation's current
+			// sealing key addresses new continuity records.
+			p.continuityStore.EnableRedis(rawStore, func() *transcode.EnvelopeKeys {
+				return c.keyring.Codec(providerName).EnvelopeKeys()
+			}, p.continuityStore.TTL())
+		}
+		logReasoningEnvelopeMode(p, codec)
+	}
+	// Every provider's mapping reads through the one fleet-wide keyring, so a
+	// reload flips all of them together.
+	for _, p := range c.Providers {
+		for j := range p.transcodeMappings {
+			p.transcodeMappings[j].Mapping.ReasoningKeyring = c.keyring
+			p.transcodeMappings[j].Mapping.ReasoningProviderKey = effectiveName(p)
+		}
+	}
+	c.publishEnvelopeSnapshot(codecs)
 	return nil
+}
+
+// publishEnvelopeSnapshot swaps the fleet-wide keyring atomically.
+func (c *Config) publishEnvelopeSnapshot(codecs []*transcode.ReasoningCodec) {
+	if c.keyring == nil {
+		c.keyring = transcode.NewEnvelopeKeyring()
+	}
+	generation := uint64(1)
+	if previous := c.keyring.Load(); previous != nil {
+		generation = previous.Generation + 1
+	}
+	snapshot := &transcode.EnvelopeKeyringSnapshot{Codecs: map[string]*transcode.ReasoningCodec{}, Generation: generation}
+	for i, p := range c.Providers {
+		if len(p.transcodeMappings) == 0 {
+			continue
+		}
+		snapshot.Codecs[effectiveName(p)] = codecs[i]
+		if snapshot.SealKeyID == ([8]byte{}) && codecs[i] != nil {
+			snapshot.SealKeyID = codecs[i].SealingKeyID()
+		}
+	}
+	c.keyring.Store(snapshot)
+}
+
+// ReloadEnvelopeKeys re-reads every key source and publishes a new fleet-wide
+// snapshot. Reloads are serialized by one coalescing mutex: a trigger arriving
+// during a reload schedules exactly one follow-up and reports performed=false
+// (its outcome belongs to that follow-up). A load failure retains the prior
+// snapshot and returns its sanitized error.
+func (c *Config) ReloadEnvelopeKeys(ctx context.Context) (performed bool, err error) {
+	c.reloadMu.Lock()
+	if c.reloading {
+		c.reloadPending = true
+		c.reloadMu.Unlock()
+		return false, nil
+	}
+	c.reloading = true
+	c.reloadMu.Unlock()
+	for {
+		err = c.reloadEnvelopeKeysOnce(ctx)
+		c.reloadMu.Lock()
+		if !c.reloadPending {
+			c.reloading = false
+			c.reloadMu.Unlock()
+			return true, err
+		}
+		c.reloadPending = false
+		c.reloadMu.Unlock()
+	}
+}
+
+// reloadEnvelopeKeysOnce performs one reload attempt.
+func (c *Config) reloadEnvelopeKeysOnce(ctx context.Context) error {
+	codecs, ephemeral, err := c.loadEnvelopeCodecs(ctx)
+	if err != nil {
+		c.recordEnvelopeReload("error")
+		return err
+	}
+	for i := range codecs {
+		if i < len(c.envelopeSettings) {
+			codecs[i] = c.envelopeSettings[i].configured(codecs[i], c.envelopeStores[i])
+		}
+	}
+	c.ephemeralReasoningCodec = ephemeral
+	c.publishEnvelopeSnapshot(codecs)
+	c.recordEnvelopeReload("success")
+	return nil
+}
+
+// recordEnvelopeReload reports one reload outcome to the server collector.
+func (c *Config) recordEnvelopeReload(result string) {
+	if c.serverCollector != nil {
+		c.serverCollector.IncEnvelopeKeyringReload(result)
+	}
 }
 
 // logReasoningEnvelopeMode names the active mode at startup. It never logs a
@@ -325,7 +594,21 @@ func logReasoningEnvelopeMode(p *Provider, codec *transcode.ReasoningCodec) {
 	if codec.Ephemeral() {
 		mode = "ephemeral process key; single-process only - configure -transcode-envelope-key to preserve across restarts/replicas, or none to disable"
 	}
-	log.Printf("transcode: provider %q: reasoning envelopes enabled (envelope-mode=inline key-count=%d sealing-kid=%s mode-reason=%s)", name, codec.KeyCount(), kid, mode)
+	backend := "none"
+	if codec.Store != nil {
+		backend = "redis"
+		switch named := codec.Store.(type) {
+		case interface{ Backend() string }:
+			backend = named.Backend()
+		case *transcode.MemoryReferenceStore:
+			backend = "memory"
+		}
+	}
+	transport := codec.Mode
+	if transport == "" {
+		transport = transcode.EnvelopeModeInline
+	}
+	log.Printf("transcode: provider %q: reasoning envelopes enabled (envelope-mode=v2 key-count=%d sealing-kid=%s transport-mode=%s store-backend=%s mode-reason=%s)", name, codec.KeyCount(), kid, transport, backend, mode)
 }
 
 // logPrincipalMode names the resolved principal mode. Hyphen-bound summaries
@@ -357,11 +640,48 @@ func parseEnvelopeSources(sources []string) (parsedEnvelopeScope, error) {
 			out.sources = append(out.sources, parsedEnvelopeSource{raw: raw, kind: envelopeSourceFile, arg: arg})
 		case ok && kind == "init-file" && arg != "":
 			out.sources = append(out.sources, parsedEnvelopeSource{raw: raw, kind: envelopeSourceInitFile, arg: arg})
+		case ok && kind == "exec" && arg != "":
+			out.sources = append(out.sources, parsedEnvelopeSource{raw: raw, kind: envelopeSourceExec, arg: arg})
 		default:
-			return parsedEnvelopeScope{}, errors.New("-transcode-envelope-key: want env:VAR, file:PATH, init-file:PATH, or none")
+			return parsedEnvelopeScope{}, errors.New("-transcode-envelope-key: want env:VAR, file:PATH, init-file:PATH, exec:[JSON argv], or none")
 		}
 	}
 	return out, nil
+}
+
+// envelopeExecOutputLimit bounds a key helper's retained stdout.
+const envelopeExecOutputLimit = 64 << 10
+
+// loadExecEnvelopeKey runs a no-shell key helper: stdin is /dev/null, stderr is
+// discarded, stdout is bounded, and the error never carries the output.
+func loadExecEnvelopeKey(raw, argument string, timeout time.Duration) ([][]byte, error) {
+	var argv []string
+	if err := json.Unmarshal([]byte(argument), &argv); err != nil || len(argv) == 0 || argv[0] == "" {
+		return nil, fmt.Errorf(`-transcode-envelope-key %s: exec: requires a JSON array of strings, e.g. exec:["/abs/cmd","arg"]`, raw)
+	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	command.Stderr = nil
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("-transcode-envelope-key %s: exec: %w", raw, err)
+	}
+	if err := command.Start(); err != nil {
+		return nil, fmt.Errorf("-transcode-envelope-key %s: exec: %w", raw, err)
+	}
+	output, readErr := io.ReadAll(io.LimitReader(stdout, envelopeExecOutputLimit+1))
+	waitErr := command.Wait()
+	if waitErr != nil || readErr != nil {
+		return nil, fmt.Errorf("-transcode-envelope-key %s: exec %q failed", raw, argv[0])
+	}
+	if len(output) > envelopeExecOutputLimit {
+		return nil, fmt.Errorf("-transcode-envelope-key %s: exec output exceeds %d bytes", raw, envelopeExecOutputLimit)
+	}
+	return parseEnvelopeKeyset(raw, output)
 }
 
 func loadEnvEnvelopeKey(raw, name string) ([][]byte, error) {
@@ -369,18 +689,11 @@ func loadEnvEnvelopeKey(raw, name string) ([][]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("-transcode-envelope-key %s: %w", raw, err)
 	}
-	key := strings.TrimSpace(secret)
-	if len(key) < minEnvelopeKeyBytes {
-		return nil, fmt.Errorf("-transcode-envelope-key %s: the key must be at least %d bytes", raw, minEnvelopeKeyBytes)
-	}
-	return [][]byte{[]byte(key)}, nil
+	return parseEnvelopeKeyset(raw, []byte(secret))
 }
 
-// readEnvelopeKeyFile reads a key file bounded to maxSecretFileBytes. A file
-// with one line is the original single-key form; a file with several non-blank
-// lines is a key set (first seals, all verify). Blank lines and lines whose
-// first non-space character is '#' are ignored so a keyset file can be
-// documented in place.
+// readEnvelopeKeyFile reads a key file bounded to maxSecretFileBytes and parses
+// it as a keyset.
 func readEnvelopeKeyFile(path string) ([][]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -394,87 +707,7 @@ func readEnvelopeKeyFile(path string) ([][]byte, error) {
 	if len(raw) > maxSecretFileBytes {
 		return nil, fmt.Errorf("key file %s exceeds the %d byte bound", path, maxSecretFileBytes)
 	}
-	return parseEnvelopeKeyLines(path, raw)
-}
-
-func parseEnvelopeKeyLines(path string, raw []byte) ([][]byte, error) {
-	var keys [][]byte
-	for i, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if len(line) < minEnvelopeKeyBytes {
-			return nil, fmt.Errorf("key file %s: the key on line %d must be at least %d bytes", path, i+1, minEnvelopeKeyBytes)
-		}
-		keys = append(keys, []byte(line))
-	}
-	if len(keys) == 0 {
-		return nil, fmt.Errorf("key file %s contains no key", path)
-	}
-	return keys, nil
-}
-
-// initEnvelopeKeyFile reads the key file, creating one at the operator-named
-// path when it does not exist. Creation is an atomic hard link from a private
-// temporary file in the same directory, so concurrent starts converge on
-// exactly one complete key. If linking is unavailable, creation fails without
-// publishing a partial file; reading an existing key does not require links.
-func initEnvelopeKeyFile(path string) ([][]byte, error) {
-	return initEnvelopeKeyFileWithLink(path, os.Link)
-}
-
-func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname string) error) ([][]byte, error) {
-	keys, err := readEnvelopeKeyFile(path)
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		if err := createEnvelopeKeyFileWithLink(path, linkFn); err != nil && !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-		keys, err = readEnvelopeKeyFile(path)
-		if err != nil {
-			return nil, err
-		}
-	}
-	warnEnvelopeKeyFileMode(path)
-	return keys, nil
-}
-
-func createEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname string) error) error {
-	master := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, master); err != nil {
-		return fmt.Errorf("generate a key: %w", err)
-	}
-	content := []byte(base64.StdEncoding.EncodeToString(master) + "\n")
-
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".envelope-key.tmp-*")
-	if err != nil {
-		return fmt.Errorf("create a temporary key file in %s: %w", dir, err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return fmt.Errorf("set key file permissions: %w", err)
-	}
-	if _, err := tmp.Write(content); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write key file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("sync key file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close key file: %w", err)
-	}
-	if err := linkFn(tmpName, path); err != nil {
-		return fmt.Errorf("publish key file %s atomically (hard links required): %w", path, err)
-	}
-	return nil
+	return parseEnvelopeKeyset(path, raw)
 }
 
 // warnEnvelopeKeyFileMode warns when a Unix key file is readable by another

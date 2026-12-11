@@ -83,7 +83,7 @@ func (h *TranscodeHandler) convertRequest(
 		StreamIntent:         AcceptIsEventStream(r.Header.Get("Accept")),
 		GeminiSignatures:     h.cfg.GeminiSignatures,
 		GeminiSignatureScope: h.cfg.GeminiSignatureScope,
-		ReasoningCodec:       mapping.ReasoningCodec,
+		ReasoningCodec:       h.pinReasoningCodec(),
 		inboundCredential:    inbound,
 		envelopeObserver:     h.cfg.EnvelopeObserver,
 	}
@@ -151,7 +151,7 @@ func (h *TranscodeHandler) convertRequest(
 				context.UpstreamModel,
 			)
 		}
-		context.GeminiSignatureScope = geminiSignatureExchangeScope(h.cfg.GeminiSignatureScope, context.reasoningScope())
+		context.GeminiSignatureScope = h.cfg.GeminiSignatures.ExchangeScope(h.cfg.GeminiSignatureScope, context.reasoningScope())
 		return nil
 	}
 
@@ -568,6 +568,19 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	}
 
 	return outReq, nil
+}
+
+// pinReasoningCodec pins the fleet-wide keyring's current snapshot once per
+// request, so request decoding, response conversion, and streaming seals all
+// use one consistent key set even when a reload lands mid-request.
+func (h *TranscodeHandler) pinReasoningCodec() *ReasoningCodec {
+	mapping := h.cfg.Mapping
+	if mapping.ReasoningKeyring != nil {
+		if codec := mapping.ReasoningKeyring.Codec(mapping.ReasoningProviderKey); codec != nil {
+			return codec
+		}
+	}
+	return mapping.ReasoningCodec
 }
 
 // continuityMappingKey is the previous_response_id store key prefix for one

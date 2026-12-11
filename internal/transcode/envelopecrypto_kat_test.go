@@ -28,6 +28,7 @@ const (
 	katTagP     = "ac6eb5315011d29ea80f1261cc2e532f"
 	katTagA     = "30bdd3f0eb000b084f4fd6ef602829b9"
 	katTagT     = "1b85a33442ea6d401b10c4e9b95a390c"
+	katRefRec   = "0e3af4917d163af2cba3b7507af095f9cccb6711dfeb38c4ded922362e96b927d873a90a404d7fcd54a2c5fe6a2fe81206fcb0242aae69d0aafe968b7375a9988788077080a9808783cc6e0d88f2bef3c361ee7793703b451660ea3f732f88527c7490f431ab27e84b4488d3c2efb184d5d3eaa0791e"
 	katInline   = "YWNzLWVudmVsb3BlAgAc65d2quOmEJkZq82fDiRI3SvYcgNDpGDaiCaoCHvpCch/1T7IPhyXb3w48iin+a6EuOZQKs1BoVe+KoIegF9dkVFgJYKXlKycswSQfUoPrZPIAf84qqyTw7w8HYIPNIZ7dIDga+A6UgO8Mbt8LsEWTrptIco5gsWVqsjJLaQZpO3OhXg7lnl3d3tgGEa0YGE1eHfSWks="
 	katHandle   = "000102030405060708090a0b0c0d0e0f"
 	katRefToken = "YWNzLWVudmVsb3BlAgQc65d2quOmEAABAgMEBQYHCAkKCwwNDg+DRO90Jg3TzZ1YY+yMB4MwNHknBoDYJ6kUpmWAj8gyrg=="
@@ -236,7 +237,7 @@ func TestEnvelopeOpaqueTagsKAT(t *testing.T) {
 // TestEnvelopeInlineTokenKAT opens a pinned inline token: the outer grammar,
 // HKDF keys, MAC, and AES-CTR path are all pinned by one vector.
 func TestEnvelopeInlineTokenKAT(t *testing.T) {
-	ring, err := NewEnvelopeKeyring(katBytes(t, katMaster))
+	ring, err := NewEnvelopeKeys(katBytes(t, katMaster))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +261,7 @@ func TestEnvelopeInlineTokenKAT(t *testing.T) {
 
 // TestEnvelopeReferenceKAT opens a pinned reference handle and record.
 func TestEnvelopeReferenceKAT(t *testing.T) {
-	ring, err := NewEnvelopeKeyring(katBytes(t, katMaster))
+	ring, err := NewEnvelopeKeys(katBytes(t, katMaster))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,20 +275,11 @@ func TestEnvelopeReferenceKAT(t *testing.T) {
 	if got := hex.EncodeToString(handle); got != katHandle {
 		t.Errorf("handle = %s, want %s", got, katHandle)
 	}
-	// The stored record is nonce-keyed, so it is verified by behaviour: two
-	// seals of one plaintext differ, the record opens bit-exactly, and
-	// tampering fails closed.
+	// The pinned record opens bit-exactly, and tampering fails closed.
 	pinnedInner := katBytes(t, katInnerFlags00)
-	stored, err := ring.SealReferenceRecord(kid, handle, pinnedInner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := ring.SealReferenceRecord(kid, handle, pinnedInner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Equal(stored, again) {
-		t.Fatal("two seals of one record are identical: the record nonce is not fresh")
+	stored := katBytes(t, katRefRec)
+	if sealed, err := ring.SealReferenceRecord(kid, handle, pinnedInner); err != nil || !bytes.Equal(sealed, stored) {
+		t.Fatalf("sealed record = %x, %v; want the pinned vector", sealed, err)
 	}
 	opened, err := ring.OpenReferenceRecord(kid, handle, stored)
 	if err != nil {

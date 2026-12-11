@@ -131,7 +131,7 @@ const (
 
 // transcodeEnvelopeKeyUsage documents the dual-scope envelope key flag. The
 // same text is registered at server and provider scope so usage never drifts.
-const transcodeEnvelopeKeyUsage = "repeatable reasoning-envelope key source (env:VAR | file:PATH | init-file:PATH | none): carries opaque upstream reasoning through clients in authenticated, encrypted envelopes; the first seals, every one verifies; init-file creation requires hard links; none disables; default: a server-scoped ephemeral process key (server scope, overridable per provider)"
+const transcodeEnvelopeKeyUsage = "repeatable reasoning-envelope key source (env:VAR | file:PATH | init-file:PATH | exec:[JSON argv] | none): carries opaque upstream reasoning through clients in authenticated, encrypted envelopes; the first seals, every one verifies; init-file creates one key atomically (hard link when available, else a locked rename); none disables; default: a server-scoped ephemeral process key (server scope, overridable per provider)"
 
 // registerServerFlags registers the server/global-section flags (legacy
 // -bind/-tui/-version) bounded to s.
@@ -217,12 +217,25 @@ func (r *registrar) registerPrincipalFlags(settings *principalSettings, server b
 
 // envelopeFlagUsages is the single usage text per envelope-tuning flag.
 var envelopeFlagUsages = map[string]string{
-	"transcode-envelope-pad":                "pad reasoning envelopes to a length-class bucket (authenticated Padme padding; hides exact artifact sizes)",
-	"transcode-envelope-max-age":            "maximum accepted envelope age (default 0 = unlimited); older envelopes are lost as expired",
-	"transcode-envelope-max-count":          "maximum proxy tokens inspected per request (default 256)",
-	"transcode-envelope-max-artifact-bytes": "maximum decoded payload of one sealed artifact (default 1048576)",
-	"transcode-envelope-max-request-bytes":  "maximum decoded envelope bytes per request (default 8388608)",
-	"transcode-envelope-bind-prefix":        "bind each envelope to the visible history preceding it (rejects replay against altered history)",
+	"transcode-envelope-pad":                  "pad reasoning envelopes to a length-class bucket (authenticated Padme padding; hides exact artifact sizes)",
+	"transcode-envelope-max-age":              "maximum accepted envelope age (default 0 = unlimited); older envelopes are lost as expired",
+	"transcode-envelope-max-count":            "maximum proxy tokens inspected per request (default 256)",
+	"transcode-envelope-max-artifact-bytes":   "maximum decoded payload of one sealed artifact (default 1048576)",
+	"transcode-envelope-max-request-bytes":    "maximum decoded envelope bytes per request (default 8388608)",
+	"transcode-envelope-bind-prefix":          "bind each envelope to the visible history preceding it (rejects replay against altered history)",
+	"transcode-envelope-mode":                 "envelope transport: inline | reference | hybrid (reference/hybrid require -transcode-envelope-store)",
+	"transcode-envelope-spill-bytes":          "hybrid mode: spill an envelope to the reference store when its encoded inline size exceeds this many bytes (default 8192)",
+	"transcode-envelope-reference-single-use": "delete a reference record after its first authorized open (suits single-hop workflows, not full-history replay)",
+	"transcode-envelope-store":                "reference store: memory | redis://host:port[/db] | rediss://host:port[/db] (empty disables storing)",
+	"transcode-envelope-store-auth":           "reference store credential source: env:VAR | file:PATH | exec:[\"/abs/cmd\",...]",
+	"transcode-envelope-store-user":           "reference store ACL user (AUTH <user> <pass>); empty sends the single-argument AUTH",
+	"transcode-envelope-store-ca":             "reference store TLS CA (rediss://): file:PATH | base64:VALUE",
+	"transcode-envelope-store-cert":           "reference store TLS client certificate (rediss://): file:PATH | base64:VALUE",
+	"transcode-envelope-store-key":            "reference store TLS client key (rediss://): file:PATH | base64:VALUE",
+	"transcode-envelope-store-capacity":       "memory reference store: max retained records (default 4096)",
+	"transcode-envelope-store-max-bytes":      "memory reference store: max retained bytes (default 67108864)",
+	"transcode-envelope-store-ttl":            "reference record TTL (default 2h)",
+	"transcode-envelope-store-timeout":        "per-operation reference store timeout (default 2s)",
 }
 
 // registerEnvelopeFlags registers the envelope-tuning flags for the current
@@ -259,6 +272,45 @@ func (r *registrar) registerEnvelopeFlags(settings *envelopeSettings, server boo
 	register("transcode-envelope-bind-prefix", func() {
 		r.boolVar(&settings.BindPrefix, "transcode-envelope-bind-prefix", false, envelopeFlagUsages["transcode-envelope-bind-prefix"])
 	})
+	register("transcode-envelope-mode", func() {
+		r.stringVar(&settings.Mode, "transcode-envelope-mode", "", envelopeFlagUsages["transcode-envelope-mode"])
+	})
+	register("transcode-envelope-spill-bytes", func() {
+		r.intVar(&settings.SpillBytes, "transcode-envelope-spill-bytes", 0, envelopeFlagUsages["transcode-envelope-spill-bytes"])
+	})
+	register("transcode-envelope-reference-single-use", func() {
+		r.boolVar(&settings.SingleUse, "transcode-envelope-reference-single-use", false, envelopeFlagUsages["transcode-envelope-reference-single-use"])
+	})
+	register("transcode-envelope-store", func() {
+		r.stringVar(&settings.Store, "transcode-envelope-store", "", envelopeFlagUsages["transcode-envelope-store"])
+	})
+	register("transcode-envelope-store-auth", func() {
+		r.stringVar(&settings.StoreAuth, "transcode-envelope-store-auth", "", envelopeFlagUsages["transcode-envelope-store-auth"])
+	})
+	register("transcode-envelope-store-user", func() {
+		r.stringVar(&settings.StoreUser, "transcode-envelope-store-user", "", envelopeFlagUsages["transcode-envelope-store-user"])
+	})
+	register("transcode-envelope-store-ca", func() {
+		r.stringVar(&settings.StoreCA, "transcode-envelope-store-ca", "", envelopeFlagUsages["transcode-envelope-store-ca"])
+	})
+	register("transcode-envelope-store-cert", func() {
+		r.stringVar(&settings.StoreCert, "transcode-envelope-store-cert", "", envelopeFlagUsages["transcode-envelope-store-cert"])
+	})
+	register("transcode-envelope-store-key", func() {
+		r.stringVar(&settings.StoreKey, "transcode-envelope-store-key", "", envelopeFlagUsages["transcode-envelope-store-key"])
+	})
+	register("transcode-envelope-store-capacity", func() {
+		r.intVar(&settings.StoreCapacity, "transcode-envelope-store-capacity", 0, envelopeFlagUsages["transcode-envelope-store-capacity"])
+	})
+	register("transcode-envelope-store-max-bytes", func() {
+		r.int64Var(&settings.StoreMaxBytes, "transcode-envelope-store-max-bytes", 0, envelopeFlagUsages["transcode-envelope-store-max-bytes"])
+	})
+	register("transcode-envelope-store-ttl", func() {
+		r.durationVar(&settings.StoreTTL, "transcode-envelope-store-ttl", 0, envelopeFlagUsages["transcode-envelope-store-ttl"])
+	})
+	register("transcode-envelope-store-timeout", func() {
+		r.durationVar(&settings.StoreTimeout, "transcode-envelope-store-timeout", 0, envelopeFlagUsages["transcode-envelope-store-timeout"])
+	})
 }
 
 func registerServerFlags(r *registrar, s *Server) {
@@ -276,6 +328,8 @@ func registerServerFlags(r *registrar, s *Server) {
 	r.stringListVar(&s.TranscodeEnvelopeKeys, "transcode-envelope-key", transcodeEnvelopeKeyUsage)
 	r.registerPrincipalFlags(&s.Principal, true)
 	r.registerEnvelopeFlags(&s.Envelope, true)
+	r.durationVar(&s.TranscodeEnvelopeKeyExecTimeout, "transcode-envelope-key-exec-timeout", 0, "timeout for an exec: -transcode-envelope-key helper (default 30s)")
+	r.durationVar(&s.TranscodeEnvelopeKeyReloadInterval, "transcode-envelope-key-reload-interval", 0, "reload the envelope keyring at this interval (0 disables; SIGHUP always reloads on Unix)")
 	r.meta["transcode-envelope-key"] = flagMeta{scope: scopeServer, dual: true}
 
 	// Embedded RC server (server scope).
@@ -392,6 +446,8 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.durationVar(&p.TranscodeContinuityTTL, "transcode-continuity-ttl", 0, "max age of a retained conversation chain (0 = default 30m; negative rejected)")
 	r.intVar(&p.TranscodeSignatureCap, "transcode-gemini-signature-capacity", 0, "max retained Gemini function-call thought signatures (0 = default 4096; negative rejected)")
 	r.durationVar(&p.TranscodeSignatureTTL, "transcode-gemini-signature-ttl", 0, "max age of a retained Gemini thought signature (0 = default 1h; negative rejected)")
+	r.int64Var(&p.TranscodeSignatureMaxBytes, "transcode-gemini-signature-max-bytes", 0, "max total bytes of retained Gemini thought signatures (0 = default 67108864; negative rejected)")
+	r.intVar(&p.TranscodeSignatureMaxEntry, "transcode-gemini-signature-max-entry-bytes", 0, "max bytes of one retained Gemini thought signature (0 = default 262144; negative rejected)")
 	r.stringVar(&p.TranscodeAuth, "transcode-auth", "", "upstream auth mode for transcode: auto | none | bearer | x-api-key | api-key | goog-api-key | header (unset inherits the provider auth policy)")
 	r.stringVar(&p.TranscodeAuthSource, "transcode-auth-source", "", "upstream auth secret source for transcode: inbound | env:VAR | file:PATH | provider")
 	r.stringVar(&p.TranscodeAuthHeader, "transcode-auth-header", "", "custom upstream auth header name for transcode")

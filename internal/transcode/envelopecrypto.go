@@ -56,9 +56,6 @@ const (
 	// EnvelopeReferenceSize is family(12) | ver(1) | flags(1) | kid(8) |
 	// handle(16) | mac(32).
 	EnvelopeReferenceSize = len(EnvelopeFamily) + 2 + EnvelopeKeyIDSize + EnvelopeHandleSize + EnvelopeMACSize
-	// EnvelopeRecordNonceSize is the per-record AES-CTR nonce of a stored
-	// reference record.
-	EnvelopeRecordNonceSize = aes.BlockSize
 	// EnvelopeInnerHeaderSize is the minimum inner header: three 16-byte scope
 	// tags, issuedAt(8), innerFlags(1) and recordCount(1).
 	EnvelopeInnerHeaderSize = 3*EnvelopeScopeTagSize + 8 + 1 + 1
@@ -155,23 +152,30 @@ func (k *envelopeKey) messageKeys(version, flags byte, nonce []byte) (encKey, ma
 	return derived[:32], derived[32:], nil
 }
 
-// EnvelopeKeyring holds every configured key. It seals with the first and
+// EnvelopeKeys holds every configured key. It seals with the first and
 // verifies with all of them, so a rotating conversation keeps working.
-type EnvelopeKeyring struct {
+type EnvelopeKeys struct {
 	keys []envelopeKey
 	// ephemeral marks process-scoped keys that no other process shares.
 	ephemeral bool
 }
 
-// NewEnvelopeKeyring derives a keyring from at least one non-empty master key.
+// EnvelopeKeyID returns the 64-bit identifier one master key derives, for
+// startup collision checks across configuration scopes.
+func EnvelopeKeyID(master []byte) ([8]byte, error) {
+	key, err := newEnvelopeKey(master)
+	return key.kid, err
+}
+
+// NewEnvelopeKeys derives a keyring from at least one non-empty master key.
 // Identical keys deduplicate; two distinct keys that collide on the truncated
 // 64-bit identifier are refused, because an envelope could not name one
 // unambiguously.
-func NewEnvelopeKeyring(masters ...[]byte) (*EnvelopeKeyring, error) {
+func NewEnvelopeKeys(masters ...[]byte) (*EnvelopeKeys, error) {
 	if len(masters) == 0 {
 		return nil, errors.New("an envelope keyring needs a key")
 	}
-	ring := &EnvelopeKeyring{}
+	ring := &EnvelopeKeys{}
 	for _, master := range masters {
 		if len(master) == 0 {
 			return nil, errors.New("an envelope key is empty")
@@ -198,15 +202,15 @@ func NewEnvelopeKeyring(masters ...[]byte) (*EnvelopeKeyring, error) {
 	return ring, nil
 }
 
-// NewEphemeralEnvelopeKeyring derives a keyring from one fresh random key. The
+// NewEphemeralEnvelopeKeys derives a keyring from one fresh random key. The
 // key exists only in this process: zero disk writes, zero environment reads,
 // and it works under a read-only root filesystem.
-func NewEphemeralEnvelopeKeyring() (*EnvelopeKeyring, error) {
+func NewEphemeralEnvelopeKeys() (*EnvelopeKeys, error) {
 	key := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, key); err != nil {
 		return nil, fmt.Errorf("generate an ephemeral envelope key: %w", err)
 	}
-	ring, err := NewEnvelopeKeyring(key)
+	ring, err := NewEnvelopeKeys(key)
 	if err != nil {
 		return nil, err
 	}
@@ -215,10 +219,10 @@ func NewEphemeralEnvelopeKeyring() (*EnvelopeKeyring, error) {
 }
 
 // Ephemeral reports whether the ring's keys are process-scoped.
-func (r *EnvelopeKeyring) Ephemeral() bool { return r != nil && r.ephemeral }
+func (r *EnvelopeKeys) Ephemeral() bool { return r != nil && r.ephemeral }
 
 // KeyCount returns the number of distinct keys in the ring.
-func (r *EnvelopeKeyring) KeyCount() int {
+func (r *EnvelopeKeys) KeyCount() int {
 	if r == nil {
 		return 0
 	}
@@ -226,7 +230,7 @@ func (r *EnvelopeKeyring) KeyCount() int {
 }
 
 // SealingKeyID returns the identifier the ring seals under.
-func (r *EnvelopeKeyring) SealingKeyID() [8]byte {
+func (r *EnvelopeKeys) SealingKeyID() [8]byte {
 	if r == nil || len(r.keys) == 0 {
 		return [8]byte{}
 	}
@@ -235,7 +239,7 @@ func (r *EnvelopeKeyring) SealingKeyID() [8]byte {
 
 // SealInline seals one inner plaintext into a padded-base64 v2 inline
 // envelope. extraFlags carries the caller's outer flags (ephemeral).
-func (r *EnvelopeKeyring) SealInline(plaintext []byte, extraFlags byte) (string, error) {
+func (r *EnvelopeKeys) SealInline(plaintext []byte, extraFlags byte) (string, error) {
 	if r == nil || len(r.keys) == 0 {
 		return "", errors.New("no envelope key to seal with")
 	}
@@ -295,6 +299,8 @@ const (
 	EnvelopeReasonExpired            = "expired"
 	EnvelopeReasonPrefixMismatch     = "prefix_mismatch"
 	EnvelopeReasonPrincipalMismatch  = "principal_mismatch"
+	EnvelopeReasonReferenceMissing   = "reference_missing"
+	EnvelopeReasonReferenceStore     = "reference_store_error"
 	EnvelopeReasonAccountMismatch    = "account_mismatch"
 	EnvelopeReasonTargetMismatch     = "target_mismatch"
 )
@@ -309,6 +315,8 @@ var (
 	errEnvelopeExpired            = &envelopeError{reason: EnvelopeReasonExpired, msg: "the envelope is outside its validity window"}
 	errEnvelopePrefixMismatch     = &envelopeError{reason: EnvelopeReasonPrefixMismatch, msg: "the envelope is bound to different preceding history"}
 	errEnvelopePrincipalMismatch  = &envelopeError{reason: EnvelopeReasonPrincipalMismatch, msg: "the envelope belongs to a different principal"}
+	errEnvelopeReferenceMissing   = &envelopeError{reason: EnvelopeReasonReferenceMissing, msg: "the reference record is not in the store"}
+	errEnvelopeStore              = &envelopeError{reason: EnvelopeReasonReferenceStore, msg: "the reference store is unavailable"}
 	errEnvelopeAccountMismatch    = &envelopeError{reason: EnvelopeReasonAccountMismatch, msg: "the envelope belongs to a different upstream account"}
 	errEnvelopeTargetMismatch     = &envelopeError{reason: EnvelopeReasonTargetMismatch, msg: "the envelope belongs to a different target"}
 )
@@ -325,7 +333,7 @@ func EnvelopeErrorReason(err error) (string, bool) {
 // OpenInline verifies and opens one inline envelope. The MAC is verified
 // before any cipher is built or any byte decrypted, and an envelope naming a
 // key this ring does not hold is never decrypted.
-func (r *EnvelopeKeyring) OpenInline(token string, maxEncodedBytes int) (plaintext []byte, flags byte, kid [8]byte, err error) {
+func (r *EnvelopeKeys) OpenInline(token string, maxEncodedBytes int) (plaintext []byte, flags byte, kid [8]byte, err error) {
 	raw, class, err := classifyEnvelopeRaw(token, maxEncodedBytes)
 	if err != nil {
 		return nil, 0, kid, err
@@ -374,7 +382,7 @@ func (r *EnvelopeKeyring) OpenInline(token string, maxEncodedBytes int) (plainte
 }
 
 // SealReference seals a 16-byte handle into the compact 70-byte reference form.
-func (r *EnvelopeKeyring) SealReference(handle []byte, extraFlags byte) (string, error) {
+func (r *EnvelopeKeys) SealReference(handle []byte, extraFlags byte) (string, error) {
 	if r == nil || len(r.keys) == 0 {
 		return "", errors.New("no envelope key to seal with")
 	}
@@ -403,7 +411,7 @@ func (r *EnvelopeKeyring) SealReference(handle []byte, extraFlags byte) (string,
 
 // OpenReference verifies a reference handle's own MAC (never the store) and
 // returns the handle. It never touches the reference store.
-func (r *EnvelopeKeyring) OpenReference(token string, maxEncodedBytes int) (handle []byte, flags byte, kid [8]byte, err error) {
+func (r *EnvelopeKeys) OpenReference(token string, maxEncodedBytes int) (handle []byte, flags byte, kid [8]byte, err error) {
 	raw, class, err := classifyEnvelopeRaw(token, maxEncodedBytes)
 	if err != nil {
 		return nil, 0, kid, err
@@ -429,26 +437,22 @@ func (r *EnvelopeKeyring) OpenReference(token string, maxEncodedBytes int) (hand
 		}
 	}
 	if matched {
-		return nil, 0, kid, errEnvelopeMACMismatch
+		return nil, flags, kid, errEnvelopeMACMismatch
 	}
-	return nil, 0, kid, errEnvelopeUnknownKey
+	return nil, flags, kid, errEnvelopeUnknownKey
 }
 
 // SealReferenceRecord encrypts one inner plaintext for storage under a
-// reference handle: nonce(16) || mac(32) || ciphertext. The fresh per-record
-// nonce keys the cipher and is authenticated, so reusing a handle never reuses
-// a keystream and equal plaintexts never produce equal records. A store
-// compromise yields no plaintext and tampering fails closed.
-func (r *EnvelopeKeyring) SealReferenceRecord(kid [8]byte, handle, inner []byte) ([]byte, error) {
+// reference handle: mac(32) || ciphertext. A store compromise yields no
+// plaintext and tampering fails closed. The record key binds the key id and
+// the handle, and a handle is generated fresh for every sealed record (never
+// reused), so the zero AES-CTR counter is never reused under one key.
+func (r *EnvelopeKeys) SealReferenceRecord(kid [8]byte, handle, inner []byte) ([]byte, error) {
 	key := r.findKey(kid)
 	if key == nil {
 		return nil, errEnvelopeUnknownKey
 	}
-	nonce := make([]byte, EnvelopeRecordNonceSize)
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, fmt.Errorf("generate a reference-record nonce: %w", err)
-	}
-	encKey, macKey, err := referenceRecordKeys(key, handle, nonce)
+	encKey, macKey, err := referenceRecordKeys(key, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -459,32 +463,26 @@ func (r *EnvelopeKeyring) SealReferenceRecord(kid [8]byte, handle, inner []byte)
 		return nil, err
 	}
 	ciphertext := make([]byte, len(inner))
-	cipher.NewCTR(block, nonce).XORKeyStream(ciphertext, inner)
+	cipher.NewCTR(block, make([]byte, aes.BlockSize)).XORKeyStream(ciphertext, inner)
 	h := hmac.New(sha256.New, macKey)
 	h.Write([]byte("ref-rec\x00"))
 	h.Write(kid[:])
 	h.Write(handle)
-	h.Write(nonce)
 	h.Write(ciphertext)
-	stored := make([]byte, 0, len(nonce)+EnvelopeMACSize+len(ciphertext))
-	stored = append(stored, nonce...)
-	stored = append(stored, h.Sum(nil)...)
-	stored = append(stored, ciphertext...)
-	return stored, nil
+	return append(h.Sum(nil), ciphertext...), nil
 }
 
 // OpenReferenceRecord verifies then decrypts one stored record.
-func (r *EnvelopeKeyring) OpenReferenceRecord(kid [8]byte, handle, stored []byte) ([]byte, error) {
+func (r *EnvelopeKeys) OpenReferenceRecord(kid [8]byte, handle, stored []byte) ([]byte, error) {
 	key := r.findKey(kid)
 	if key == nil {
 		return nil, errEnvelopeUnknownKey
 	}
-	if len(stored) < EnvelopeRecordNonceSize+EnvelopeMACSize {
+	if len(stored) < EnvelopeMACSize {
 		return nil, errEnvelopeMalformed
 	}
-	nonce := stored[:EnvelopeRecordNonceSize]
-	mac, ciphertext := stored[EnvelopeRecordNonceSize:EnvelopeRecordNonceSize+EnvelopeMACSize], stored[EnvelopeRecordNonceSize+EnvelopeMACSize:]
-	encKey, macKey, err := referenceRecordKeys(key, handle, nonce)
+	mac, ciphertext := stored[:EnvelopeMACSize], stored[EnvelopeMACSize:]
+	encKey, macKey, err := referenceRecordKeys(key, handle)
 	if err != nil {
 		return nil, err
 	}
@@ -494,7 +492,6 @@ func (r *EnvelopeKeyring) OpenReferenceRecord(kid [8]byte, handle, stored []byte
 	h.Write([]byte("ref-rec\x00"))
 	h.Write(kid[:])
 	h.Write(handle)
-	h.Write(nonce)
 	h.Write(ciphertext)
 	if !hmac.Equal(mac, h.Sum(nil)) {
 		return nil, errEnvelopeMACMismatch
@@ -504,12 +501,84 @@ func (r *EnvelopeKeyring) OpenReferenceRecord(kid [8]byte, handle, stored []byte
 		return nil, errEnvelopeMalformed
 	}
 	inner := make([]byte, len(ciphertext))
-	cipher.NewCTR(block, nonce).XORKeyStream(inner, ciphertext)
+	cipher.NewCTR(block, make([]byte, aes.BlockSize)).XORKeyStream(inner, ciphertext)
 	return inner, nil
 }
 
-func referenceRecordKeys(key *envelopeKey, handle, nonce []byte) (encKey, macKey []byte, err error) {
-	info := envelopeReferenceRecordLabel + string(key.kid[:]) + string(handle) + string(nonce)
+// continuityRecordHeader is kid(8) | nonce(24) | mac(32).
+const continuityRecordHeader = EnvelopeKeyIDSize + EnvelopeNonceSize + EnvelopeMACSize
+
+// SealContinuity encrypts one continuity document for storage:
+// kid(8) || nonce(24) || mac(32) || ciphertext. The per-message key derives
+// from the continuity label, the key id, and the nonce, so a stored document
+// never repeats a keystream.
+func (r *EnvelopeKeys) SealContinuity(plaintext []byte) ([]byte, error) {
+	if r == nil || len(r.keys) == 0 {
+		return nil, errors.New("no envelope key to seal with")
+	}
+	key := &r.keys[0]
+	stored := make([]byte, continuityRecordHeader+len(plaintext))
+	copy(stored, key.kid[:])
+	nonce := stored[EnvelopeKeyIDSize : EnvelopeKeyIDSize+EnvelopeNonceSize]
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, fmt.Errorf("generate a continuity nonce: %w", err)
+	}
+	derived, err := expandEnvelopeSubkey(key.prk, envelopeContinuityLabel+string(key.kid[:])+string(nonce), 64)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(derived)
+	encKey, macKey := derived[:32], derived[32:]
+	block, err := aes.NewCipher(encKey)
+	if err != nil {
+		return nil, fmt.Errorf("continuity cipher: %w", err)
+	}
+	ciphertext := stored[continuityRecordHeader:]
+	cipher.NewCTR(block, make([]byte, aes.BlockSize)).XORKeyStream(ciphertext, plaintext)
+	mac := hmac.New(sha256.New, macKey)
+	mac.Write(stored[:EnvelopeKeyIDSize+EnvelopeNonceSize])
+	mac.Write(ciphertext)
+	copy(stored[EnvelopeKeyIDSize+EnvelopeNonceSize:continuityRecordHeader], mac.Sum(nil))
+	return stored, nil
+}
+
+// OpenContinuity verifies then decrypts one stored continuity document.
+func (r *EnvelopeKeys) OpenContinuity(stored []byte) ([]byte, error) {
+	if len(stored) < continuityRecordHeader {
+		return nil, errEnvelopeMalformed
+	}
+	var kid [8]byte
+	copy(kid[:], stored[:EnvelopeKeyIDSize])
+	key := r.findKey(kid)
+	if key == nil {
+		return nil, errEnvelopeUnknownKey
+	}
+	nonce := stored[EnvelopeKeyIDSize : EnvelopeKeyIDSize+EnvelopeNonceSize]
+	mac := stored[EnvelopeKeyIDSize+EnvelopeNonceSize : continuityRecordHeader]
+	ciphertext := stored[continuityRecordHeader:]
+	derived, err := expandEnvelopeSubkey(key.prk, envelopeContinuityLabel+string(kid[:])+string(nonce), 64)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(derived)
+	encKey, macKey := derived[:32], derived[32:]
+	expected := hmac.New(sha256.New, macKey)
+	expected.Write(stored[:EnvelopeKeyIDSize+EnvelopeNonceSize])
+	expected.Write(ciphertext)
+	if !hmac.Equal(mac, expected.Sum(nil)) {
+		return nil, errEnvelopeMACMismatch
+	}
+	block, err := aes.NewCipher(encKey)
+	if err != nil {
+		return nil, errEnvelopeMalformed
+	}
+	plaintext := make([]byte, len(ciphertext))
+	cipher.NewCTR(block, make([]byte, aes.BlockSize)).XORKeyStream(plaintext, ciphertext)
+	return plaintext, nil
+}
+
+func referenceRecordKeys(key *envelopeKey, handle []byte) (encKey, macKey []byte, err error) {
+	info := envelopeReferenceRecordLabel + string(key.kid[:]) + string(handle)
 	derived, err := hkdf.Expand(sha256.New, key.prk, info, 64)
 	if err != nil {
 		return nil, nil, fmt.Errorf("derive reference record keys: %w", err)
@@ -518,7 +587,7 @@ func referenceRecordKeys(key *envelopeKey, handle, nonce []byte) (encKey, macKey
 }
 
 // findKey returns the key with the identifier, if held.
-func (r *EnvelopeKeyring) findKey(kid [8]byte) *envelopeKey {
+func (r *EnvelopeKeys) findKey(kid [8]byte) *envelopeKey {
 	if r == nil {
 		return nil
 	}
@@ -532,7 +601,7 @@ func (r *EnvelopeKeyring) findKey(kid [8]byte) *envelopeKey {
 
 // StoreKey returns the reference-store keying material for this ring's
 // sealing key.
-func (r *EnvelopeKeyring) StoreKey() []byte {
+func (r *EnvelopeKeys) StoreKey() []byte {
 	if r == nil || len(r.keys) == 0 {
 		return nil
 	}
@@ -540,7 +609,7 @@ func (r *EnvelopeKeyring) StoreKey() []byte {
 }
 
 // ScopeKey returns the scope-tag keying material for this ring's sealing key.
-func (r *EnvelopeKeyring) ScopeKey() []byte {
+func (r *EnvelopeKeys) ScopeKey() []byte {
 	if r == nil || len(r.keys) == 0 {
 		return nil
 	}

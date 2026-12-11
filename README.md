@@ -511,8 +511,12 @@ first marker to set the server default.
 | `-transcode-responses-gemini` | provider | `false` | Preset: Responses client (`POST /v1/responses`) → Gemini upstream (`/v1beta`) |
 | `-transcode-messages-gemini` | provider | `false` | Preset: Messages client (`POST /v1/messages`) → Gemini upstream (`/v1beta`) |
 | `-transcode-gemini-signature-capacity` | provider | `4096` | Max retained Gemini function-call thought signatures (0 = default 4096) |
+| `-transcode-gemini-signature-max-bytes` | provider | `67108864` | Max total bytes of retained Gemini thought signatures (0 = default 64 MiB) |
+| `-transcode-gemini-signature-max-entry-bytes` | provider | `262144` | Max bytes of one retained Gemini thought signature (0 = default 256 KiB) |
 | `-transcode-gemini-signature-ttl` | provider | `1h` | Max age of a retained Gemini thought signature (0 = default 1h) |
-| `-transcode-envelope-key` | server (provider override) | _(repeatable; default: ephemeral)_ | Reasoning-envelope source: `env:VAR`, `file:PATH` (single key or newline-separated keyset), `init-file:PATH` (create once with mode `0600`; creation requires hard links), or `none`. The first key seals, every key verifies. With no source, one server-scoped ephemeral `crypto/rand` key carries reasoning for the process lifetime; a provider section may override or disable it (see [Reasoning envelopes](#reasoning-envelopes--transcode-envelope-key)) |
+| `-transcode-envelope-key-exec-timeout` | server | `30s` | Timeout for an `exec:` `-transcode-envelope-key` helper |
+| `-transcode-envelope-key-reload-interval` | server | `0` | Reload the envelope keyring at this interval (`0` disables; `SIGHUP` always reloads on Unix) |
+| `-transcode-envelope-key` | server (provider override) | _(repeatable; default: ephemeral)_ | Reasoning-envelope source: `env:VAR`, `file:PATH` (single key or newline-separated keyset), `init-file:PATH` (create once with mode `0600`; hard links when available, otherwise a locked rename), `exec:["/abs/cmd","arg"]` (a no-shell key helper), or `none`. The first key seals, every key verifies. With no source, one server-scoped ephemeral `crypto/rand` key carries reasoning for the process lifetime; a provider section may override or disable it (see [Reasoning envelopes](#reasoning-envelopes--transcode-envelope-key)) |
 | `-transcode-envelope-pad` | server (provider override) | `false` | Pad reasoning envelopes to a length-class bucket (authenticated Padmé padding; hides exact artifact sizes) |
 | `-transcode-envelope-max-age` | server (provider override) | `0` | Maximum accepted envelope age; `0` is unlimited. Older envelopes are lost as `expired` |
 | `-transcode-envelope-max-count` | server (provider override) | `256` | Maximum proxy envelope tokens inspected per request |
@@ -1437,14 +1441,19 @@ the token. Under `-transcode-strict-defaults`, or with
   forwards a client's own credential, the envelope is additionally bound to
   that client, so one client cannot replay another's reasoning (and requests
   missing an inbound credential are refused before any envelope is opened).
-- **Sources:** `env:VAR`, `file:PATH`, `init-file:PATH`, or `none`. The flag is
+- **Sources:** `env:VAR`, `file:PATH`, `init-file:PATH`, `exec:["/abs/cmd","arg"]`, or `none`. The flag is
   server scope; a `--provider` section may repeat it to override the server
   keys or disable them with `none`. `none` cannot be mixed with another source
   in the same scope. Keys must be at least 32 bytes.
 - **Keysets:** a `file:` may hold one key or a newline-separated set. Blank
-  lines and lines starting with `#` are ignored. The first key seals; every key
-  verifies, so an old key keeps opening its conversations while a new one seals.
-- **Creation:** `init-file:PATH` reads the named file, or creates it atomically
+  lines and lines starting with `#` are ignored; each line is `base64:<key>`,
+  `hex:<key>`, or a raw key (at least 32 bytes after decoding). Byte-identical
+  keys deduplicate, and one repeated byte is refused as a placeholder rather
+  than a credential. The first key seals; every key verifies, so an old key
+  keeps opening its conversations while a new one seals. A `SIGHUP` (Unix) or
+  `-transcode-envelope-key-reload-interval` re-reads every source and swaps the
+  fleet-wide keyring atomically; a failed reload keeps the previous one.
+- **Creation:** `init-file:PATH` is created only for a scope an active transcode mapping consumes. It reads the named file, or creates it atomically
   with mode `0600` and a fresh 256-bit key, base64-encoded into the file, when
   it does not exist. Creation writes and syncs a private temporary file, then
   publishes it with a hard link; concurrent starts converge on the first
@@ -1467,6 +1476,24 @@ the token. Under `-transcode-strict-defaults`, or with
   with a 400.
 - **Envelopes never reach an upstream:** conversions open or drop them, and
   native routes scrub them without needing a key.
+- **Reference transport:** `-transcode-envelope-mode reference` replaces the
+  inline envelope with a compact 96-character reference handle whose sealed
+  record lives in the configured store (`memory`, or `redis://`/`rediss://`
+  served by Redis or Valkey). `hybrid` spills only when the encoded inline
+  envelope exceeds `-transcode-envelope-spill-bytes`. The handle is a fixed
+  96 bytes, so per-request growth is linear with a tiny constant rather than
+  zero: a long conversation still accumulates one handle per reasoning block.
+  Records are authenticated ciphertext, so a store compromise yields no
+  plaintext and tampering fails closed. `-transcode-envelope-reference-single-use`
+  deletes a record after its first authorized open; it suits single-hop
+  workflows, because a full-history client that resends an earlier handle
+  loses it by design. A store failure is the named `reference_store_error`
+  loss, never a silent inline fallback (the response continues; a strict
+  policy refuses it). Remember that the store now retains sealed reasoning for
+  `-transcode-envelope-store-ttl` (default 2h): size its persistence, backups,
+  and access controls (Redis RDB/AOF files, volume snapshots) like any other
+  data-retention surface. A carrier the client strips cannot be rescued by
+  either inline or reference handles.
 - **Payload and portability:** sealing adds the base64 envelope to the
   **client** conversation, with up to roughly 1.33 MiB per 1 MiB artifact
   echoed on later turns. That expansion counts against the accepted-request

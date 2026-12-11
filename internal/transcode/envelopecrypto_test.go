@@ -8,9 +8,9 @@ import (
 )
 
 // testRing is one deterministic keyring for the codec tests.
-func testRing(t *testing.T) *EnvelopeKeyring {
+func testRing(t *testing.T) *EnvelopeKeys {
 	t.Helper()
-	ring, err := NewEnvelopeKeyring([]byte("0123456789abcdef0123456789abcdef"))
+	ring, err := NewEnvelopeKeys([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestEnvelopeInlineRoundTrip(t *testing.T) {
 	})
 
 	t.Run("a foreign key never decrypts", func(t *testing.T) {
-		other, err := NewEnvelopeKeyring([]byte("fedcba9876543210fedcba9876543210"))
+		other, err := NewEnvelopeKeys([]byte("fedcba9876543210fedcba9876543210"))
 		if err != nil {
 			t.Fatal(err)
 		}

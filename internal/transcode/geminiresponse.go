@@ -418,10 +418,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 					}
 				}
 				if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
-					if response.Source.GeminiCallSignatures == nil {
-						response.Source.GeminiCallSignatures = make(map[string]string)
-					}
-					response.Source.GeminiCallSignatures[callID] = *part.ThoughtSignature
+					response.Source.GeminiCallSignatures = append(response.Source.GeminiCallSignatures, GeminiCallSignature{
+						CallID: callID, Namespace: namespace, Function: name, Arguments: args, Signature: *part.ThoughtSignature,
+					})
 				}
 			case part.FunctionResponse != nil:
 				return CanonicalResponse{}, report, &UnrepresentableError{

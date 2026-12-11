@@ -282,7 +282,9 @@ func TestGeminiUpstreamStreamFunctionCallStoresSignature(t *testing.T) {
 	if strings.Join(types, ",") != strings.Join(want, ",") {
 		t.Fatalf("types = %v, want %v", types, want)
 	}
-	if got, ok := store.Get("gemini", "call-1"); !ok || got != "sig-abc" {
+	flushPendingSignatures(ctx)
+	key := store.Key("gemini", "call-1", "", "get_weather", json.RawMessage(`{"city":"Paris"}`))
+	if got, ok := store.Get(key); !ok || got != "sig-abc" {
 		t.Fatalf("stored signature = %q, want sig-abc", got)
 	}
 }
@@ -628,8 +630,8 @@ func TestGeminiUpstreamStreamPartGatesDecidedBeforeCommit(t *testing.T) {
 		if len(events) != 0 {
 			t.Fatalf("refused call emitted %v", geminiStreamEventTypes(events))
 		}
-		if got, ok := store.Get("gemini", "call-1"); ok {
-			t.Fatalf("refused call stored signature %q", got)
+		if store.Len() != 0 {
+			t.Fatalf("refused call stored %d signatures", store.Len())
 		}
 	})
 

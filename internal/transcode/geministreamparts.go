@@ -400,7 +400,7 @@ func (s *geminiResponsesStreamState) convertFunctionCall(
 	if part.ThoughtSignature != nil && *part.ThoughtSignature != "" &&
 		s.ctx.GeminiSignatures != nil {
 		s.pendingSignatures = append(s.pendingSignatures, pendingSignature{
-			callID:    callID,
+			key:       s.ctx.GeminiSignatures.Key(s.ctx.GeminiSignatureScope, callID, namespace, name, json.RawMessage(args)),
 			signature: *part.ThoughtSignature,
 		})
 	}

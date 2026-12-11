@@ -105,6 +105,73 @@ func WritePrometheusFleetWithServer(w io.Writer, server *ServerCollector, provid
 			}
 		}
 	}
+	if server != nil {
+		snap := server.Snapshot()
+		if len(snap.KeyringReload) > 0 {
+			results := make([]string, 0, len(snap.KeyringReload))
+			for result := range snap.KeyringReload {
+				results = append(results, result)
+			}
+			sort.Strings(results)
+			for _, result := range results {
+				if !validLabelValues(result) {
+					continue
+				}
+				if _, err := fmt.Fprintf(w,
+					"shaper_envelope_keyring_reload_total{result=\"%s\"} %d\n",
+					escapeLabelValue(result), snap.KeyringReload[result],
+				); err != nil {
+					return err
+				}
+			}
+		}
+		if len(snap.StoreOps) > 0 {
+			keys := make([]string, 0, len(snap.StoreOps))
+			for key := range snap.StoreOps {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				fields := strings.Split(key, "\x00")
+				if len(fields) != 4 || !validLabelValues(fields...) {
+					continue
+				}
+				if _, err := fmt.Fprintf(w,
+					"shaper_reasoning_reference_store_operations_total{scope=\"%s\",backend=\"%s\",op=\"%s\",outcome=\"%s\"} %d\n",
+					escapeLabelValue(fields[0]), escapeLabelValue(fields[1]),
+					escapeLabelValue(fields[2]), escapeLabelValue(fields[3]), snap.StoreOps[key],
+				); err != nil {
+					return err
+				}
+			}
+		}
+		for _, reading := range snap.ReferenceStores {
+			if !validLabelValues(reading.Scope, reading.Backend) {
+				continue
+			}
+			scope := "scope=\"" + escapeLabelValue(reading.Scope) + "\",backend=\"" + escapeLabelValue(reading.Backend) + "\""
+			if reading.Backend == "memory" {
+				if _, err := fmt.Fprintf(w, "shaper_reasoning_reference_store_entries{%s} %d\n", scope, reading.Entries); err != nil {
+					return err
+				}
+				if _, err := fmt.Fprintf(w, "shaper_reasoning_reference_store_bytes{%s} %d\n", scope, reading.Bytes); err != nil {
+					return err
+				}
+				if _, err := fmt.Fprintf(w, "shaper_reasoning_reference_store_evictions_total{%s} %d\n", scope, reading.Evictions); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, err := fmt.Fprintf(w,
+				"shaper_reasoning_reference_store_connections{%s,state=\"idle\"} %d\n", scope, reading.IdleConns); err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(w,
+				"shaper_reasoning_reference_store_connections{%s,state=\"open\"} %d\n", scope, reading.OpenConns); err != nil {
+				return err
+			}
+		}
+	}
 	return WritePrometheusFleet(w, providers)
 }
 

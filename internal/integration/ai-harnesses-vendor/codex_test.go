@@ -33,6 +33,7 @@ func TestCodexHeadless(t *testing.T) {
 		if !strings.Contains(string(requests[0].body(t)), `"model":"wire-codex-responses"`) {
 			t.Errorf("upstream request did not carry the resolved wire model: %s", truncate(string(requests[0].body(t)), 600))
 		}
+		rotateEnvelopeKey(t)
 		beforeResume := len(simRequests(t, "responses-openai-gpt62-strict"))
 		resume := sshRun(t, "codex",
 			`cd /workspace && OPENAI_API_KEY=test-key codex exec resume --last --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox `+codexBase("responses")+` -m model-codex-responses "Continue"`,

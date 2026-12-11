@@ -493,8 +493,10 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		if mappings[i].UpstreamProtocol == transcode.UpstreamGemini {
 			if p.geminiSignatureStore == nil {
 				p.geminiSignatureStore = transcode.NewGeminiSignatureStore(transcode.GeminiSignatureConfig{
-					Capacity: p.TranscodeSignatureCap,
-					TTL:      p.TranscodeSignatureTTL,
+					Capacity:      p.TranscodeSignatureCap,
+					TTL:           p.TranscodeSignatureTTL,
+					MaxTotalBytes: p.TranscodeSignatureMaxBytes,
+					MaxEntryBytes: p.TranscodeSignatureMaxEntry,
 				})
 				log.Printf(
 					"transcode: gemini signature store enabled (capacity %d, ttl %s)",

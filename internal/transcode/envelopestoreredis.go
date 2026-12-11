@@ -1,0 +1,373 @@
+package transcode
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Pure-stdlib RESP client and reference store for Redis/Valkey. No third-party
+// dependency: the wire protocol is small enough to speak directly.
+
+// redisProtoError is a server error reply ("-ERR ...").
+type redisProtoError string
+
+func (e redisProtoError) Error() string { return "redis: " + string(e) }
+
+// RedisReferenceConfig configures one Redis-backed reference store.
+type RedisReferenceConfig struct {
+	// Addr is host:port from the redis:// or rediss:// URL.
+	Addr string
+	// DB is the selected database (the URL path), 0 when absent.
+	DB int
+	// TLS enables rediss://.
+	TLS *tls.Config
+	// User and Password authenticate the connection; User may be empty for
+	// the single-argument AUTH form.
+	User     string
+	Password string
+	// Timeout bounds one operation (default 2s).
+	Timeout time.Duration
+	// OnDialError, when set, observes dial outcomes for diagnostics.
+	OnDialError func(error)
+}
+
+// DefaultReferenceStoreTimeout bounds one Redis operation.
+const DefaultReferenceStoreTimeout = 2 * time.Second
+
+// redisIdlePool bounds idle connections kept for reuse.
+const redisIdlePool = 16
+
+// RedisReferenceStore is the pooled Redis-backed ReasoningReferenceStore.
+type RedisReferenceStore struct {
+	cfg RedisReferenceConfig
+
+	mu     sync.Mutex
+	idle   []net.Conn
+	open   int
+	closed bool
+}
+
+// compareAndDeleteScript atomically deletes a key only when its value matches.
+// It works on Redis 2.6+, Redis 6.0, Redis 8, and Valkey.
+const compareAndDeleteScript = `if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end`
+
+// NewRedisReferenceStore validates the connection with PING and returns the
+// store. A failed validation closes whatever it opened.
+func NewRedisReferenceStore(ctx context.Context, cfg RedisReferenceConfig) (*RedisReferenceStore, error) {
+	if cfg.Addr == "" {
+		return nil, errors.New("redis reference store: missing address")
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = DefaultReferenceStoreTimeout
+	}
+	store := &RedisReferenceStore{cfg: cfg}
+	reply, err := store.do(ctx, "PING")
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("redis reference store: %w", err)
+	}
+	if text, _ := reply.(string); text != "PONG" {
+		_ = store.Close()
+		return nil, fmt.Errorf("redis reference store: unexpected PING reply %v", reply)
+	}
+	return store, nil
+}
+
+// dial opens one authenticated connection.
+func (s *RedisReferenceStore) dial(ctx context.Context) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: s.cfg.Timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", s.cfg.Addr)
+	if err != nil {
+		s.reportDialError(err)
+		return nil, err
+	}
+	if s.cfg.TLS != nil {
+		tlsConn := tls.Client(conn, s.cfg.TLS)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			conn.Close()
+			s.reportDialError(err)
+			return nil, err
+		}
+		conn = tlsConn
+	}
+	reader := bufio.NewReader(conn)
+	if s.cfg.Password != "" {
+		args := []string{"AUTH", s.cfg.Password}
+		if s.cfg.User != "" {
+			args = []string{"AUTH", s.cfg.User, s.cfg.Password}
+		}
+		if _, err := redisRoundTrip(conn, reader, deadline(ctx, s.cfg.Timeout), args...); err != nil {
+			conn.Close()
+			s.reportDialError(err)
+			return nil, fmt.Errorf("AUTH: %w", err)
+		}
+	}
+	if s.cfg.DB != 0 {
+		if _, err := redisRoundTrip(conn, reader, deadline(ctx, s.cfg.Timeout), "SELECT", strconv.Itoa(s.cfg.DB)); err != nil {
+			conn.Close()
+			s.reportDialError(err)
+			return nil, fmt.Errorf("SELECT %d: %w", s.cfg.DB, err)
+		}
+	}
+	return conn, nil
+}
+
+// reportDialError publishes a dial failure when an observer is configured.
+func (s *RedisReferenceStore) reportDialError(err error) {
+	if s.cfg.OnDialError != nil {
+		s.cfg.OnDialError(err)
+	}
+}
+
+// deadline is the earlier of the context deadline and the per-op timeout.
+func deadline(ctx context.Context, timeout time.Duration) time.Time {
+	limit := time.Now().Add(timeout)
+	if ctx != nil {
+		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(limit) {
+			return ctxDeadline
+		}
+	}
+	return limit
+}
+
+// acquire takes a pooled connection or dials a fresh one.
+func (s *RedisReferenceStore) acquire(ctx context.Context) (net.Conn, bool, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, false, errors.New("redis reference store is closed")
+	}
+	if n := len(s.idle); n > 0 {
+		conn := s.idle[n-1]
+		s.idle = s.idle[:n-1]
+		s.mu.Unlock()
+		return conn, true, nil
+	}
+	s.open++
+	s.mu.Unlock()
+	conn, err := s.dial(ctx)
+	if err != nil {
+		s.mu.Lock()
+		s.open--
+		s.mu.Unlock()
+		return nil, false, err
+	}
+	return conn, false, nil
+}
+
+// release returns a healthy connection to the pool or closes it.
+func (s *RedisReferenceStore) release(conn net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || len(s.idle) >= redisIdlePool {
+		conn.Close()
+		s.open--
+		return
+	}
+	s.idle = append(s.idle, conn)
+}
+
+// discard closes a broken connection.
+func (s *RedisReferenceStore) discard(conn net.Conn) {
+	conn.Close()
+	s.mu.Lock()
+	s.open--
+	s.mu.Unlock()
+}
+
+// staleError reports an error that a fresh connection may cure: a pooled
+// socket the server closed while idle.
+func staleError(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) || strings.Contains(err.Error(), "connection reset") ||
+		strings.Contains(err.Error(), "broken pipe")
+}
+
+// do runs one command, retrying once on a fresh connection when a POOLED one
+// turns out to be stale before any reply byte arrived.
+func (s *RedisReferenceStore) do(ctx context.Context, args ...string) (any, error) {
+	for attempt := 0; ; attempt++ {
+		conn, pooled, err := s.acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		reply, err := redisRoundTrip(conn, bufio.NewReader(conn), deadline(ctx, s.cfg.Timeout), args...)
+		if err == nil {
+			s.release(conn)
+			return reply, nil
+		}
+		s.discard(conn)
+		if pooled && attempt == 0 && staleError(err) {
+			continue
+		}
+		return nil, err
+	}
+}
+
+// Put stores one value with a PX expiry.
+func (s *RedisReferenceStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if ttl <= 0 {
+		ttl = DefaultReferenceStoreTTL
+	}
+	millis := ttl.Milliseconds()
+	if millis < 1 {
+		// Redis refuses a zero PX expiry.
+		millis = 1
+	}
+	_, err := s.do(ctx, "SET", key, string(value), "PX", strconv.FormatInt(millis, 10))
+	return err
+}
+
+// Get returns one value, or a clean miss.
+func (s *RedisReferenceStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	reply, err := s.do(ctx, "GET", key)
+	if err != nil {
+		return nil, false, err
+	}
+	switch value := reply.(type) {
+	case nil:
+		return nil, false, nil
+	case string:
+		return []byte(value), true, nil
+	default:
+		return nil, false, fmt.Errorf("redis: unexpected GET reply %T", reply)
+	}
+}
+
+// CompareAndDelete runs the atomic compare-and-delete script.
+func (s *RedisReferenceStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	reply, err := s.do(ctx, "EVAL", compareAndDeleteScript, "1", key, string(expected))
+	if err != nil {
+		return false, err
+	}
+	deleted, ok := reply.(int64)
+	if !ok {
+		return false, fmt.Errorf("redis: unexpected EVAL reply %T", reply)
+	}
+	return deleted == 1, nil
+}
+
+// Stats reports the pooled connection counts. Entry counts live server-side
+// and are never estimated here.
+func (s *RedisReferenceStore) Stats() ReferenceStoreStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return ReferenceStoreStats{IdleConns: len(s.idle), OpenConns: s.open}
+}
+
+// Close closes every pooled connection.
+func (s *RedisReferenceStore) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	for _, conn := range s.idle {
+		conn.Close()
+	}
+	s.open -= len(s.idle)
+	s.idle = nil
+	return nil
+}
+
+// redisRoundTrip writes one command and reads its reply.
+func redisRoundTrip(conn net.Conn, reader *bufio.Reader, deadline time.Time, args ...string) (any, error) {
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	var command strings.Builder
+	fmt.Fprintf(&command, "*%d\r\n", len(args))
+	for _, arg := range args {
+		fmt.Fprintf(&command, "$%d\r\n%s\r\n", len(arg), arg)
+	}
+	if _, err := io.WriteString(conn, command.String()); err != nil {
+		return nil, err
+	}
+	return readRESP(reader)
+}
+
+// Bounds on server-supplied reply shapes: a compromised or corrupt store
+// must not be able to exhaust memory or the stack through the parser.
+const (
+	maxRESPBulkBytes = 64 << 20
+	maxRESPArrayLen  = 1024
+	maxRESPDepth     = 8
+)
+
+// readRESP parses one RESP2/RESP3 reply.
+func readRESP(reader *bufio.Reader) (any, error) {
+	return readRESPDepth(reader, 0)
+}
+
+// readRESPDepth parses one reply at the given nesting depth.
+func readRESPDepth(reader *bufio.Reader, depth int) (any, error) {
+	if depth > maxRESPDepth {
+		return nil, errors.New("redis: reply nested too deeply")
+	}
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	if len(line) < 3 || !strings.HasSuffix(line, "\r\n") {
+		return nil, errors.New("redis: malformed reply line")
+	}
+	payload := line[1 : len(line)-2]
+	switch line[0] {
+	case '+':
+		return payload, nil
+	case '-':
+		return nil, redisProtoError(payload)
+	case ':':
+		return strconv.ParseInt(payload, 10, 64)
+	case '_':
+		return nil, nil
+	case '$':
+		length, err := strconv.Atoi(payload)
+		if err != nil {
+			return nil, errors.New("redis: malformed bulk length")
+		}
+		if length < 0 {
+			return nil, nil
+		}
+		if length > maxRESPBulkBytes {
+			return nil, errors.New("redis: bulk reply too large")
+		}
+		buf := make([]byte, length+2)
+		if _, err := io.ReadFull(reader, buf); err != nil {
+			return nil, err
+		}
+		if buf[length] != '\r' || buf[length+1] != '\n' {
+			return nil, errors.New("redis: bulk string missing its terminator")
+		}
+		return string(buf[:length]), nil
+	case '*':
+		count, err := strconv.Atoi(payload)
+		if err != nil {
+			return nil, errors.New("redis: malformed array length")
+		}
+		if count < 0 {
+			return nil, nil
+		}
+		if count > maxRESPArrayLen {
+			return nil, errors.New("redis: array reply too long")
+		}
+		values := make([]any, 0, count)
+		for range count {
+			value, err := readRESPDepth(reader, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, value)
+		}
+		return values, nil
+	default:
+		return nil, fmt.Errorf("redis: unsupported reply type %q", line[0])
+	}
+}

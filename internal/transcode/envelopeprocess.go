@@ -73,7 +73,7 @@ func decodedEnvelopeLen(token string) int {
 
 // SealInner encodes one inner plaintext (with its optional Padmé padding) and
 // seals it into an inline envelope.
-func (r *EnvelopeKeyring) SealInner(inner EnvelopeInner, extraFlags byte) (string, error) {
+func (r *EnvelopeKeys) SealInner(inner EnvelopeInner, extraFlags byte) (string, error) {
 	plain, err := inner.Encode()
 	if err != nil {
 		return "", err
@@ -84,7 +84,7 @@ func (r *EnvelopeKeyring) SealInner(inner EnvelopeInner, extraFlags byte) (strin
 
 // OpenInner verifies, decrypts, and strictly decodes one inline envelope.
 // Nothing is decoded before the MAC verifies.
-func (r *EnvelopeKeyring) OpenInner(token string, maxEncodedBytes int) (EnvelopeInner, byte, [8]byte, error) {
+func (r *EnvelopeKeys) OpenInner(token string, maxEncodedBytes int) (EnvelopeInner, byte, [8]byte, error) {
 	plain, flags, kid, err := r.OpenInline(token, maxEncodedBytes)
 	if err != nil {
 		return EnvelopeInner{}, flags, kid, err

@@ -16,6 +16,7 @@
 package transcode
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,34 +31,45 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 )
 
+// testSigKey builds a store key for one call id in a scope.
+func testSigKey(scope, callID string) GeminiSignatureKey {
+	return GeminiSignatureKey{Scope: scope, CallID: callID, Function: "f", ArgsSHA256: canonicalArgsSHA256(json.RawMessage(`{}`))}
+}
+
 func TestGeminiSignatureStorePutGet(t *testing.T) {
 	store := NewGeminiSignatureStore(GeminiSignatureConfig{Capacity: 8, TTL: time.Minute})
-	if _, ok := store.Get("prov", "call_1"); ok {
+	if _, ok := store.Get(testSigKey("prov", "call_1")); ok {
 		t.Fatal("empty store returned a signature")
 	}
-	store.Put("prov", "call_1", "sig-1")
-	got, ok := store.Get("prov", "call_1")
+	store.Put(testSigKey("prov", "call_1"), "sig-1")
+	got, ok := store.Get(testSigKey("prov", "call_1"))
 	if !ok || got != "sig-1" {
 		t.Fatalf("Get = %q, %v; want sig-1, true", got, ok)
 	}
-	// Overwrite refreshes.
-	store.Put("prov", "call_1", "sig-2")
-	if got, _ := store.Get("prov", "call_1"); got != "sig-2" {
-		t.Fatalf("after overwrite Get = %q, want sig-2", got)
+}
+
+// TestGeminiSignatureStoreAmbiguousRewrite proves a second distinct signature
+// for one identity is a safe miss, never a guess between histories.
+func TestGeminiSignatureStoreAmbiguousRewrite(t *testing.T) {
+	store := NewGeminiSignatureStore(GeminiSignatureConfig{Capacity: 8, TTL: time.Minute})
+	store.Put(testSigKey("prov", "call_1"), "sig-1")
+	store.Put(testSigKey("prov", "call_1"), "sig-2")
+	if got, ok := store.Get(testSigKey("prov", "call_1")); ok {
+		t.Fatalf("ambiguous entry returned %q", got)
 	}
 }
 
 func TestGeminiSignatureStoreScopeIsolation(t *testing.T) {
 	store := NewGeminiSignatureStore(GeminiSignatureConfig{})
-	store.Put("prov-a", "call_1", "sig-a")
-	store.Put("prov-b", "call_1", "sig-b")
-	if got, ok := store.Get("prov-a", "call_1"); !ok || got != "sig-a" {
+	store.Put(testSigKey("prov-a", "call_1"), "sig-a")
+	store.Put(testSigKey("prov-b", "call_1"), "sig-b")
+	if got, ok := store.Get(testSigKey("prov-a", "call_1")); !ok || got != "sig-a" {
 		t.Fatalf("prov-a = %q, %v; want sig-a, true", got, ok)
 	}
-	if got, ok := store.Get("prov-b", "call_1"); !ok || got != "sig-b" {
+	if got, ok := store.Get(testSigKey("prov-b", "call_1")); !ok || got != "sig-b" {
 		t.Fatalf("prov-b = %q, %v; want sig-b, true", got, ok)
 	}
-	if _, ok := store.Get("prov-c", "call_1"); ok {
+	if _, ok := store.Get(testSigKey("prov-c", "call_1")); ok {
 		t.Fatal("foreign scope returned a signature")
 	}
 }
@@ -66,62 +78,84 @@ func TestGeminiSignatureStoreTTLExpiry(t *testing.T) {
 	store := NewGeminiSignatureStore(GeminiSignatureConfig{Capacity: 8, TTL: time.Minute})
 	now := time.Now()
 	store.now = func() time.Time { return now }
-	store.Put("prov", "call_1", "sig")
-	if _, ok := store.Get("prov", "call_1"); !ok {
+	store.Put(testSigKey("prov", "call_1"), "sig")
+	if _, ok := store.Get(testSigKey("prov", "call_1")); !ok {
 		t.Fatal("fresh signature expired immediately")
 	}
 	now = now.Add(2 * time.Minute)
-	if _, ok := store.Get("prov", "call_1"); ok {
+	if _, ok := store.Get(testSigKey("prov", "call_1")); ok {
 		t.Fatal("expired signature was returned")
 	}
 	// An expired entry is also evicted on the next Put.
-	store.Put("prov", "call_2", "sig2")
+	store.Put(testSigKey("prov", "call_2"), "sig2")
 	if store.Len() != 1 {
 		t.Fatalf("Len = %d, want 1 (expired entry evicted)", store.Len())
 	}
 }
 
+// TestGeminiSignatureStoreMaxAgeClamp proves the effective TTL never outlives
+// the envelope max-age.
+func TestGeminiSignatureStoreMaxAgeClamp(t *testing.T) {
+	store := NewGeminiSignatureStore(GeminiSignatureConfig{TTL: time.Hour, MaxAge: time.Minute})
+	if store.TTL() != time.Minute {
+		t.Fatalf("TTL = %s, want the 1m max-age clamp", store.TTL())
+	}
+	store = NewGeminiSignatureStore(GeminiSignatureConfig{TTL: time.Hour})
+	store.BoundMaxAge(5 * time.Minute)
+	if store.TTL() != 5*time.Minute {
+		t.Fatalf("TTL after BoundMaxAge = %s, want 5m", store.TTL())
+	}
+}
+
 func TestGeminiSignatureStoreCapacityEvictionOrder(t *testing.T) {
 	store := NewGeminiSignatureStore(GeminiSignatureConfig{Capacity: 2, TTL: time.Hour})
-	store.Put("prov", "a", "1")
-	store.Put("prov", "b", "2")
-	store.Put("prov", "c", "3") // evicts a (oldest)
-	if _, ok := store.Get("prov", "a"); ok {
+	store.Put(testSigKey("prov", "a"), "1")
+	store.Put(testSigKey("prov", "b"), "2")
+	store.Put(testSigKey("prov", "c"), "3") // evicts a (oldest)
+	if _, ok := store.Get(testSigKey("prov", "a")); ok {
 		t.Fatal("oldest entry a survived capacity eviction")
 	}
-	if _, ok := store.Get("prov", "b"); !ok {
+	if _, ok := store.Get(testSigKey("prov", "b")); !ok {
 		t.Fatal("entry b was evicted too early")
 	}
-	if _, ok := store.Get("prov", "c"); !ok {
+	if _, ok := store.Get(testSigKey("prov", "c")); !ok {
 		t.Fatal("newest entry c missing")
 	}
-	// Re-putting b does not refresh its insertion order (eviction is
-	// oldest-inserted-first, exactly like the continuity store), so b is
-	// still the oldest and d's insert evicts b, not c.
-	store.Put("prov", "b", "2b")
-	store.Put("prov", "d", "4") // evicts b
-	if _, ok := store.Get("prov", "b"); ok {
+	// Re-putting does not refresh insertion order (eviction is
+	// oldest-inserted-first), so b is still the oldest.
+	store.Put(testSigKey("prov", "b"), "2")
+	store.Put(testSigKey("prov", "d"), "4") // evicts b
+	if _, ok := store.Get(testSigKey("prov", "b")); ok {
 		t.Fatal("oldest entry b survived capacity eviction after re-put")
 	}
-	if _, ok := store.Get("prov", "c"); !ok {
+	if _, ok := store.Get(testSigKey("prov", "c")); !ok {
 		t.Fatal("entry c was evicted instead of the oldest b")
 	}
-	if got, ok := store.Get("prov", "d"); !ok || got != "4" {
+	if got, ok := store.Get(testSigKey("prov", "d")); !ok || got != "4" {
 		t.Fatalf("newest entry d = %q, %v; want 4, true", got, ok)
 	}
 }
 
-func TestGeminiSignatureStoreOversizeAndEmptyNotStored(t *testing.T) {
-	store := NewGeminiSignatureStore(GeminiSignatureConfig{Capacity: 4, TTL: time.Hour})
-	store.Put("prov", "big", string(make([]byte, maxGeminiSignatureBytes+1)))
-	store.Put("prov", "empty", "")
-	store.Put("prov", "", "sig")
-	if store.Len() != 0 {
-		t.Fatalf("Len = %d, want 0 (oversize/empty/empty-id not stored)", store.Len())
+// TestGeminiSignatureStoreByteBounds proves the total and per-entry byte
+// bounds, and that a huge entry is refused rather than stored.
+func TestGeminiSignatureStoreByteBounds(t *testing.T) {
+	store := NewGeminiSignatureStore(GeminiSignatureConfig{Capacity: 10, TTL: time.Hour, MaxTotalBytes: 12, MaxEntryBytes: 10})
+	store.Put(testSigKey("prov", "a"), strings.Repeat("x", 8))
+	store.Put(testSigKey("prov", "b"), strings.Repeat("y", 8)) // evicts a to fit 12 bytes
+	if total := store.MaxTotalBytes(); total != 12 {
+		t.Fatalf("MaxTotalBytes = %d", total)
 	}
-	store.Put("prov", "edge", string(make([]byte, maxGeminiSignatureBytes)))
+	if _, ok := store.Get(testSigKey("prov", "a")); ok {
+		t.Fatal("the byte bound did not evict the oldest entry")
+	}
+	if _, ok := store.Get(testSigKey("prov", "b")); !ok {
+		t.Fatal("the newest entry was evicted")
+	}
+	store.Put(testSigKey("prov", "big"), strings.Repeat("z", 11)) // over the entry bound
+	store.Put(testSigKey("prov", "empty"), "")
+	store.Put(GeminiSignatureKey{Scope: "prov"}, "sig") // empty call id
 	if store.Len() != 1 {
-		t.Fatalf("Len = %d, want 1 (exactly-at-bound signature stored)", store.Len())
+		t.Fatalf("Len = %d, want 1 (oversize/empty/empty-id not stored)", store.Len())
 	}
 }
 
@@ -133,16 +167,22 @@ func TestGeminiSignatureStoreDefaults(t *testing.T) {
 	if store.TTL() != DefaultGeminiSignatureTTL {
 		t.Fatalf("TTL = %s, want %s", store.TTL(), DefaultGeminiSignatureTTL)
 	}
+	if store.MaxTotalBytes() != DefaultGeminiSignatureMaxTotalBytes {
+		t.Fatalf("MaxTotalBytes = %d, want %d", store.MaxTotalBytes(), DefaultGeminiSignatureMaxTotalBytes)
+	}
 }
 
 func TestGeminiSignatureStoreNilSafe(t *testing.T) {
 	var store *GeminiSignatureStore
-	store.Put("prov", "call", "sig") // must not panic
-	if _, ok := store.Get("prov", "call"); ok {
+	store.Put(testSigKey("prov", "call"), "sig") // must not panic
+	if _, ok := store.Get(testSigKey("prov", "call")); ok {
 		t.Fatal("nil store returned a signature")
 	}
 	if store.Len() != 0 || store.Capacity() != 0 || store.TTL() != 0 {
 		t.Fatal("nil store reported non-zero stats")
+	}
+	if scope := store.ExchangeScope("base", ExchangeScope{Principal: "p"}); scope == "" {
+		t.Fatal("nil store derived no exchange scope")
 	}
 }
 
@@ -155,14 +195,34 @@ func TestGeminiSignatureStoreConcurrent(t *testing.T) {
 			defer wg.Done()
 			id := string(rune('a'+i%26)) + "-call"
 			for range 100 {
-				store.Put("prov", id, "sig")
-				_, _ = store.Get("prov", id)
+				store.Put(testSigKey("prov", id), "sig")
+				_, _ = store.Get(testSigKey("prov", id))
 			}
 		}(i)
 	}
 	wg.Wait()
 	if store.Len() > 64 {
 		t.Fatalf("Len = %d exceeds capacity 64", store.Len())
+	}
+}
+
+// TestGeminiSignatureStoreCanonicalArguments proves argument identity is
+// canonical: key order and whitespace do not split a key, while a different
+// value does.
+func TestGeminiSignatureStoreCanonicalArguments(t *testing.T) {
+	store := NewGeminiSignatureStore(GeminiSignatureConfig{})
+	first := store.Key("scope", "call", "ns", "f", json.RawMessage(`{"a":1,"b":2}`))
+	second := store.Key("scope", "call", "ns", "f", json.RawMessage(`{ "b": 2, "a": 1 }`))
+	if first != second {
+		t.Fatalf("canonical keys differ: %+v vs %+v", first, second)
+	}
+	different := store.Key("scope", "call", "ns", "f", json.RawMessage(`{"a":1,"b":3}`))
+	if first == different {
+		t.Fatal("different arguments share a key")
+	}
+	namespaced := store.Key("scope", "call", "other", "f", json.RawMessage(`{"a":1,"b":2}`))
+	if first == namespaced {
+		t.Fatal("different namespaces share a key")
 	}
 }
 
@@ -245,8 +305,10 @@ func TestGeminiSignatureStoreHonorsExchangeScopeIsolation(t *testing.T) {
 				t.Fatalf("signature store len = %d, want 1", store.Len())
 			}
 			for key := range store.entries {
-				if strings.Contains(key, "alice-secret-cred") {
-					t.Fatalf("signature store key contains raw inbound credential: %q", key)
+				for _, field := range []string{key.Scope, key.CallID, key.Namespace, key.Function, key.ArgsSHA256} {
+					if strings.Contains(field, "alice-secret-cred") {
+						t.Fatalf("signature store key contains raw inbound credential: %q", field)
+					}
 				}
 			}
 

@@ -2,6 +2,8 @@ package config
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,14 +15,27 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
+
+// testKey is a deterministic, printable, non-degenerate 32-byte test key.
+func testKey(seed string) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	sum := sha256.Sum256([]byte("test-key\x00" + seed))
+	out := make([]byte, 32)
+	for i := range out {
+		out[i] = alphabet[int(sum[i])%len(alphabet)]
+	}
+	return string(out)
+}
 
 // envelopeFixture builds a single-provider configuration with one transcode
 // mapping and returns the effective mapping codec.
@@ -50,8 +65,8 @@ func writeEnvelopeFile(t *testing.T, name, content string) string {
 }
 
 func TestTranscodeEnvelopeKey(t *testing.T) {
-	good := writeEnvelopeFile(t, "good", strings.Repeat("k", 32)+"\n")
-	keyset := writeEnvelopeFile(t, "keyset", "# rotated keys, first seals\n"+strings.Repeat("a", 32)+"\n\n"+strings.Repeat("b", 32)+"\n")
+	good := writeEnvelopeFile(t, "good", testKey("k")+"\n")
+	keyset := writeEnvelopeFile(t, "keyset", "# rotated keys, first seals\n"+testKey("a")+"\n\n"+testKey("b")+"\n")
 	short := writeEnvelopeFile(t, "short", "secret")
 
 	if _, codec, err := envelopeFixture(t); err != nil || codec == nil || !codec.Ephemeral() || codec.KeyCount() != 1 {
@@ -95,8 +110,8 @@ func TestTranscodeEnvelopeKey(t *testing.T) {
 }
 
 func TestTranscodeEnvelopeKeyScopes(t *testing.T) {
-	serverKey := writeEnvelopeFile(t, "server", strings.Repeat("s", 32)+"\n")
-	providerKey := writeEnvelopeFile(t, "provider", strings.Repeat("p", 32)+"\n")
+	serverKey := writeEnvelopeFile(t, "server", testKey("s")+"\n")
+	providerKey := writeEnvelopeFile(t, "provider", testKey("p")+"\n")
 
 	// Legacy flat mode: the flag is server scope and every provider inherits.
 	flat, err := Parse([]string{
@@ -225,11 +240,11 @@ func TestInitEnvelopeKeyFileCreatesOnce(t *testing.T) {
 
 	// An operator-managed file with wider permissions still opens; startup
 	// warns rather than refusing to run.
-	permissive := writeEnvelopeFile(t, "permissive", strings.Repeat("z", 32)+"\n")
+	permissive := writeEnvelopeFile(t, "permissive", testKey("z")+"\n")
 	if err := os.Chmod(permissive, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if keys, err := initEnvelopeKeyFile(permissive); err != nil || string(keys[0]) != strings.Repeat("z", 32) {
+	if keys, err := initEnvelopeKeyFile(permissive); err != nil || string(keys[0]) != testKey("z") {
 		t.Fatalf("permissive = %v, %v", keys, err)
 	}
 	if runtime.GOOS != "windows" {
@@ -369,7 +384,7 @@ func TestEphemeralEnvelopeAutoWiringAcrossTurns(t *testing.T) {
 }
 
 func TestReasoningEnvelopeStartupModeLog(t *testing.T) {
-	key := strings.Repeat("s", 32)
+	key := testKey("s")
 	keyFile := writeEnvelopeFile(t, "log-key", key+"\n")
 
 	var buf bytes.Buffer
@@ -415,8 +430,8 @@ func TestReasoningEnvelopeStartupModeLog(t *testing.T) {
 func TestMultiProviderSiblingKeysDegradeNotRefuse(t *testing.T) {
 	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
 	envelopePrefix := transcode.EnvelopeEncodedFamily
-	keyA := writeEnvelopeFile(t, "a.key", strings.Repeat("a", 32)+"\n")
-	keyB := writeEnvelopeFile(t, "b.key", strings.Repeat("b", 32)+"\n")
+	keyA := writeEnvelopeFile(t, "a.key", testKey("a")+"\n")
+	keyB := writeEnvelopeFile(t, "b.key", testKey("b")+"\n")
 
 	resolve := func(serverKeys []string, providerKeys map[string]string) *Config {
 		t.Helper()
@@ -551,7 +566,7 @@ func TestSharedEphemeralCodecAcrossProviders(t *testing.T) {
 func TestMixedExplicitAndEphemeralSiblingClassification(t *testing.T) {
 	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
 	envelopePrefix := transcode.EnvelopeEncodedFamily
-	explicitKey := writeEnvelopeFile(t, "explicit.key", strings.Repeat("e", 32)+"\n")
+	explicitKey := writeEnvelopeFile(t, "explicit.key", testKey("e")+"\n")
 
 	cfg, err := Parse([]string{
 		"--provider=explicit", "-upstream", "https://explicit.example", "-prefix", "/explicit",
@@ -721,7 +736,7 @@ func TestEnvelopeInitFileNoPrematureDiskWrites(t *testing.T) {
 // changing key flags and re-resolving without calling Close leaves no stale
 // envelope state behind.
 func TestRepeatedResolveAndValidateWithoutCloseRefreshesEnvelopeState(t *testing.T) {
-	keyFile := writeEnvelopeFile(t, "k", strings.Repeat("k", 32)+"\n")
+	keyFile := writeEnvelopeFile(t, "k", testKey("k")+"\n")
 	cfg, err := Parse([]string{
 		"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a",
 		"-transcode-responses-messages", "-transcode-envelope-key", "file:" + keyFile,
@@ -752,35 +767,45 @@ func TestRepeatedResolveAndValidateWithoutCloseRefreshesEnvelopeState(t *testing
 // cause, leaves no destination file and no temporary residue, and that a later
 // start can still create the key.
 func TestInitEnvelopeKeyFilePublicationFailureLeavesNoDestination(t *testing.T) {
-	for name, cause := range map[string]error{
-		"unsupported": errors.ErrUnsupported,
-		"permission":  fs.ErrPermission,
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "envelope.key")
-			keys, err := initEnvelopeKeyFileWithLink(path, func(oldname, newname string) error {
-				if _, err := os.Stat(newname); !errors.Is(err, fs.ErrNotExist) {
-					t.Fatalf("destination exists before publication: %v", err)
-				}
-				if candidate, err := readEnvelopeKeyFile(oldname); err != nil || len(candidate) != 1 {
-					t.Fatalf("publication source has %d keys: %v", len(candidate), err)
-				}
-				return cause
-			})
-			if !errors.Is(err, cause) || keys != nil {
-				t.Fatalf("init returned %d keys, %v; want publication failure %v", len(keys), err, cause)
-			}
-			entries, err := os.ReadDir(dir)
-			if err != nil || len(entries) != 0 {
-				t.Fatalf("failed publication left a destination or temporary key: %v, %v", entries, err)
-			}
-			keys, err = initEnvelopeKeyFile(path)
-			if err != nil || len(keys) != 1 {
-				t.Fatalf("retry after publication failure returned %d keys: %v", len(keys), err)
-			}
+	// A filesystem without hard links falls back to the locked rename, so the
+	// key is still created. A genuine permission denial propagates, leaving
+	// only the coordination lockfile behind.
+	t.Run("unsupported link falls back to rename", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "envelope.key")
+		keys, err := initEnvelopeKeyFileWithLink(path, func(_, _ string) error {
+			return errors.ErrUnsupported
 		})
-	}
+		if err != nil || len(keys) != 1 {
+			t.Fatalf("init returned %d keys, %v; want the rename fallback to succeed", len(keys), err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("the key file was not published: %v", err)
+		}
+	})
+	t.Run("permission failure propagates", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "envelope.key")
+		keys, err := initEnvelopeKeyFileWithLink(path, func(_, _ string) error {
+			return fs.ErrPermission
+		})
+		if !errors.Is(err, fs.ErrPermission) || keys != nil {
+			t.Fatalf("init returned %d keys, %v; want publication failure %v", len(keys), err, fs.ErrPermission)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.Name() != "envelope.key.lock" {
+				t.Fatalf("failed publication left %q", entry.Name())
+			}
+		}
+		keys, err = initEnvelopeKeyFile(path)
+		if err != nil || len(keys) != 1 {
+			t.Fatalf("retry after publication failure returned %d keys: %v", len(keys), err)
+		}
+	})
 }
 
 // TestInitEnvelopeKeyFilePreservesExistingFile proves an existing file is
@@ -788,7 +813,7 @@ func TestInitEnvelopeKeyFilePublicationFailureLeavesNoDestination(t *testing.T) 
 // any attempt to publish a replacement, and is never modified.
 func TestInitEnvelopeKeyFilePreservesExistingFile(t *testing.T) {
 	for name, content := range map[string]string{
-		"valid": strings.Repeat("k", 32) + "\n",
+		"valid": testKey("k") + "\n",
 		"empty": "",
 		"short": "short\n",
 	} {
@@ -799,7 +824,7 @@ func TestInitEnvelopeKeyFilePreservesExistingFile(t *testing.T) {
 				return errors.ErrUnsupported
 			})
 			if name == "valid" {
-				if err != nil || len(keys) != 1 || string(keys[0]) != strings.Repeat("k", 32) {
+				if err != nil || len(keys) != 1 || string(keys[0]) != testKey("k") {
 					t.Fatalf("existing key was not loaded: count=%d, err=%v", len(keys), err)
 				}
 			} else if err == nil || keys != nil {
@@ -817,7 +842,7 @@ func TestInitEnvelopeKeyFilePreservesExistingFile(t *testing.T) {
 // the publication race to another complete file loads the winner's key and
 // leaves no temporary residue behind.
 func TestInitEnvelopeKeyFileReadsConcurrentWinner(t *testing.T) {
-	want := strings.Repeat("w", 32)
+	want := testKey("w")
 	winner := writeEnvelopeFile(t, "winner.key", want+"\n")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "envelope.key")
@@ -831,8 +856,16 @@ func TestInitEnvelopeKeyFileReadsConcurrentWinner(t *testing.T) {
 		t.Fatalf("concurrent winner was not loaded: count=%d, err=%v", len(keys), err)
 	}
 	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "envelope.key" {
-		t.Fatalf("losing creator left a temporary key: %v, %v", entries, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"envelope.key", "envelope.key.lock"}) {
+		t.Fatalf("losing creator left residue %v, want only the winner and the lock file", names)
 	}
 }
 
@@ -882,5 +915,125 @@ func TestEnvelopeTuningDualFlags(t *testing.T) {
 	}
 	if err := bad.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "-transcode-envelope-max-count") {
 		t.Fatalf("negative max count: error = %v, want it to name the flag", err)
+	}
+}
+
+// TestEnvelopeTransportAndStoreConfig proves the transport mode and store
+// flags reach the codec, and the startup validation rules reject incoherent
+// combinations.
+func TestEnvelopeTransportAndStoreConfig(t *testing.T) {
+	resolve := func(args ...string) (*Config, error) {
+		t.Helper()
+		cfg, err := Parse(append([]string{"-upstream", "https://api.example.com", "-transcode-responses-messages"}, args...))
+		if err != nil {
+			return nil, err
+		}
+		return cfg, cfg.ResolveAndValidate()
+	}
+
+	cfg, err := resolve(
+		"-transcode-envelope-mode", "reference",
+		"-transcode-envelope-store", "memory",
+		"-transcode-envelope-store-ttl", "5m",
+	)
+	if err != nil {
+		t.Fatalf("reference over memory: %v", err)
+	}
+	codec := cfg.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec
+	if codec == nil || codec.Mode != transcode.EnvelopeModeReference || codec.Store == nil {
+		t.Fatalf("codec = %+v, want reference mode over a store", codec)
+	}
+	if codec.StoreTTL != 5*time.Minute {
+		t.Fatalf("store ttl = %v, want 5m", codec.StoreTTL)
+	}
+	// The published snapshot carries the configured codec the handler pins.
+	if published := cfg.keyring.Load().Codecs["example"]; published == nil ||
+		published.Mode != transcode.EnvelopeModeReference || published.Store == nil {
+		t.Fatalf("published codec = %+v, want the configured reference codec", published)
+	}
+
+	if _, err := resolve("-transcode-envelope-mode", "hybrid"); err == nil || !strings.Contains(err.Error(), "-transcode-envelope-store") {
+		t.Fatalf("hybrid without a store: error = %v, want it to name -transcode-envelope-store", err)
+	}
+	if _, err := resolve(
+		"-transcode-envelope-key", "none",
+		"-transcode-envelope-mode", "reference",
+		"-transcode-envelope-store", "memory",
+	); err == nil || !strings.Contains(err.Error(), "-transcode-envelope-key none") {
+		t.Fatalf("reference with no key: error = %v, want a keyless refusal", err)
+	}
+	if _, err := resolve(
+		"-transcode-envelope-mode", "reference",
+		"-transcode-envelope-store", "postgres://db",
+	); err == nil || !strings.Contains(err.Error(), "-transcode-envelope-store") {
+		t.Fatalf("bad store scheme: error = %v", err)
+	}
+	if _, err := resolve("-transcode-envelope-mode", "sideways"); err == nil || !strings.Contains(err.Error(), "-transcode-envelope-mode") {
+		t.Fatalf("bad mode: error = %v", err)
+	}
+	if _, err := resolve("-transcode-envelope-store-timeout=-1s"); err == nil || !strings.Contains(err.Error(), "-transcode-envelope-store-timeout") {
+		t.Fatalf("negative timeout: error = %v", err)
+	}
+}
+
+// TestEnvelopeKeyReload proves a keyring reload swaps the fleet-wide snapshot
+// atomically: keys and generation advance, the sealing key follows the first
+// key, and a corrupt key file retains the previous snapshot.
+func TestEnvelopeKeyReload(t *testing.T) {
+	keyA, keyB := testKey("a"), testKey("b")
+	keyFile := writeEnvelopeFile(t, "reload.key", keyA+"\n")
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.example.com",
+		"-transcode-responses-messages",
+		"-transcode-envelope-key", "file:" + keyFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Providers[0].transcodeMappings[0].Mapping.ReasoningKeyring != cfg.keyring {
+		t.Fatal("the mapping is not wired to the fleet-wide keyring")
+	}
+	initial := cfg.keyring.Load()
+	if initial == nil || initial.Generation != 1 {
+		t.Fatalf("initial snapshot = %+v", initial)
+	}
+	provider := cfg.Providers[0]
+	initialCodec := initial.Codecs[effectiveName(provider)]
+	if initialCodec == nil || initialCodec.KeyCount() != 1 {
+		t.Fatalf("initial codec = %+v", initialCodec)
+	}
+
+	// Rotate: the new file carries [old, new].
+	if err := os.WriteFile(keyFile, []byte(keyA+"\n"+keyB+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.ReloadEnvelopeKeys(context.Background()); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	reloaded := cfg.keyring.Load()
+	if reloaded.Generation != 2 {
+		t.Fatalf("generation = %d, want 2", reloaded.Generation)
+	}
+	reloadedCodec := reloaded.Codecs[effectiveName(provider)]
+	if reloadedCodec == nil || reloadedCodec.KeyCount() != 2 {
+		t.Fatalf("reloaded codec = %+v, want 2 keys", reloadedCodec)
+	}
+	if reloaded.SealKeyID != initial.SealKeyID {
+		t.Fatal("rotation changed the sealing key; the first key seals")
+	}
+
+	// A corrupt file retains the prior snapshot.
+	if err := os.WriteFile(keyFile, []byte("short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.ReloadEnvelopeKeys(context.Background()); err == nil {
+		t.Fatal("a corrupt key file reloaded cleanly")
+	}
+	retained := cfg.keyring.Load()
+	if retained.Generation != 2 || retained.Codecs[effectiveName(provider)].KeyCount() != 2 {
+		t.Fatalf("failed reload changed the snapshot: %+v", retained)
 	}
 }

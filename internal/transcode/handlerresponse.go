@@ -162,8 +162,9 @@ func (h *TranscodeHandler) storeGeminiCallSignatures(context *ExchangeContext, r
 	if context != nil {
 		scope = context.GeminiSignatureScope
 	}
-	for callID, signature := range response.Source.GeminiCallSignatures {
-		h.cfg.GeminiSignatures.Put(scope, callID, signature)
+	for _, call := range response.Source.GeminiCallSignatures {
+		key := h.cfg.GeminiSignatures.Key(scope, call.CallID, call.Namespace, call.Function, call.Arguments)
+		h.cfg.GeminiSignatures.Put(key, call.Signature)
 	}
 }
 

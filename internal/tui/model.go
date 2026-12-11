@@ -98,8 +98,10 @@ type Model struct {
 	scroll        int
 	conc          int
 	snap          metrics.Snapshot
-	startTime     time.Time
-	filterText    string
+	// server holds the latest server-scope counters (keyring reloads).
+	server     metrics.ServerSnapshot
+	startTime  time.Time
+	filterText string
 
 	// styles is the active color/style set. It defaults to the dark palette
 	// (set by NewModelForProviders) and is swapped to the light palette when
@@ -224,10 +226,17 @@ type ProviderMeta struct {
 type ProviderUpdate struct {
 	Index    int
 	Snapshot metrics.Snapshot
+	// Server carries the server-scope counters (keyring reload outcomes) on
+	// the same tick; it is set on one provider's update per tick.
+	Server *metrics.ServerSnapshot
 }
 
 // providerState is the live state kept for a single provider in a dashboard
 // model: its display name, concurrency limit, journal and latest snapshot.
+// server holds the latest server-scope counters, merged into the model from
+// the provider update that carries them.
+type serverState = metrics.ServerSnapshot
+
 type providerState struct {
 	name    string
 	conc    int

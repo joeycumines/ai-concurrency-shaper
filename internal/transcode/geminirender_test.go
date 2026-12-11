@@ -184,8 +184,8 @@ func TestRenderGeminiRequestParallelCallsPlaceholderOnlyFirst(t *testing.T) {
 
 func TestRenderGeminiRequestStoredSignatureRestored(t *testing.T) {
 	store := NewGeminiSignatureStore(GeminiSignatureConfig{Capacity: 8, TTL: time.Hour})
-	store.Put("prov", "call_1", "real-sig")
-	store.Put("prov", "call_2", "real-sig-2")
+	store.Put(store.Key("prov", "call_1", "", "f", json.RawMessage(`{}`)), "real-sig")
+	store.Put(store.Key("prov", "call_2", "", "g", json.RawMessage(`{}`)), "real-sig-2")
 	request := baseUserRequest()
 	// Earlier turn: model call with a stored signature must be restored even
 	// though it is not in the current turn.

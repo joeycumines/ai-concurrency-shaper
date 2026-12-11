@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -34,6 +35,52 @@ type ContinuityStore struct {
 	// scopeKey is process-local random material: the principal/account
 	// digest it derives cannot be reproduced by another process or tenant.
 	scopeKey [32]byte
+	// remote, when set, is the shared Redis backend: chains live there
+	// (sealed) instead of in this process, so replicas resolve each other's
+	// response ids.
+	remote *continuityRemote
+}
+
+// continuityRemote is the Redis-backed chain store.
+type continuityRemote struct {
+	store   ReasoningReferenceStore
+	keyring func() *EnvelopeKeys
+	ttl     time.Duration
+}
+
+// EnableRedis switches the store to the shared Redis backend. Chains are
+// sealed with the provider's keyring, so a store compromise yields no
+// plaintext. It must be called before the store serves requests.
+func (s *ContinuityStore) EnableRedis(store ReasoningReferenceStore, keyring func() *EnvelopeKeys, ttl time.Duration) {
+	if s == nil || store == nil {
+		return
+	}
+	if ttl <= 0 {
+		ttl = s.ttl
+	}
+	s.mu.Lock()
+	s.remote = &continuityRemote{store: store, keyring: keyring, ttl: ttl}
+	s.mu.Unlock()
+}
+
+// ContinuityRedisPrefix namespaces continuity records in a shared database.
+const ContinuityRedisPrefix = "acs:v2:cont:"
+
+// continuityStoreKey addresses one chain in the shared store. Both the scope
+// digest and this key derive from the current sealing key's store key, so a
+// keyring rotation starts a new continuity namespace: chains recorded under a
+// retired key remain until their TTL but are no longer resolved. Keep the
+// sealing key stable while a chain must survive.
+func (r *continuityRemote) storeKey(mappingKey, responseID string) (string, error) {
+	ring := r.keyring()
+	if ring == nil {
+		return "", errEnvelopeUnknownKey
+	}
+	mac := hmac.New(sha256.New, ring.StoreKey())
+	mac.Write([]byte("cont\x00"))
+	mac.Write(lenPrefixed(mappingKey))
+	mac.Write(lenPrefixed(responseID))
+	return ContinuityRedisPrefix + hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 // continuityChain is one retained conversation: the canonical turns that
@@ -101,6 +148,21 @@ func (s *ContinuityStore) ScopeDigest(principal, account string) string {
 	if s == nil {
 		return ""
 	}
+	// The shared Redis backend must derive the same digest on every replica,
+	// so it keys from the shared envelope store key instead of the
+	// process-local one.
+	s.mu.Lock()
+	remote := s.remote
+	s.mu.Unlock()
+	if remote != nil {
+		if ring := remote.keyring(); ring != nil {
+			mac := hmac.New(sha256.New, ring.StoreKey())
+			mac.Write([]byte("cont-scope\x00"))
+			mac.Write(lenPrefixed(principal))
+			mac.Write(lenPrefixed(account))
+			return hex.EncodeToString(mac.Sum(nil))
+		}
+	}
 	h := hmac.New(sha256.New, s.scopeKey[:])
 	h.Write(lenPrefixed(principal))
 	h.Write(lenPrefixed(account))
@@ -133,6 +195,15 @@ func (s *ContinuityStore) RecordEvicted(mappingKey, responseID string, turns []C
 		return 0
 	}
 	s.mu.Lock()
+	if s.remote != nil {
+		remote := s.remote
+		s.mu.Unlock()
+		if err := remote.record(mappingKey, responseID, turns, depth); err != nil {
+			// A store failure degrades to the existing continuity-miss loss.
+			return 0
+		}
+		return 0
+	}
 	defer s.mu.Unlock()
 	key := continuityKey(mappingKey, responseID)
 	if _, ok := s.chains[key]; !ok {
@@ -153,6 +224,11 @@ func (s *ContinuityStore) Resolve(mappingKey, responseID string) (turns []Canoni
 		return nil, 0, false
 	}
 	s.mu.Lock()
+	if s.remote != nil {
+		remote := s.remote
+		s.mu.Unlock()
+		return remote.resolve(mappingKey, responseID)
+	}
 	defer s.mu.Unlock()
 	key := continuityKey(mappingKey, responseID)
 	chain, found := s.chains[key]
@@ -230,6 +306,52 @@ func (s *ContinuityStore) Len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.chains)
+}
+
+// record seals and stores one chain.
+func (r *continuityRemote) record(mappingKey, responseID string, turns []CanonicalTurn, depth int) error {
+	key, err := r.storeKey(mappingKey, responseID)
+	if err != nil {
+		return err
+	}
+	ring := r.keyring()
+	if ring == nil {
+		return errEnvelopeUnknownKey
+	}
+	document, err := EncodeContinuityTurns(turns, depth)
+	if err != nil {
+		return err
+	}
+	stored, err := ring.SealContinuity(document)
+	if err != nil {
+		return err
+	}
+	return r.store.Put(context.Background(), key, stored, r.ttl)
+}
+
+// resolve loads and opens one chain.
+func (r *continuityRemote) resolve(mappingKey, responseID string) ([]CanonicalTurn, int, bool) {
+	key, err := r.storeKey(mappingKey, responseID)
+	if err != nil {
+		return nil, 0, false
+	}
+	stored, ok, err := r.store.Get(context.Background(), key)
+	if err != nil || !ok {
+		return nil, 0, false
+	}
+	ring := r.keyring()
+	if ring == nil {
+		return nil, 0, false
+	}
+	document, err := ring.OpenContinuity(stored)
+	if err != nil {
+		return nil, 0, false
+	}
+	turns, depth, err := DecodeContinuityTurns(document)
+	if err != nil {
+		return nil, 0, false
+	}
+	return turns, depth, true
 }
 
 // resolveContinuityChain resolves a previous_response_id against the store,

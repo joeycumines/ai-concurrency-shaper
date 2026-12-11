@@ -551,3 +551,36 @@ func TestWritePrometheusEnvelopeFamilies(t *testing.T) {
 		}
 	}
 }
+
+// TestWritePrometheusReferenceStoreFamilies proves the reference-store
+// operation counters and Stats-backed gauges are exported.
+func TestWritePrometheusReferenceStoreFamilies(t *testing.T) {
+	server := NewServerCollector()
+	server.IncReferenceStoreOperation("p", "memory", "get", "ok")
+	server.IncReferenceStoreOperation("p", "memory", "put", "error")
+	server.RegisterReferenceStore("p", "memory", func() (int, int64, int64, int, int) {
+		return 3, 120, 1, 0, 0
+	})
+	server.RegisterReferenceStore("p", "redis", func() (int, int64, int64, int, int) {
+		return 0, 0, 0, 2, 5
+	})
+
+	var buf bytes.Buffer
+	if err := WritePrometheusFleetWithServer(&buf, server, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		`shaper_reasoning_reference_store_operations_total{scope="p",backend="memory",op="get",outcome="ok"} 1`,
+		`shaper_reasoning_reference_store_operations_total{scope="p",backend="memory",op="put",outcome="error"} 1`,
+		`shaper_reasoning_reference_store_entries{scope="p",backend="memory"} 3`,
+		`shaper_reasoning_reference_store_bytes{scope="p",backend="memory"} 120`,
+		`shaper_reasoning_reference_store_evictions_total{scope="p",backend="memory"} 1`,
+		`shaper_reasoning_reference_store_connections{scope="p",backend="redis",state="idle"} 2`,
+		`shaper_reasoning_reference_store_connections{scope="p",backend="redis",state="open"} 5`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing line %q in output:\n%s", want, got)
+		}
+	}
+}

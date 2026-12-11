@@ -1,6 +1,8 @@
 package transcode
 
 import (
+	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -73,7 +75,7 @@ var (
 // keyring snapshot: the shared v2 format settings plus the sibling identifiers
 // that only influence loss classification.
 type ReasoningCodec struct {
-	keyring EnvelopeKeyring
+	keyring EnvelopeKeys
 
 	// siblingKids are other providers' configured key identifiers in the same
 	// process. An envelope naming one is a foreign-scope loss, not an
@@ -93,13 +95,21 @@ type ReasoningCodec struct {
 	MaxRequestBytes int
 	// MaxArtifactBytes bounds the decoded payload of one sealed artifact.
 	MaxArtifactBytes int
+
+	// Store, when set, backs reference and hybrid transport. StoreTTL bounds
+	// every stored record; SpillBytes is the hybrid threshold on the encoded
+	// inline size; SingleUse deletes a record after its first authorized open.
+	Store      ReasoningReferenceStore
+	StoreTTL   time.Duration
+	SpillBytes int
+	SingleUse  bool
 }
 
 // NewEphemeralReasoningCodec returns a codec over one fresh 256-bit random key.
 // The key exists only in this process: a restart or another replica cannot open
 // its envelopes, which degrade observably.
 func NewEphemeralReasoningCodec(siblingKeys ...[]byte) (*ReasoningCodec, error) {
-	ring, err := NewEphemeralEnvelopeKeyring()
+	ring, err := NewEphemeralEnvelopeKeys()
 	if err != nil {
 		return nil, err
 	}
@@ -113,14 +123,14 @@ func NewReasoningCodecWithSiblingKeys(siblingKeys [][]byte, keys ...[]byte) (*Re
 }
 
 func newReasoningCodec(siblingKeys [][]byte, keys ...[]byte) (*ReasoningCodec, error) {
-	ring, err := NewEnvelopeKeyring(keys...)
+	ring, err := NewEnvelopeKeys(keys...)
 	if err != nil {
 		return nil, err
 	}
 	return newReasoningCodecFromRing(ring, siblingKeys), nil
 }
 
-func newReasoningCodecFromRing(ring *EnvelopeKeyring, siblingKeys [][]byte) *ReasoningCodec {
+func newReasoningCodecFromRing(ring *EnvelopeKeys, siblingKeys [][]byte) *ReasoningCodec {
 	codec := &ReasoningCodec{
 		keyring:          *ring,
 		Mode:             EnvelopeModeInline,
@@ -134,7 +144,7 @@ func newReasoningCodecFromRing(ring *EnvelopeKeyring, siblingKeys [][]byte) *Rea
 			if len(master) == 0 {
 				continue
 			}
-			sibling, err := NewEnvelopeKeyring(append([]byte(nil), master...))
+			sibling, err := NewEnvelopeKeys(append([]byte(nil), master...))
 			if err != nil {
 				continue
 			}
@@ -172,6 +182,14 @@ func (c *ReasoningCodec) WithSiblingCodecs(siblings ...*ReasoningCodec) *Reasoni
 	out := *c
 	out.siblingKids = kids
 	return &out
+}
+
+// EnvelopeKeys returns the codec's keyring, or nil for a nil codec.
+func (c *ReasoningCodec) EnvelopeKeys() *EnvelopeKeys {
+	if c == nil {
+		return nil
+	}
+	return &c.keyring
 }
 
 // Ephemeral reports whether the codec seals with process-scoped keys.
@@ -240,8 +258,117 @@ func (c *ReasoningCodec) sealUnits(scope ExchangeScope, prefixDigest []byte, uni
 		Padded:       c.Pad,
 		Records:      records,
 	}
-	token, err := c.keyring.SealInner(inner, 0)
-	return token, decoded, err
+	plain, err := inner.Encode()
+	if err != nil {
+		return "", decoded, err
+	}
+	defer clear(plain)
+	inline, err := c.keyring.SealInline(plain, 0)
+	if err != nil {
+		return "", decoded, err
+	}
+	if !c.wantsReference(len(inline)) {
+		return inline, decoded, nil
+	}
+	return c.sealReference(plain, decoded)
+}
+
+// wantsReference reports whether the encoded inline size selects the reference
+// transport for this codec.
+func (c *ReasoningCodec) wantsReference(inlineBytes int) bool {
+	switch c.Mode {
+	case EnvelopeModeReference:
+		return true
+	case EnvelopeModeHybrid:
+		spill := c.SpillBytes
+		if spill <= 0 {
+			spill = DefaultEnvelopeSpillBytes
+		}
+		return inlineBytes > spill
+	default:
+		return false
+	}
+}
+
+// DefaultEnvelopeSpillBytes is the hybrid threshold when none is configured.
+const DefaultEnvelopeSpillBytes = 8192
+
+// sealReference stores one inner plaintext and returns its reference handle.
+// A store failure never falls back to inline: that would defeat the
+// operator's size/retention choice.
+func (c *ReasoningCodec) sealReference(plain []byte, decoded int) (string, int, error) {
+	if c.Store == nil {
+		return "", decoded, fmt.Errorf("%w: no reference store is configured", errEnvelopeStore)
+	}
+	kid := c.keyring.SealingKeyID()
+	handle := make([]byte, EnvelopeHandleSize)
+	if _, err := rand.Read(handle); err != nil {
+		return "", decoded, fmt.Errorf("generate a reference handle: %w", err)
+	}
+	token, err := c.keyring.SealReference(handle, 0)
+	if err != nil {
+		return "", decoded, err
+	}
+	record, err := c.keyring.SealReferenceRecord(kid, handle, plain)
+	if err != nil {
+		return "", decoded, err
+	}
+	storeKey := ReferenceStoreKey(c.keyring.StoreKey(), kid, handle)
+	if err := c.Store.Put(context.Background(), storeKey, record, c.StoreTTL); err != nil {
+		return "", decoded, fmt.Errorf("%w: %v", errEnvelopeStore, err)
+	}
+	return token, decoded, nil
+}
+
+// openReferenceRecord resolves and opens one reference handle for scope. The
+// single-use delete runs only after every scope check passed, so an
+// unauthorized or foreign-scope request can never destroy the owner's entry.
+func (c *ReasoningCodec) openReferenceRecord(scope ExchangeScope, prefixDigest []byte, token string, maxEncoded int) (EnvelopeInner, error) {
+	if c.Store == nil {
+		return EnvelopeInner{}, errEnvelopeStore
+	}
+	handle, flags, kid, err := c.keyring.OpenReference(token, maxEncoded)
+	if err != nil {
+		return EnvelopeInner{}, c.classifyOpenError(err, kid, flags)
+	}
+	key := c.keyring.findKey(kid)
+	if key == nil {
+		return EnvelopeInner{}, errInvalidReasoning
+	}
+	storeKey := ReferenceStoreKey(key.refStoreKey, kid, handle)
+	stored, ok, err := c.Store.Get(context.Background(), storeKey)
+	if err != nil {
+		return EnvelopeInner{}, fmt.Errorf("%w: %v", errEnvelopeStore, err)
+	}
+	if !ok {
+		return EnvelopeInner{}, errEnvelopeReferenceMissing
+	}
+	if maxEncoded > 0 && len(stored) > maxEncoded {
+		return EnvelopeInner{}, errEnvelopeLimitExceeded
+	}
+	plain, err := c.keyring.OpenReferenceRecord(kid, handle, stored)
+	if err != nil {
+		return EnvelopeInner{}, c.classifyOpenError(err, kid, 0)
+	}
+	defer clear(plain)
+	inner, err := DecodeEnvelopeInner(plain)
+	if err != nil {
+		return EnvelopeInner{}, err
+	}
+	if err := inner.CheckScope(scope, key.scopeKey, c.MaxAge, time.Now(), prefixDigest); err != nil {
+		return EnvelopeInner{}, err
+	}
+	if c.SingleUse {
+		deleted, err := c.Store.CompareAndDelete(context.Background(), storeKey, stored)
+		if err != nil {
+			return EnvelopeInner{}, fmt.Errorf("%w: %v", errEnvelopeStore, err)
+		}
+		if !deleted {
+			// Another authorized request consumed it first.
+			return EnvelopeInner{}, errEnvelopeReferenceMissing
+		}
+	}
+	return inner, nil
 }
 
 // openUnits verifies, decrypts, and strictly decodes one envelope for scope.
@@ -255,18 +382,30 @@ func (c *ReasoningCodec) openUnits(scope ExchangeScope, prefixDigest []byte, tok
 			return nil, err
 		}
 	}
-	inner, flags, kid, err := c.keyring.OpenInner(token, maxEncoded)
-	if err != nil {
-		return nil, c.classifyOpenError(err, kid, flags)
-	}
-	// Scope tags are checked with the key that authenticated the envelope, so
-	// a retained key keeps opening its own envelopes across a rotation.
-	key := c.keyring.findKey(kid)
-	if key == nil {
-		return nil, errInvalidReasoning
-	}
-	if err := inner.CheckScope(scope, key.scopeKey, c.MaxAge, time.Now(), prefixDigest); err != nil {
-		return nil, err
+	var inner EnvelopeInner
+	if ClassifyEnvelope(token, maxEncoded) == EnvelopeReference {
+		var err error
+		inner, err = c.openReferenceRecord(scope, prefixDigest, token, maxEncoded)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var flags byte
+		var kid [8]byte
+		var err error
+		inner, flags, kid, err = c.keyring.OpenInner(token, maxEncoded)
+		if err != nil {
+			return nil, c.classifyOpenError(err, kid, flags)
+		}
+		// Scope tags are checked with the key that authenticated the envelope,
+		// so a retained key keeps opening its own envelopes across a rotation.
+		key := c.keyring.findKey(kid)
+		if key == nil {
+			return nil, errInvalidReasoning
+		}
+		if err := inner.CheckScope(scope, key.scopeKey, c.MaxAge, time.Now(), prefixDigest); err != nil {
+			return nil, err
+		}
 	}
 	units := make([]ReplayUnit, 0, len(inner.Records))
 	for _, record := range inner.Records {
@@ -371,8 +510,11 @@ func (c *ExchangeContext) sealReasoningUnits(prefixDigest []byte, units ...Repla
 	token, decoded, err := c.ReasoningCodec.sealUnits(c.reasoningScope(), prefixDigest, units)
 	if err != nil {
 		event := EnvelopeEvent{Op: EnvelopeOpSeal, Outcome: EnvelopeOutcomeReject, Reason: EnvelopeReasonMalformed, Bytes: decoded}
-		if errors.Is(err, errEnvelopeArtifactTooLarge) {
+		switch {
+		case errors.Is(err, errEnvelopeArtifactTooLarge):
 			event = EnvelopeEvent{Op: EnvelopeOpSeal, Outcome: EnvelopeOutcomeMiss, Reason: ReasoningEnvelopeMissSizeLimit, Bytes: decoded}
+		case errors.Is(err, errEnvelopeStore):
+			event = EnvelopeEvent{Op: EnvelopeOpSeal, Outcome: EnvelopeOutcomeMiss, Reason: EnvelopeReasonReferenceStore, Bytes: decoded}
 		}
 		c.observeEnvelope(event)
 		return "", false

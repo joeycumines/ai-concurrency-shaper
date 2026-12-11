@@ -261,6 +261,12 @@ type Mapping struct {
 	// ReasoningGroup; the codec keeps their binding private in the envelope.
 	ReasoningCodec *ReasoningCodec
 
+	// ReasoningKeyring, when set, is the fleet-wide atomically reloadable key
+	// state: the handler pins ReasoningProviderKey's codec once per request.
+	// ReasoningCodec stays the fallback for programmatic callers.
+	ReasoningKeyring     *EnvelopeKeyring
+	ReasoningProviderKey string
+
 	// ReasoningAccountDomain is the explicit account-domain override
 	// (-transcode-envelope-account-domain): when set, the account axis is
 	// "explicit:" + this value instead of one derived from the upstream

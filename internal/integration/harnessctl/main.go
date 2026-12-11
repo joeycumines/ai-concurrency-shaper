@@ -20,6 +20,7 @@ commands:
   promql   -url URL -query EXPR
   sim      <reset|script|requests|events|release|wait-held> [-profile P] [-file F] [-timeout D]
   signal   -process NAME -sig HUP|TERM|INT
+  keygen   print one fresh random envelope key line
 `
 
 func main() {
@@ -45,6 +46,8 @@ func main() {
 		err = runSim(args)
 	case "signal":
 		err = runSignal(args)
+	case "keygen":
+		err = runKeygen(args)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
