@@ -49,6 +49,50 @@ var byokPTYTargets = []byokPTYTarget{
 	},
 }
 
+// runPTYScript drives one interactive session through a PTY and returns the
+// ANSI-stripped transcript.
+func runPTYScript(t *testing.T, service, command string, steps []map[string]any) string {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{"steps": steps})
+	if err != nil {
+		t.Fatalf("marshal script: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "pty.json")
+	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	stdout, ptyErr := runHarnessctlOutput("pty",
+		"-target", service,
+		"-cmd", command,
+		"-script", path,
+		"-timeout", "240s",
+	)
+	if ptyErr != nil {
+		t.Fatalf("pty: %v", ptyErr)
+	}
+	var out struct {
+		Transcript string `json:"transcript"`
+	}
+	if err := json.Unmarshal(stdout, &out); err != nil {
+		t.Fatalf("decode pty output: %v (%s)", err, truncate(string(stdout), 600))
+	}
+	return out.Transcript
+}
+
+// requestBodies decodes every recorded upstream request body of the profile.
+func requestBodies(t *testing.T, profile string) []string {
+	t.Helper()
+	var bodies []string
+	for _, request := range simRequests(t, profile) {
+		body, err := base64.StdEncoding.DecodeString(request.BodyBase64)
+		if err != nil {
+			t.Fatalf("decode recorded request body: %v", err)
+		}
+		bodies = append(bodies, string(body))
+	}
+	return bodies
+}
+
 // TestBYOKPTYFollowUp proves mid-turn steering for the interactive-only
 // targets: while the simulator holds the stream, a follow-up typed into the TUI
 // is delivered to a later upstream request.
@@ -63,7 +107,7 @@ func TestBYOKPTYFollowUp(t *testing.T) {
 				{"text": "more"},
 				{"text": "more"},
 			})
-			script := map[string]any{"steps": []map[string]any{
+			transcript := runPTYScript(t, target.service, target.command, []map[string]any{
 				target.ready,
 				{"sleep": "1s"},
 				{"send": "Tell me a long story"},
@@ -76,47 +120,61 @@ func TestBYOKPTYFollowUp(t *testing.T) {
 				{"ctrlc": true},
 				{"ctrlc": true},
 				{"sleep": "500ms"},
-			}}
-			encoded, err := json.Marshal(script)
-			if err != nil {
-				t.Fatalf("marshal script: %v", err)
-			}
-			path := filepath.Join(t.TempDir(), "pty.json")
-			if err := os.WriteFile(path, encoded, 0o600); err != nil {
-				t.Fatalf("write script: %v", err)
-			}
-			stdout, ptyErr := runHarnessctlOutput("pty",
-				"-target", target.service,
-				"-cmd", target.command,
-				"-script", path,
-				"-timeout", "240s",
-			)
+			})
 			sshRun(t, target.service, target.cleanup, 30*time.Second)
-			if ptyErr != nil {
-				t.Fatalf("pty: %v", ptyErr)
-			}
-			var transcript struct {
-				Transcript string `json:"transcript"`
-			}
-			if err := json.Unmarshal(stdout, &transcript); err != nil {
-				t.Fatalf("decode pty output: %v (%s)", err, truncate(string(stdout), 600))
-			}
-			requests := simRequests(t, target.profile)
+			bodies := requestBodies(t, target.profile)
 			delivered := false
-			for _, request := range requests[1:] {
-				body, err := base64.StdEncoding.DecodeString(request.BodyBase64)
-				if err != nil {
-					t.Fatalf("decode recorded request body: %v", err)
-				}
-				if strings.Contains(string(body), "make it shorter") {
+			for _, body := range bodies[1:] {
+				if strings.Contains(body, "make it shorter") {
 					delivered = true
 					break
 				}
 			}
 			if !delivered {
 				t.Errorf("no upstream request after the first carries the mid-turn follow-up (%d requests; transcript %s)",
-					len(requests), truncate(transcript.Transcript, 1200))
+					len(bodies), truncate(transcript, 1200))
 			}
 		})
+	}
+}
+
+// TestBYOKModelSwitch proves pi switches models mid-session: Ctrl+P moves the
+// session from its Messages mount to its Gemini mount, and each prompt reaches
+// the upstream of the model that was selected when it was sent.
+func TestBYOKModelSwitch(t *testing.T) {
+	simReset(t)
+	for _, profile := range []string{"gemini-gc-strict-v4", "anthropic-fable-strict"} {
+		simScript(t, profile, []map[string]any{
+			{"text": "first answer"},
+			{"text": "second answer"},
+			{"text": "third answer"},
+		})
+	}
+	runPTYScript(t, "pi", `cd /workspace && pi --offline --no-approve --models "pi-messages/*,pi-gemini/*" --provider pi-messages --model model-pi-gemini`, []map[string]any{
+		{"sleep": "2s"},
+		{"send": "Say hello"},
+		{"send": "\r"},
+		{"sleep": "3s"},
+		{"send": "\u0010"}, // Ctrl+P cycles the enabled models.
+		{"sleep": "2s"},
+		{"send": "Say hello again"},
+		{"send": "\r"},
+		{"sleep": "4s"},
+		{"ctrlc": true},
+		{"ctrlc": true},
+		{"sleep": "500ms"},
+	})
+	sshRun(t, "pi", `pkill -KILL -f "model-pi-" || true`, 30*time.Second)
+
+	first := requestBodies(t, "gemini-gc-strict-v4")
+	second := requestBodies(t, "anthropic-fable-strict")
+	if len(first) == 0 || len(second) == 0 {
+		t.Fatalf("both mounts must serve one prompt each after the switch (gemini %d, messages %d)", len(first), len(second))
+	}
+	if !strings.Contains(first[0], "Say hello") {
+		t.Errorf("the first prompt did not reach the initial mount")
+	}
+	if !strings.Contains(second[0], "Say hello again") {
+		t.Errorf("the post-switch prompt did not reach the switched mount")
 	}
 }
