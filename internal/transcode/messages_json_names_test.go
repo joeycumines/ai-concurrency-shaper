@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"bytes"
+	"encoding/json"
 	"testing"
 )
 
@@ -36,5 +37,58 @@ func TestMessagesResponseCaseDistinctToolArgumentsSurvive(t *testing.T) {
 	}
 	if !bytes.Contains(encoded, []byte(`"args":{"PATH":"/usr/bin","Path":"/tmp"}`)) {
 		t.Fatalf("case-distinct tool arguments changed: %s", encoded)
+	}
+}
+
+// TestRenderMessagesDeterministicPrefix proves equal canonical input renders
+// byte-identical Messages JSON regardless of map insertion order, so a
+// replayed prefix never drifts (prompt caching depends on it).
+func TestRenderMessagesDeterministicPrefix(t *testing.T) {
+	render := func(metadata map[string]string) string {
+		request := baseUserRequest()
+		limit := 64
+		request.MaxOutputTokens = &limit
+		request.Metadata = metadata
+		context := testExchangeContext()
+		context.LossPolicy = allLossesPolicy()
+		body, _, err := RenderMessagesRequest(request, context)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	first := render(map[string]string{"b": "2", "a": "1"})
+	second := render(map[string]string{"a": "1", "b": "2"})
+	if first != second {
+		t.Fatalf("rendering depends on map order:\n%s\n%s", first, second)
+	}
+	// Appending one turn keeps the earlier messages byte-identical.
+	longer := baseUserRequest()
+	limit := 64
+	longer.MaxOutputTokens = &limit
+	longer.Metadata = map[string]string{"a": "1", "b": "2"}
+	longer.Turns = append(longer.Turns, CanonicalTurn{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "second"}}})
+	longContext := testExchangeContext()
+	longContext.LossPolicy = allLossesPolicy()
+	longBody, _, err := RenderMessagesRequest(longer, longContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shortDoc, longDoc struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(first), &shortDoc); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(longBody, &longDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(shortDoc.Messages) == 0 || len(longDoc.Messages) <= len(shortDoc.Messages) {
+		t.Fatalf("unexpected message counts: %d then %d", len(shortDoc.Messages), len(longDoc.Messages))
+	}
+	for i := range shortDoc.Messages {
+		if string(shortDoc.Messages[i]) != string(longDoc.Messages[i]) {
+			t.Fatalf("message %d differs between renders:\n%s\n%s", i, shortDoc.Messages[i], longDoc.Messages[i])
+		}
 	}
 }

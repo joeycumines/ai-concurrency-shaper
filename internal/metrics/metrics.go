@@ -114,6 +114,9 @@ type Collector struct {
 	// set the transcoder reports.
 	envelopeMu     sync.Mutex
 	envelopeMisses map[string]int64
+	// transformations counts upstream reasoning transformations by
+	// dialect and reason.
+	transformations map[string]int64
 
 	// Envelope operations by {op,outcome}, rejections by reason, native
 	// scrubs by kind, and one bytes histogram per op. envelopeMu guards all
@@ -280,6 +283,20 @@ func (c *Collector) ObserveEnvelope(op, outcome, reason string, size int) {
 		}
 	}
 	histogram.Counts[len(EnvelopeBytesBuckets)]++
+}
+
+// IncReasoningTransformation records one reasoning transformation an upstream
+// applied to a replayed input, by dialect and closed reason.
+func (c *Collector) IncReasoningTransformation(dialect, reason string) {
+	if dialect == "" || reason == "" {
+		return
+	}
+	c.envelopeMu.Lock()
+	if c.transformations == nil {
+		c.transformations = make(map[string]int64)
+	}
+	c.transformations[dialect+"\x00"+reason]++
+	c.envelopeMu.Unlock()
 }
 
 // IncNativeScrubbed records one proxy-owned reasoning value scrubbed from a
@@ -652,6 +669,7 @@ func (c *Collector) Reset() {
 	c.envelopeRejections = nil
 	c.nativeScrubbed = nil
 	c.envelopeBytes = nil
+	c.transformations = nil
 	c.envelopeMu.Unlock()
 	c.principalMu.Lock()
 	c.principalAuthRejections = nil
@@ -727,6 +745,10 @@ func (c *Collector) Snapshot() Snapshot {
 	if len(c.nativeScrubbed) > 0 {
 		s.NativeScrubbed = make(map[string]int64, len(c.nativeScrubbed))
 		maps.Copy(s.NativeScrubbed, c.nativeScrubbed)
+	}
+	if len(c.transformations) > 0 {
+		s.ReasoningTransformations = make(map[string]int64, len(c.transformations))
+		maps.Copy(s.ReasoningTransformations, c.transformations)
 	}
 	if len(c.envelopeBytes) > 0 {
 		s.EnvelopeBytes = make(map[string]*EnvelopeByteHistogram, len(c.envelopeBytes))
@@ -825,6 +847,9 @@ type Snapshot struct {
 	NativeScrubbed map[string]int64
 	// EnvelopeBytes holds one envelope-size histogram per operation.
 	EnvelopeBytes map[string]*EnvelopeByteHistogram
+	// ReasoningTransformations counts upstream reasoning transformations,
+	// keyed as "dialect\x00reason".
+	ReasoningTransformations map[string]int64
 }
 
 // CBStats is a snapshot of circuit breaker state for the TUI.

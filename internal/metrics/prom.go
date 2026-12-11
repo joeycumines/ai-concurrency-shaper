@@ -388,6 +388,29 @@ func WritePrometheusFleet(w io.Writer, providers []ProviderSnapshot) error {
 	if len(envelopeBytesLines) > 0 {
 		families = append(families, envelopeBytesLines)
 	}
+	// Upstream reasoning transformations by dialect and reason.
+	var transformationLines []string
+	for i, p := range providers {
+		snap := &p.Snapshot
+		keys := make([]string, 0, len(snap.ReasoningTransformations))
+		for key := range snap.ReasoningTransformations {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			dialect, reason, ok := strings.Cut(key, "\x00")
+			if !ok || !validLabelValues(labels[i], dialect, reason) {
+				continue
+			}
+			transformationLines = append(transformationLines, fmt.Sprintf(
+				"shaper_upstream_reasoning_transformations_total{%s,dialect=\"%s\",reason=\"%s\"} %d\n",
+				labels[i], escapeLabelValue(dialect), escapeLabelValue(reason), snap.ReasoningTransformations[key],
+			))
+		}
+	}
+	if len(transformationLines) > 0 {
+		families = append(families, transformationLines)
+	}
 	// Principal-gate refusals by mode and reason.
 	var principalLines []string
 	for i, p := range providers {

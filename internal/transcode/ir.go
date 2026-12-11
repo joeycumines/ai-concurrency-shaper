@@ -390,6 +390,9 @@ type ExchangeContext struct {
 	// prefix binding is enabled: the request history preceding the position
 	// the artifact will occupy on replay.
 	sealPrefixDigest []byte
+	// transformationObserved, when set, receives one event per upstream
+	// reasoning transformation.
+	transformationObserved func(dialect, reason string)
 	// AnthropicThinkingCascade is the provider's -transcode-anthropic-thinking-cascade
 	// policy (prune-prefix, drop-all, or none) applied to a Messages target.
 	AnthropicThinkingCascade string

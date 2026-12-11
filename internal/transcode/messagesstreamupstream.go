@@ -212,6 +212,9 @@ func (s *anthropicUpstreamResponsesStreamState) messageStart(
 			errors.New("anthropic message_start has no message"),
 		)
 	}
+	if err := noteUpstreamTransformations(s.ctx, &s.report, TransformationDialectMessages, "message_start.input_transformations", event.Message.InputTransformations); err != nil {
+		return nil, err
+	}
 	if len(event.Message.Content) > 0 {
 		return nil, s.wireError(errors.New("anthropic message_start carries content; content must arrive through content_block events"))
 	}

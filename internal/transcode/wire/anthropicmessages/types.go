@@ -267,6 +267,9 @@ const (
 	StopReasonToolUse      StopReason = "tool_use"
 	StopReasonPauseTurn    StopReason = "pause_turn"
 	StopReasonRefusal      StopReason = "refusal"
+	// StopReasonCompaction ends a turn whose output is a server-side
+	// compaction block.
+	StopReasonCompaction StopReason = "compaction"
 )
 
 // StopDetails carries the refusal stop details of a response.
@@ -321,6 +324,9 @@ type Response struct {
 	StopSequence *string        `json:"stop_sequence"`
 	Usage        *Usage         `json:"usage,omitempty"`
 	StopDetails  *StopDetails   `json:"stop_details,omitempty"`
+	// InputTransformations is the upstream envelope extension reporting what
+	// it changed about replayed input. It is parsed tolerantly, never refused.
+	InputTransformations json.RawMessage `json:"input_transformations,omitempty"`
 }
 
 // Request is an Anthropic messages API request (the pinned subset the

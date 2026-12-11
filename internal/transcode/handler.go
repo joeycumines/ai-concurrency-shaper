@@ -553,6 +553,10 @@ type HandlerConfig struct {
 	// records are unredacted: treat the directory as secret-bearing.
 	FlowLogDir string
 
+	// TransformationObserver, when non-nil, receives one event per upstream
+	// reasoning transformation (dialect and closed reason).
+	TransformationObserver func(dialect, reason string)
+
 	// EnvelopeObserver, when non-nil, receives one event per reasoning
 	// envelope operation, backing the per-provider operations, misses,
 	// rejections, and bytes metrics. The per-request loss record is

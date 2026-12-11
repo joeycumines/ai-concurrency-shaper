@@ -54,6 +54,9 @@ type Response struct {
 	User               *string    `json:"user,omitempty"`
 	ServiceTier        *string    `json:"service_tier,omitempty"`
 	Usage              *Usage     `json:"usage,omitempty"`
+	// InputTransformations is the upstream envelope extension reporting what
+	// it changed about replayed input. It is parsed tolerantly, never refused.
+	InputTransformations json.RawMessage `json:"input_transformations,omitempty"`
 }
 
 // Validate checks the required envelope fields. Missing required fields are

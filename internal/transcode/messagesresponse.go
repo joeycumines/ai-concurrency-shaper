@@ -48,6 +48,20 @@ func decodeMessagesResponse(body []byte, context *ExchangeContext) (CanonicalRes
 	if err != nil {
 		return CanonicalResponse{}, report, err
 	}
+	if err := noteUpstreamTransformations(context, &report, TransformationDialectMessages, "input_transformations", resp.InputTransformations); err != nil {
+		return CanonicalResponse{}, report, err
+	}
+	if resp.StopReason != nil && *resp.StopReason == anthropicmessages.StopReasonCompaction {
+		// A compaction turn is a normal completed terminal for the client;
+		// the Note is what says the upstream's turn ended in compaction.
+		if err := report.Note(
+			FeatureAuthenticatedThinking,
+			"stop_reason",
+			"anthropic_compaction_stop",
+		); err != nil {
+			return CanonicalResponse{}, report, err
+		}
+	}
 	items, err := messagesItems(resp.Content, context, &report)
 	if err != nil {
 		return CanonicalResponse{}, report, err
@@ -109,6 +123,8 @@ func messagesStop(resp anthropicmessages.Response) (
 		// A filtered response is incomplete with reason content_filter, as
 		// the streaming decode and the Gemini decode represent it.
 		return CanonicalResponseIncomplete, CanonicalStop{Reason: CanonicalStopRefusal}, "content_filter", nil
+	case anthropicmessages.StopReasonCompaction:
+		return CanonicalResponseCompleted, CanonicalStop{Reason: CanonicalStopEndTurn}, "", nil
 	case anthropicmessages.StopReasonPauseTurn:
 		return "", CanonicalStop{}, "", &UnrepresentableError{
 			Protocol: "messages",
@@ -184,6 +200,26 @@ func messagesItems(
 			if sealed != nil {
 				items = append(items, sealed)
 			}
+
+		case anthropicmessages.ContentBlockTypeCompaction:
+			message = nil
+			raw, err := json.Marshal(block)
+			if err != nil {
+				return nil, err
+			}
+			token, ok := context.sealReasoning(reasoningAnthropicCompaction, raw)
+			if !ok {
+				if err := report.Lose(policy, FeatureAuthenticatedThinking, path,
+					"the provider's compaction block cannot be reproduced for this client"); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			item, err := canonicalSealedReasoning(context.IDs, token)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, item)
 
 		case anthropicmessages.ContentBlockTypeMCPToolListing:
 			// The MCP connector's fetched tool list (mcp-client-2026-09-15): a

@@ -1,8 +1,12 @@
 package transcode
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 )
 
 func decodeMessagesBody(t *testing.T, body string, policy LossPolicy) (CanonicalResponse, ConversionReport, error) {
@@ -165,3 +169,95 @@ func TestDecodeMessagesResponseThinkingNeedsApproval(t *testing.T) {
 // geminiMessagesBody is the Gemini generateContent request used by the
 // Gemini-client-over-Messages handler tests (messagesstreamupstream_test.go).
 const geminiMessagesBody = `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":64}}`
+
+// TestDecodeMessagesResponseCompactionSeals proves a server-side compaction
+// block is sealed into a reasoning carrier (JSON null content preserved) and
+// restores bit-exactly for a Messages upstream.
+func TestDecodeMessagesResponseCompactionSeals(t *testing.T) {
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",` +
+		`"content":[{"type":"compaction","content":null,"encrypted_content":"opaque-encrypted","signature":"opaque-signature"}],` +
+		`"stop_reason":"compaction","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}`
+	codec := mustEphemeralCodec(t)
+	context := testExchangeContext()
+	context.ReasoningCodec = codec
+	response, report, err := decodeMessagesResponse([]byte(body), context)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if response.Status != CanonicalResponseCompleted || response.Stop.Reason != CanonicalStopEndTurn {
+		t.Fatalf("status %q stop %+v, want a normal completed terminal", response.Status, response.Stop)
+	}
+	var token string
+	for _, item := range response.Items {
+		if reasoning, ok := item.(*CanonicalReasoningItem); ok {
+			var carrier struct {
+				EncryptedContent string `json:"encrypted_content"`
+			}
+			if err := json.Unmarshal(reasoning.Raw, &carrier); err == nil {
+				token = carrier.EncryptedContent
+			}
+		}
+	}
+	if token == "" {
+		t.Fatalf("no sealed carrier in %+v", response.Items)
+	}
+	family, data, err := openArtifact(t, codec, ExchangeScope{}, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if family != reasoningAnthropicCompaction {
+		t.Fatalf("family = %q, want the compaction family", family)
+	}
+	var block struct {
+		Content          json.RawMessage `json:"content"`
+		EncryptedContent *string         `json:"encrypted_content"`
+		Signature        *string         `json:"signature"`
+	}
+	if err := json.Unmarshal(data, &block); err != nil {
+		t.Fatal(err)
+	}
+	if string(block.Content) != "null" {
+		t.Fatalf("content = %q, want JSON null preserved (never coerced to an empty string)", block.Content)
+	}
+	if block.EncryptedContent == nil || *block.EncryptedContent != "opaque-encrypted" ||
+		block.Signature == nil || *block.Signature != "opaque-signature" {
+		t.Fatalf("block = %+v", block)
+	}
+	noted := false
+	for _, loss := range report.Losses {
+		noted = noted || loss.Detail == "anthropic_compaction_stop"
+	}
+	if !noted {
+		t.Fatalf("no compaction stop note: %+v", report.Losses)
+	}
+}
+
+// TestDecodeMessagesResponseInputTransformations proves the upstream
+// input_transformations extension becomes one metric increment and one
+// structured Note per entry, with unknown reasons folded into "other".
+func TestDecodeMessagesResponseInputTransformations(t *testing.T) {
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",` +
+		`"content":[{"type":"text","text":"a"}],` +
+		`"input_transformations":[{"reason":"prefix_binding_mismatch"},{"reason":"brand_new"},{"note":"no reason"}],` +
+		`"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}`
+	context := testExchangeContext()
+	collector := metrics.NewCollector()
+	context.transformationObserved = collector.IncReasoningTransformation
+	_, report, err := decodeMessagesResponse([]byte(body), context)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	counts := collector.Snapshot().ReasoningTransformations
+	if counts["messages\x00prefix_binding_mismatch"] != 1 || counts["messages\x00other"] != 2 {
+		t.Fatalf("transformations = %+v, want one known and two other", counts)
+	}
+	notes := 0
+	for _, loss := range report.Losses {
+		if strings.Contains(loss.Detail, "upstream_reasoning_transformation:") {
+			notes++
+		}
+	}
+	if notes != 3 {
+		t.Fatalf("notes = %d, want 3: %+v", notes, report.Losses)
+	}
+}

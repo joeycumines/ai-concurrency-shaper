@@ -541,6 +541,20 @@ func anthropicContentToCanonical(
 				raw,
 			)
 
+		case AnthropicContentBlockTypeCompaction:
+			// A compaction block the proxy sealed carries its envelope in the
+			// signature; a native (non-proxy) one is a vendor artifact that
+			// only a Messages target could carry.
+			if block.Signature != nil && isReasoningEnvelope(*block.Signature) {
+				parts = append(parts, CanonicalReasoning{Token: *block.Signature})
+				continue
+			}
+			raw, err := json.Marshal(block)
+			if err != nil {
+				return nil, fmt.Errorf("content block %d: %w", i, err)
+			}
+			artifacts.AnthropicThinkingBlocks = append(artifacts.AnthropicThinkingBlocks, raw)
+
 		case AnthropicContentBlockTypeMCPToolUse:
 			// MCP tools are client-side tools under a server spelling:
 			// the fields are identical to tool_use, so the mapping is 1:1

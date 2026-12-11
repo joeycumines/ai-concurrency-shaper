@@ -1,10 +1,12 @@
 package transcode
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/anthropicmessages"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminiinteractions"
 )
 
@@ -19,6 +21,9 @@ const (
 	reasoningGeminiPart      reasoningFamily = "gemini_part"      // a signed content part
 	reasoningGeminiCall      reasoningFamily = "gemini_call"      // the signature of one function call
 	reasoningInteractionStep reasoningFamily = "interaction_step" // a signed thought step
+	// reasoningAnthropicCompaction is a server-side compaction block: an
+	// Anthropic artifact a later turn replays.
+	reasoningAnthropicCompaction reasoningFamily = "anthropic_compaction"
 )
 
 // geminiSignature is the artifact of a signed Gemini part or call.
@@ -122,6 +127,31 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			}
 		}
 		unit.setField(1, tag, raw)
+
+	case reasoningAnthropicCompaction:
+		var block anthropicmessages.ContentBlock
+		if err := json.Unmarshal(data, &block); err != nil {
+			return unit, fmt.Errorf("anthropic compaction block: %w", err)
+		}
+		unit.Kind = ReplayAnthropicCompaction
+		unit.Anchor.CompactionMode = "server"
+		// An absent content member encodes JSON null; it is never coerced to
+		// the empty string.
+		if trimmed := bytes.TrimSpace(block.CompactionContent); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			var content string
+			if err := json.Unmarshal(trimmed, &content); err != nil {
+				return unit, fmt.Errorf("anthropic compaction content: %w", err)
+			}
+			unit.setField(1, EnvelopeEncodingUTF8, []byte(content))
+		}
+		if block.EncryptedContent != nil {
+			tag, raw := UnpackOpaqueString(*block.EncryptedContent)
+			unit.setField(2, tag, raw)
+		}
+		if block.Signature != nil {
+			tag, raw := UnpackOpaqueString(*block.Signature)
+			unit.setField(3, tag, raw)
+		}
 
 	case reasoningInteractionStep:
 		var step struct {
@@ -263,6 +293,30 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 			return nil, "", nil, packErr
 		}
 		return nil, "", &geminiCallSignature{CallID: unit.Anchor.CallID, Signature: packed}, nil
+
+	case ReplayAnthropicCompaction:
+		block := map[string]any{"type": "compaction"}
+		if content, _ := unit.field(1); content != nil {
+			block["content"] = string(content)
+		} else {
+			block["content"] = nil
+		}
+		if encrypted, tag := unit.field(2); encrypted != nil {
+			packed, packErr := PackOpaqueString(tag, encrypted)
+			if packErr != nil {
+				return nil, "", nil, packErr
+			}
+			block["encrypted_content"] = packed
+		}
+		if signature, tag := unit.field(3); signature != nil {
+			packed, packErr := PackOpaqueString(tag, signature)
+			if packErr != nil {
+				return nil, "", nil, packErr
+			}
+			block["signature"] = packed
+		}
+		encoded, err := json.Marshal(block)
+		return encoded, reasoningAnthropicCompaction, nil, err
 
 	case ReplayInteractionsThoughtStep:
 		signature, tag := unit.field(1)
