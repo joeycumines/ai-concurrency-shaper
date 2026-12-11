@@ -15,6 +15,7 @@ ARG BUN_INSTALL_VERSION=latest
 # libgcc/libstdc++ are required by the musl-linked Bun binary.
 RUN set -eu; \
     apk upgrade --no-cache --no-progress --no-interactive; \
+    chmod 1777 /tmp; \
     apk add --no-cache --no-progress --no-interactive \
         bash \
         ca-certificates \
@@ -148,6 +149,7 @@ ENV BUN_INSTALL=/usr/local/bun \
     PATH="/usr/local/bun/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 RUN set -eu; \
+    chmod 1777 /tmp; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -464,7 +466,21 @@ ARG CLINE_VERSION=3.0.76
 RUN set -eu; \
     bun-install --bun --trust cline -p "cline@${CLINE_VERSION}"; \
     chmod -R a+rX /usr/local/bun /usr/local/bin /usr/local/lib/node_modules; \
+    mkdir -p /home/agent/.cline-gemini/data/settings /home/agent/.cline-interactions/data/settings /home/agent/.cline-chat/data/settings; \
+    chown -R agent:agent /home/agent/.cline-gemini /home/agent/.cline-interactions /home/agent/.cline-chat; \
     cline --version
+# One isolated config directory per direction: the anthropic provider accepts
+# a base URL only in providers.json (the CLI refuses -b for it), and its SDK
+# appends /messages to a base URL that ends in /v1.
+COPY --chown=agent:agent --chmod=0600 <<'CLINE_GEMINI_EOF' /home/agent/.cline-gemini/data/settings/providers.json
+{"version": 1, "lastUsedProvider": "anthropic", "modes": {}, "providers": {"anthropic": {"settings": {"provider": "anthropic", "apiKey": "test-key", "model": "model-cline-gemini", "baseUrl": "http://shaper:8080/cline-gemini/v1"}, "updatedAt": "2026-12-11T00:00:00.000Z", "tokenSource": "manual"}}}
+CLINE_GEMINI_EOF
+COPY --chown=agent:agent --chmod=0600 <<'CLINE_INTERACTIONS_EOF' /home/agent/.cline-interactions/data/settings/providers.json
+{"version": 1, "lastUsedProvider": "anthropic", "modes": {}, "providers": {"anthropic": {"settings": {"provider": "anthropic", "apiKey": "test-key", "model": "model-cline-interactions", "baseUrl": "http://shaper:8080/cline-interactions/v1"}, "updatedAt": "2026-12-11T00:00:00.000Z", "tokenSource": "manual"}}}
+CLINE_INTERACTIONS_EOF
+COPY --chown=agent:agent --chmod=0600 <<'CLINE_CHAT_EOF' /home/agent/.cline-chat/data/settings/providers.json
+{"version": 1, "lastUsedProvider": "openai-compatible", "modes": {}, "providers": {"openai-compatible": {"settings": {"provider": "openai-compatible", "apiKey": "test-key", "model": "model-cline-chat", "baseUrl": "http://shaper:8080/cline-chat/v1"}, "updatedAt": "2026-12-11T00:00:00.000Z", "tokenSource": "manual"}}}
+CLINE_CHAT_EOF
 
 FROM base AS kilo
 ARG KILO_VERSION=7.8.40
@@ -521,7 +537,42 @@ ARG CRUSH_VERSION=1.0.0
 RUN set -eu; \
     bun-install --bun -p "@charmland/crush@${CRUSH_VERSION}"; \
     chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    mkdir -p /home/agent/.config/crush; \
+    chown agent:agent /home/agent/.config/crush; \
     crush --version
+# Crush speaks Anthropic Messages (`type: anthropic`) and OpenAI-compatible
+# Chat Completions (`type: openai-compat`); both append their path to a base
+# URL that already ends in /v1.
+COPY --chown=agent:agent --chmod=0600 <<'CRUSH_CONFIG_EOF' /home/agent/.config/crush/crush.json
+{
+  "providers": {
+    "shaper-messages": {
+      "type": "anthropic",
+      "base_url": "http://shaper:8080/crush-interactions",
+      "api_key": "test-key",
+      "models": [
+        {"id": "model-crush-interactions", "name": "simulated", "context_window": 128000, "default_max_tokens": 1024, "can_reason": true}
+      ]
+    },
+    "shaper-messages-chat": {
+      "type": "anthropic",
+      "base_url": "http://shaper:8080/crush-chat",
+      "api_key": "test-key",
+      "models": [
+        {"id": "model-crush-chat", "name": "simulated", "context_window": 128000, "default_max_tokens": 1024, "can_reason": true}
+      ]
+    },
+    "shaper-chat": {
+      "type": "openai-compat",
+      "base_url": "http://shaper:8080/crush-chat/v1",
+      "api_key": "test-key",
+      "models": [
+        {"id": "model-crush-chat", "name": "simulated", "context_window": 128000, "default_max_tokens": 1024, "can_reason": true}
+      ]
+    }
+  }
+}
+CRUSH_CONFIG_EOF
 
 FROM base AS continue-cli
 ARG CONTINUE_VERSION=1.5.47
@@ -571,9 +622,17 @@ RUN set -eu; \
     esac; \
     curl -fsSL "https://github.com/block/goose/releases/download/${GOOSE_VERSION}/${asset}" -o /tmp/goose.tar.gz; \
     echo "${sha}  /tmp/goose.tar.gz" | sha256sum -c -; \
-    tar -xzf /tmp/goose.tar.gz -C /tmp; \
-    rm /tmp/goose.tar.gz; \
-    mv /tmp/goose /usr/local/bin/goose; \
+    mkdir -p /tmp/goose-extract; \
+    tar -xzf /tmp/goose.tar.gz -C /tmp/goose-extract; \
+    mv /tmp/goose-extract/goose /usr/local/bin/goose; \
+    rm -rf /tmp/goose.tar.gz /tmp/goose-extract; \
     chmod 0755 /usr/local/bin/goose; \
+    mkdir -p /home/agent/.config/goose; \
+    chown agent:agent /home/agent/.config/goose; \
     goose --version
+COPY --chown=agent:agent --chmod=0600 <<'GOOSE_CONFIG_EOF' /home/agent/.config/goose/config.yaml
+GOOSE_DISABLE_KEYRING: true
+GOOSE_TELEMETRY_OFF: true
+GOOSE_CLI_SHOW_THINKING: true
+GOOSE_CONFIG_EOF
 

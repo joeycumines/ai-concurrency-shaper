@@ -94,6 +94,9 @@ type geminiTool struct {
 type geminiFunctionDeclaration struct {
 	Name       string          `json:"name"`
 	Parameters json.RawMessage `json:"parameters"`
+	// ParametersJSONSchema is the full JSON Schema spelling; the shaper
+	// renders tool schemas with it, so it is as authoritative as parameters.
+	ParametersJSONSchema json.RawMessage `json:"parametersJsonSchema"`
 }
 
 const (
@@ -310,7 +313,11 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 	offered := make([]toolSpec, 0)
 	for _, tool := range req.Tools {
 		for _, decl := range tool.FunctionDeclarations {
-			offered = append(offered, toolSpec(decl))
+			spec := toolSpec{Name: decl.Name, Parameters: decl.Parameters}
+			if len(spec.Parameters) == 0 {
+				spec.Parameters = decl.ParametersJSONSchema
+			}
+			offered = append(offered, spec)
 		}
 	}
 

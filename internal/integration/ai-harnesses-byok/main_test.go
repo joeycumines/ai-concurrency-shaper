@@ -70,7 +70,7 @@ func harnessctlJSON(t *testing.T, v any, args ...string) {
 		return
 	}
 	if err := json.Unmarshal(out, v); err != nil {
-		t.Fatalf("harnessctl %v: decode output %q: %v", args, string(out), err)
+		t.Fatalf("harnessctl %v: decode output %q: %v", args, truncate(string(out), 4096), err)
 	}
 }
 

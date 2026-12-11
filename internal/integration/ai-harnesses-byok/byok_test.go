@@ -11,6 +11,17 @@ type byokTarget struct {
 	service string
 	profile string
 	command string
+	// turns scripts the simulator; nil means a single plain text turn.
+	turns []map[string]any
+}
+
+// terminalTurn scripts a tool call to one of the CLI's terminal completion
+// tools, so an agentic CLI that expects one ends its run.
+func terminalTurn(candidates []string, args map[string]any) []map[string]any {
+	return []map[string]any{{
+		"respond":    "tool_call",
+		"toolSelect": map[string]any{"candidates": candidates, "args": args},
+	}}
 }
 
 // byokTargets holds the directions driven in this suite. Each command points
@@ -118,6 +129,63 @@ var byokTargets = []byokTarget{
 		profile: "chat-deepseek-kimi-strict",
 		command: `kilo run --auto -m kilo-chat/model-kilo-chat "Say hello"`,
 	},
+	{
+		name:    "crush/messages_interactions",
+		service: "crush",
+		profile: "gemini-interactions-cloud",
+		command: `crush run -y -m shaper-messages/model-crush-interactions "Say hello"`,
+	},
+	{
+		name:    "crush/messages_chat",
+		service: "crush",
+		profile: "chat-deepseek-kimi-strict",
+		command: `crush run -y -m shaper-messages-chat/model-crush-chat "Say hello"`,
+	},
+	{
+		name:    "crush/chat_native",
+		service: "crush",
+		profile: "chat-deepseek-kimi-strict",
+		command: `crush run -y -m shaper-chat/model-crush-chat "Say hello"`,
+	},
+	{
+		name:    "goose/messages_responses",
+		service: "goose",
+		profile: "responses-openai-gpt62-strict",
+		command: `GOOSE_PROVIDER=anthropic GOOSE_MODEL=model-goose-responses ANTHROPIC_HOST=http://shaper:8080/goose-responses ANTHROPIC_API_KEY=test-key goose run -t "Say hello" --no-session`,
+	},
+	{
+		name:    "goose/messages_gemini",
+		service: "goose",
+		profile: "gemini-gc-strict-v4",
+		command: `GOOSE_PROVIDER=anthropic GOOSE_MODEL=model-goose-gemini ANTHROPIC_HOST=http://shaper:8080/goose-gemini ANTHROPIC_API_KEY=test-key goose run -t "Say hello" --no-session`,
+	},
+	{
+		name:    "goose/chat_native",
+		service: "goose",
+		profile: "chat-deepseek-kimi-strict",
+		command: `GOOSE_PROVIDER=openai GOOSE_MODEL=model-goose-chat OPENAI_HOST=http://shaper:8080 OPENAI_BASE_PATH=/goose-chat/v1/chat/completions OPENAI_API_KEY=test-key goose run -t "Say hello" --no-session`,
+	},
+	{
+		name:    "cline/messages_gemini",
+		service: "cline",
+		profile: "gemini-gc-strict-v4",
+		command: `cline --config /home/agent/.cline-gemini -P anthropic -m model-cline-gemini --auto-approve true --json "Say hello"`,
+		turns:   terminalTurn([]string{"submit_and_exit"}, map[string]any{"summary": "The requested task is complete.", "verified": true}),
+	},
+	{
+		name:    "cline/messages_interactions",
+		service: "cline",
+		profile: "gemini-interactions-developer",
+		command: `cline --config /home/agent/.cline-interactions -P anthropic -m model-cline-interactions --auto-approve true --json "Say hello"`,
+		turns:   terminalTurn([]string{"submit_and_exit"}, map[string]any{"summary": "The requested task is complete.", "verified": true}),
+	},
+	{
+		name:    "cline/chat_native",
+		service: "cline",
+		profile: "chat-llamacpp-quirks",
+		command: `cline --config /home/agent/.cline-chat -P openai-compatible -m model-cline-chat --auto-approve true --json "Say hello"`,
+		turns:   terminalTurn([]string{"submit_and_exit"}, map[string]any{"summary": "The requested task is complete.", "verified": true}),
+	},
 }
 
 // byokPin is the pinned CURRENT behaviour of one direction.
@@ -143,7 +211,11 @@ func TestBYOKHeadless(t *testing.T) {
 		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
-			simScript(t, target.profile, []map[string]any{{"text": "byok answer"}})
+			turns := target.turns
+			if turns == nil {
+				turns = []map[string]any{{"text": "byok answer"}}
+			}
+			simScript(t, target.profile, turns)
 			result := sshRun(t, target.service, `cd /workspace && `+target.command, 240*time.Second)
 			requests := simRequests(t, target.profile)
 			if len(requests) == 0 {
