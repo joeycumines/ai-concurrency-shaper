@@ -1,7 +1,9 @@
 package integration
 
 import (
+	"encoding/base64"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -151,8 +153,21 @@ func TestBYOKSIGINT(t *testing.T) {
 			recovery := sshRun(t, target.service, `cd /workspace && `+target.recover, 150*time.Second)
 			checkByokPin(t, target.name+"/sigint_recovery", recovery.ExitCode == 0,
 				fmt.Sprintf("exit %d stdout %q stderr %q", recovery.ExitCode, truncate(recovery.Stdout, 200), truncate(recovery.Stderr, 400)))
-			if recovery.ExitCode == 0 && len(simRequests(t, target.profile)) <= before {
-				t.Errorf("the recovery run did not reach the upstream (%d requests before, %d after)", before, len(simRequests(t, target.profile)))
+			if recovery.ExitCode == 0 {
+				reached := false
+				for _, request := range simRequests(t, target.profile)[before:] {
+					body, err := base64.StdEncoding.DecodeString(request.BodyBase64)
+					if err != nil {
+						t.Fatalf("decode recorded request body: %v", err)
+					}
+					if strings.Contains(string(body), "Recover") {
+						reached = true
+						break
+					}
+				}
+				if !reached {
+					t.Errorf("the recovery run did not reach the upstream (%d requests before)", before)
+				}
 			}
 		})
 	}

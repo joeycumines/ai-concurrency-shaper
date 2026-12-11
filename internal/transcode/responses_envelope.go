@@ -8,8 +8,8 @@ package transcode
 import "github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openairesponses"
 
 // ResponsesTool is a function tool definition in a Responses request or
-// response echo. Strict is required on the wire: a tool whose strict key is
-// missing or null is malformed under the pin.
+// response echo. Strict is optional on the wire (the vendor defaults an
+// omitted value to false); the render layer decides how to express it.
 type ResponsesTool = openairesponses.Tool
 
 // ResponsesToolChoiceNamed is the named-function arm of tool_choice.

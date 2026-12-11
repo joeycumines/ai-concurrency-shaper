@@ -1537,10 +1537,8 @@ func TestDecodeResponsesResponseContentFilterRefusal(t *testing.T) {
 }
 
 // TestResponsesToolMarshalUnionShape pins the response-echo marshal shape of
-// the tool union: a function tool always
-// carries strict (the pinned contract marks it required on both the create
-// request and the response echo), while built-in and namespace tools never
-// do — a blanket struct marshal would invent strict:false on echoed
+// the tool union: a function tool carries strict exactly when the source did,
+// while built-in and namespace tools never do — a blanket struct marshal would invent strict:false on echoed
 // built-in and namespace tools, bytes the strict decoder classifies as a
 // contradictory union for namespaces. Every echoed shape must round-trip
 // through the package's own strict decoder.

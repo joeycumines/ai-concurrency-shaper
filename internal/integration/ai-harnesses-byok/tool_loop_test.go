@@ -29,7 +29,10 @@ type byokToolTarget struct {
 
 const byokToolMarker = "byok-tool-output"
 
-const byokToolCommand = "echo " + byokToolMarker + " > /workspace/tool-output.txt"
+// byokToolCommand never spells the marker itself: it copies a seed file the
+// test writes beforehand, so the marker in a later request can only be the
+// replayed tool result (the assistant tool-call message replays the command).
+const byokToolCommand = "cp /workspace/seed.txt /workspace/tool-output.txt && cat /workspace/tool-output.txt"
 
 var byokToolTargets = []byokToolTarget{
 	{
@@ -138,7 +141,7 @@ func TestBYOKToolLoop(t *testing.T) {
 				)
 				simScript(t, target.profile, turns)
 			}
-			sshRun(t, target.service, `rm -f /workspace/tool-output.txt`, 30*time.Second)
+			sshRun(t, target.service, `rm -f /workspace/tool-output.txt && printf %s `+byokToolMarker+` > /workspace/seed.txt`, 30*time.Second)
 			result := sshRun(t, target.service, `cd /workspace && `+target.command, 240*time.Second)
 
 			check := sshRun(t, target.service, `cat /workspace/tool-output.txt 2>/dev/null`, 30*time.Second)

@@ -243,8 +243,11 @@ func TestBYOKHeadless(t *testing.T) {
 			requests := simRequests(t, target.profile)
 			if len(requests) == 0 {
 				t.Errorf("no upstream request reached %s", target.profile)
-			} else if last := requests[len(requests)-1]; last.Verdict != "accepted" {
-				t.Errorf("upstream rejected the request: %s %s", last.Verdict, truncate(last.Rejection, 400))
+			}
+			for _, request := range requests {
+				if request.Verdict != "accepted" {
+					t.Errorf("upstream rejected request %d: %s %s", request.Index, request.Verdict, truncate(request.Rejection, 400))
+				}
 			}
 			checkByokPin(t, target.name, result.ExitCode == 0,
 				fmt.Sprintf("exit %d stdout %q stderr %q", result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 800)))

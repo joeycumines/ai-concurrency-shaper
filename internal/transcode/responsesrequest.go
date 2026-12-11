@@ -126,9 +126,8 @@ func DecodeResponsesRequest(
 		}
 	}
 
-	// Tool strictness is required on the wire for function tools: reject
-	// before any value is consumed so a strict-less tool can never reach the
-	// converters.
+	// Validate the tool shape (including an explicit namespace strict
+	// contradiction) before any value is consumed.
 	for i, tool := range request.Tools {
 		if err := tool.Validate(); err != nil {
 			return DecodeResult{}, nil, fmt.Errorf("responses tools[%d]: %w", i, err)
