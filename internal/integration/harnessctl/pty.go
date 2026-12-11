@@ -94,12 +94,15 @@ func runPTY(args []string) error {
 	if err != nil {
 		return fmt.Errorf("start PTY: %w", err)
 	}
+	waited := false
 	defer func() {
 		_ = ptmx.Close()
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
+			if !waited {
+				_, _ = cmd.Process.Wait()
+			}
 		}
-		_, _ = cmd.Process.Wait()
 	}()
 
 	transcript := &captured{}
@@ -183,7 +186,9 @@ func runPTY(args []string) error {
 		stepTimings = append(stepTimings, map[string]any{"step": i + 1, "durationMs": time.Since(started).Milliseconds()})
 	}
 
-	// Let the scripted exit sequence finish, then stop the session.
+	// Let the scripted exit sequence finish, then stop the session. Exactly
+	// one Wait runs on the command: the deferred cleanup waits only when
+	// this tail did not.
 	done := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
@@ -192,7 +197,15 @@ func runPTY(args []string) error {
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
 	}
+	waited = true
 
 	writeJSON(os.Stdout, map[string]any{
 		"transcript": stripANSI(transcript.String()),

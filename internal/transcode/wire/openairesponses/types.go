@@ -168,10 +168,11 @@ func (t *Tool) UnmarshalJSON(data []byte) error {
 }
 
 // MarshalJSON emits the tool in its decode-union shape: function tools
-// carry strict exactly when the source did, namespace and built-in tools
-// never do. A blanket struct marshal would invent strict:false on echoed
-// built-in and namespace tools — bytes the strict decoder classifies as a
-// contradictory union for namespaces — so the marshal mirrors the union.
+// carry strict exactly when the source did (a decoded null renders false,
+// the vendor's meaning), namespace and built-in tools never do. A blanket
+// struct marshal would invent strict:false on echoed built-in and namespace
+// tools — bytes the strict decoder classifies as a contradictory union for
+// namespaces — so the marshal mirrors the union.
 func (t Tool) MarshalJSON() ([]byte, error) {
 	type toolFields struct {
 		Type        string          `json:"type"`
@@ -188,7 +189,7 @@ func (t Tool) MarshalJSON() ([]byte, error) {
 		Parameters:  t.Parameters,
 		Tools:       t.Tools,
 	}
-	if t.Type == "function" {
+	if t.Type == "function" && t.Strict.Present {
 		value := t.Strict.Value
 		fields.Strict = &value
 	}

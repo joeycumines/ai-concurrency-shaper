@@ -14,8 +14,7 @@ func geminiEnv(direction string) string {
 
 // vendorPin is the pinned CURRENT behaviour of one CLI direction.
 type vendorPin struct {
-	exitOK       bool
-	toolExecuted bool
+	exitOK bool
 }
 
 // vendorPins records directions whose current behaviour differs from the
@@ -25,6 +24,22 @@ var vendorPins = map[string]vendorPin{
 	// content carries parts: null; the real Gemini CLI crashes on it
 	// (TypeError: null is not an object (evaluating 'content.parts.length')).
 	"gemini-cli/cross_messages": {},
+	// The pre-rework proxy cannot serve these cross directions.
+	"copilot_to_interactions":    {exitOK: false},
+	"gemini-cli_to_chat":         {exitOK: false},
+	"gemini-cli_to_responses":    {exitOK: false},
+	"gemini-cli_to_interactions": {exitOK: false},
+}
+
+// toolPin is the pinned outcome of one tool-loop direction.
+type toolPin struct {
+	exitOK       bool
+	toolExecuted bool
+}
+
+// toolLoopPins records tool loops whose current behaviour differs from the
+// default (a clean exit with a real /workspace tool effect).
+var toolLoopPins = map[string]toolPin{
 	// These CLIs exited cleanly but left no tool side effect in /workspace
 	// under the pre-rework proxy; the test asserts exactly that observation.
 	// (gemini-cli's tool loop now executes: the simulator reads the
@@ -32,11 +47,14 @@ var vendorPins = map[string]vendorPin{
 	"opencode/tool_loop":    {exitOK: true},
 	"opencode-v1/tool_loop": {exitOK: true},
 	"copilot/tool_loop":     {exitOK: true},
-	// The pre-rework proxy cannot serve these cross directions.
-	"copilot_to_gemini":          {exitOK: false},
-	"gemini-cli_to_chat":         {exitOK: false},
-	"gemini-cli_to_responses":    {exitOK: false},
-	"gemini-cli_to_interactions": {exitOK: false},
+}
+
+// expectToolPin resolves a tool-loop direction's pin.
+func expectToolPin(key string) toolPin {
+	if pin, ok := toolLoopPins[key]; ok {
+		return pin
+	}
+	return toolPin{exitOK: true, toolExecuted: true}
 }
 
 // unreachedPins records pinned failures where the CLI never contacted the
@@ -48,7 +66,7 @@ func expectVendor(key string) vendorPin {
 	if pin, ok := vendorPins[key]; ok {
 		return pin
 	}
-	return vendorPin{exitOK: true, toolExecuted: true}
+	return vendorPin{exitOK: true}
 }
 
 // TestGeminiCLIHeadless drives the pinned Gemini CLI headlessly in its native
@@ -102,18 +120,17 @@ func TestGeminiCLIHeadless(t *testing.T) {
 func checkVendorPin(t *testing.T, key string, result sshResult) {
 	t.Helper()
 	want := expectVendor(key)
-	got := vendorPin{exitOK: result.ExitCode == 0}
-	if got.exitOK != want.exitOK {
+	if got := result.ExitCode == 0; got != want.exitOK {
 		t.Errorf("PIN VENDOR %s exitOK=%v (pinned %v; exit %d stdout %q stderr %q)",
-			key, got.exitOK, want.exitOK, result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 3000))
+			key, got, want.exitOK, result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 3000))
 	}
 }
 
 // checkToolPin compares a tool-loop result with its pinned outcome.
 func checkToolPin(t *testing.T, key string, result sshResult, executed bool) {
 	t.Helper()
-	want := expectVendor(key)
-	got := vendorPin{exitOK: result.ExitCode == 0, toolExecuted: executed}
+	want := expectToolPin(key)
+	got := toolPin{exitOK: result.ExitCode == 0, toolExecuted: executed}
 	if got != want {
 		t.Errorf("PIN VENDOR %s exitOK=%v toolExecuted=%v (pinned %v %v; exit %d stdout %q stderr %q)",
 			key, got.exitOK, got.toolExecuted, want.exitOK, want.toolExecuted, result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 800))

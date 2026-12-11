@@ -13,8 +13,9 @@ var noRestorePins = map[string]bool{
 }
 
 // TestOpencodeModelSwitch proves a session that switches to another upstream
-// and back keeps the first upstream's replay state out of the middle hop and
-// restores it on return.
+// and back keeps the first upstream's replay state out of the middle hop, and
+// pins whether the return hop restores it (noRestorePins records the current
+// no-restore outcome; a later milestone flips it).
 func TestOpencodeModelSwitch(t *testing.T) {
 	simReset(t)
 	const origin = "responses-openai-gpt62-strict"

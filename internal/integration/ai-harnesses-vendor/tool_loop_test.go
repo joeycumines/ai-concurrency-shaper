@@ -65,7 +65,9 @@ var toolTargets = []toolTarget{
 }
 
 // TestCLIToolLoop proves a real local tool execution in /workspace for every
-// CLI, driven by the simulator's dynamic toolSelect.
+// CLI whose pinned outcome says it executes one, driven by the simulator's
+// dynamic toolSelect. toolLoopPins records the CLIs that exited cleanly
+// without a /workspace effect, and the test asserts exactly that.
 func TestCLIToolLoop(t *testing.T) {
 	for _, target := range toolTargets {
 		target := target

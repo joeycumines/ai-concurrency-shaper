@@ -31,10 +31,6 @@ type requestRecord struct {
 	BodyBase64 string            `json:"bodyBase64"`
 	Verdict    string            `json:"verdict"`
 	Rejection  string            `json:"rejection,omitempty"`
-	// HeldAtArrival records that another stream was parked when this request
-	// arrived, which is how a mid-turn follow-up is told apart from one sent
-	// after the turn completed.
-	HeldAtArrival bool `json:"heldAtArrival"`
 }
 
 // eventRecord tracks the lifecycle of one streamed upstream response.
@@ -156,12 +152,6 @@ func (s *simulator) reset() {
 func (p *profileState) recordRequest(rec requestRecord) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, held := range p.held {
-		if !held.released {
-			rec.HeldAtArrival = true
-			break
-		}
-	}
 	rec.Index = len(p.requests) + 1
 	rec.Verdict = "accepted"
 	p.requests = append(p.requests, rec)

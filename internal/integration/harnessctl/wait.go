@@ -18,8 +18,7 @@ func (r *repeatable) Set(v string) error {
 }
 
 // poll calls check every 250ms until it succeeds or the deadline passes.
-func poll(timeout time.Duration, check func() error) error {
-	deadline := time.Now().Add(timeout)
+func poll(deadline time.Time, check func() error) error {
 	var last error
 	for {
 		if err := check(); err == nil {
@@ -46,9 +45,10 @@ func runWait(args []string) error {
 		return err
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
+	deadline := time.Now().Add(*timeout)
 	for _, target := range append(append([]string{}, metrics...), httpURLs...) {
 		target := target
-		if err := poll(*timeout, func() error {
+		if err := poll(deadline, func() error {
 			resp, err := client.Get(target)
 			if err != nil {
 				return err
@@ -65,7 +65,7 @@ func runWait(args []string) error {
 	}
 	for _, service := range sshTargets {
 		service := service
-		if err := poll(*timeout, func() error {
+		if err := poll(deadline, func() error {
 			_, _, err := sshRun(service, "true", 10*time.Second)
 			return err
 		}); err != nil {

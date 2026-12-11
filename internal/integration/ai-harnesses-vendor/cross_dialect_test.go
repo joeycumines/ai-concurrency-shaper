@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -134,7 +135,7 @@ var crossTargets = []crossTarget{
 		service:  "opencode-v1",
 		provider: "opencode-v1-chat",
 		profile:  "chat-deepseek-kimi-strict",
-		command:  `opencode run -m shaper-chat/model-opencode-v1-chat "Say hello"`,
+		command:  `opencode run -m shaper-responses-chat/model-opencode-v1-chat "Say hello"`,
 	},
 	{
 		name:     "copilot_messages_to_responses",
@@ -165,7 +166,7 @@ var crossTargets = []crossTarget{
 		command:  `COPILOT_PROVIDER_TYPE=openai COPILOT_PROVIDER_BASE_URL=http://shaper:8080/copilot-gemini/v1 COPILOT_PROVIDER_API_KEY=test-key COPILOT_PROVIDER_WIRE_API=responses copilot -p "Say hello" --model model-copilot-gemini --allow-all-tools`,
 	},
 	{
-		name:     "copilot_to_gemini",
+		name:     "copilot_to_interactions",
 		service:  "copilot",
 		provider: "copilot-google",
 		profile:  "gemini-interactions-cloud",
@@ -180,12 +181,14 @@ func TestCLICrossDialects(t *testing.T) {
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
 			simScript(t, target.profile, []map[string]any{{"text": "cross answer"}})
+			before := providerRequests(t, target.provider)
 			result := sshRun(t, target.service, `cd /workspace && `+target.command, 240*time.Second)
 			checkVendorPin(t, target.name, result)
 			// Reaching the shaper is proven by its own request metric, which
 			// counts local refusals too (an empty simulator log cannot tell a
-			// CLI-side failure from a local refusal).
-			reached := providerSeen(t, target.provider)
+			// CLI-side failure from a local refusal). Compare against the
+			// pre-run baseline: the counters are cumulative across subtests.
+			reached := providerRequests(t, target.provider) > before
 			wantReached := !unreachedPins[target.name]
 			if reached != wantReached {
 				t.Errorf("PIN VENDOR %s reachedShaper=%v (pinned %v)", target.name, reached, wantReached)
@@ -194,13 +197,19 @@ func TestCLICrossDialects(t *testing.T) {
 	}
 }
 
-// providerSeen reports whether the shaper counted any request for a provider.
-func providerSeen(t *testing.T, provider string) bool {
+// providerRequests sums the shaper's request counter for a provider.
+func providerRequests(t *testing.T, provider string) float64 {
 	t.Helper()
+	var total float64
 	for _, sample := range scrape(t, "shaper_requests_total") {
-		if sample.Labels["provider"] == provider {
-			return true
+		if sample.Labels["provider"] != provider {
+			continue
 		}
+		var value float64
+		if _, err := fmt.Sscanf(sample.Value, "%g", &value); err != nil {
+			t.Fatalf("unparsable shaper_requests_total sample %q: %v", sample.Value, err)
+		}
+		total += value
 	}
-	return false
+	return total
 }

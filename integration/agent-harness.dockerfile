@@ -277,6 +277,7 @@ COPY --chown=agent:agent --chmod=0600 <<'OPENCODE_CONFIG_EOF' /home/agent/.confi
   "$schema": "https://opencode.ai/config.json",
   "autoupdate": false,
   "share": "disabled",
+  "model": "shaper-messages/model-opencode-messages",
   "provider": {
     "shaper-messages": {
       "npm": "@ai-sdk/anthropic",
@@ -361,6 +362,12 @@ COPY --chown=agent:agent --chmod=0600 <<'OPENCODE_V1_CONFIG_EOF' /home/agent/.co
     "shaper-chat": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "shaper chat",
+      "options": {"baseURL": "http://shaper:8080/opencode-v1-chat/v1", "apiKey": "test-key"},
+      "models": {"model-opencode-v1-chat": {"name": "simulated"}}
+    },
+    "shaper-responses-chat": {
+      "npm": "@ai-sdk/openai",
+      "name": "shaper responses to chat",
       "options": {"baseURL": "http://shaper:8080/opencode-v1-chat/v1", "apiKey": "test-key"},
       "models": {"model-opencode-v1-chat": {"name": "simulated"}}
     }

@@ -43,10 +43,12 @@ func TestOpencodeV1Headless(t *testing.T) {
 			client = value
 		}
 	}
-	if !strings.Contains(strings.ToLower(userAgent), "opencode") {
+	// The preset asserts the first-party values exactly (its pinned default
+	// User-Agent and client attribution); the CLI's own values would differ.
+	if userAgent != "opencode/1.18.35" {
 		t.Errorf("the -opencode preset's User-Agent was not observed upstream: %q", userAgent)
 	}
-	if client == "" {
-		t.Errorf("the -opencode preset's x-opencode-client was not observed upstream (headers %v)", requests[0].Headers)
+	if client != "cli" {
+		t.Errorf("the -opencode preset's x-opencode-client was not observed upstream: %q (headers %v)", client, requests[0].Headers)
 	}
 }

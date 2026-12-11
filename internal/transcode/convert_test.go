@@ -1570,6 +1570,23 @@ func TestResponsesToolMarshalUnionShape(t *testing.T) {
 		}
 	})
 
+	t.Run("function tool without strict stays absent", func(t *testing.T) {
+		data := marshal(t, openairesponses.Tool{
+			Type: "function", Name: "f",
+			Parameters: json.RawMessage(`{"type":"object"}`),
+		})
+		if strings.Contains(string(data), "strict") {
+			t.Fatalf("function tool marshal = %s, want no strict key when the source had none", data)
+		}
+		var decoded openairesponses.Tool
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatalf("round-trip decode: %v", err)
+		}
+		if decoded.Strict.Present {
+			t.Fatalf("round trip invented strict: %+v", decoded)
+		}
+	})
+
 	t.Run("built-in tool never carries strict", func(t *testing.T) {
 		data := marshal(t, openairesponses.Tool{Type: "web_search", Name: "ws"})
 		if strings.Contains(string(data), "strict") {

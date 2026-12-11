@@ -44,29 +44,29 @@ var ptyTargets = []ptyTarget{
 		expectFollowUp: false,
 	},
 	{
-		// OBSERVED in a probe: the Gemini CLI TUI ignored scripted input.
+		// OBSERVED: the Gemini CLI TUI renders but never submits the
+		// scripted prompt.
 		name:           "gemini-cli",
 		service:        "gemini-cli",
 		profile:        "gemini-gc-strict-v4",
 		command:        `cd /workspace && GOOGLE_GEMINI_BASE_URL=http://shaper:8080/gemini-cli-gemini GEMINI_API_KEY=test-key gemini -m model-gemini-cli-gemini`,
-		ready:          map[string]any{"sleep": "8s"},
+		ready:          map[string]any{"expect": "Type your message", "timeout": "60s"},
 		expectFollowUp: false,
 	},
 	{
-		// OBSERVED in a probe: the opencode TUI ignored scripted input.
 		name:           "opencode",
 		service:        "opencode",
 		profile:        "anthropic-fable-strict",
-		command:        `cd /workspace && opencode -m shaper-messages/model-opencode-messages`,
-		ready:          map[string]any{"sleep": "8s"},
-		expectFollowUp: false,
+		command:        `cd /workspace && opencode`,
+		ready:          map[string]any{"expect": "Ask anything", "timeout": "60s"},
+		expectFollowUp: true,
 	},
 	{
 		name:           "opencode-v1",
 		service:        "opencode-v1",
 		profile:        "anthropic-fable-strict",
 		command:        `cd /workspace && opencode -m shaper-messages/model-opencode-v1-messages`,
-		ready:          map[string]any{"sleep": "8s"},
+		ready:          map[string]any{"expect": "Ask anything", "timeout": "60s"},
 		expectFollowUp: true,
 	},
 	{
@@ -74,9 +74,9 @@ var ptyTargets = []ptyTarget{
 		service: "copilot",
 		profile: "anthropic-fable-strict",
 		command: `cd /workspace && COPILOT_PROVIDER_TYPE=anthropic COPILOT_PROVIDER_BASE_URL=http://shaper:8080/copilot-messages COPILOT_PROVIDER_API_KEY=test-key copilot --model model-copilot-messages`,
-		ready:   map[string]any{"sleep": "8s"},
-		// OBSERVED 2026-12-11: the Copilot TUI never submitted the scripted
-		// prompt (no upstream request), so no mid-turn follow-up exists.
+		ready:   map[string]any{"expect": "❯", "timeout": "60s"},
+		// OBSERVED: the Copilot TUI renders its prompt but never submits the
+		// scripted input.
 		expectFollowUp: false,
 	},
 }
@@ -128,6 +128,16 @@ func TestCLIPTYFollowUp(t *testing.T) {
 			if !target.expectFollowUp {
 				if ptyErr == nil {
 					t.Errorf("PIN VENDOR %s/pty_followup submitted=true (pinned false)", target.name)
+				}
+				// The pin must distinguish "ignores input" from "never
+				// started": the readiness marker has to be in the transcript.
+				if marker, ok := ready["expect"].(string); ok {
+					var rendered struct {
+						Transcript string `json:"transcript"`
+					}
+					if err := json.Unmarshal(stdout, &rendered); err != nil || !strings.Contains(rendered.Transcript, marker) {
+						t.Errorf("PIN VENDOR %s/pty_followup rendered=false (the TUI never showed %q)", target.name, marker)
+					}
 				}
 				if requests := simRequests(t, target.profile); len(requests) > 0 {
 					t.Errorf("PIN VENDOR %s/pty_followup upstreamRequests=%d (pinned 0: the TUI never submits)", target.name, len(requests))

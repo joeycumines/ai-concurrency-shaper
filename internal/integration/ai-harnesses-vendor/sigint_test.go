@@ -100,8 +100,12 @@ func TestCLISIGINT(t *testing.T) {
 				return nil
 			})
 
+			before := len(simRequests(t, target.profile))
 			recovery := sshRun(t, target.service, `cd /workspace && `+target.recover, 150*time.Second)
 			checkVendorPin(t, target.name+"/sigint_recovery", recovery)
+			if recovery.ExitCode == 0 && len(simRequests(t, target.profile)) <= before {
+				t.Errorf("the recovery run did not reach the upstream (%d requests before)", before)
+			}
 		})
 	}
 }
