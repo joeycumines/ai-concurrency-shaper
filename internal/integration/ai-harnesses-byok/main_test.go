@@ -132,6 +132,18 @@ func truncate(s string, n int) string {
 	return s[:n] + "..."
 }
 
+// runHarnessctlOutput runs the driver helper and returns its stdout.
+func runHarnessctlOutput(args ...string) ([]byte, error) {
+	cmd := exec.Command("harnessctl", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return out, fmt.Errorf("harnessctl %v: %w (stderr %s)", args, err, stderr.String())
+	}
+	return out, nil
+}
+
 // simEvent mirrors the simulator's stream lifecycle record.
 type simEvent struct {
 	Index            int  `json:"index"`

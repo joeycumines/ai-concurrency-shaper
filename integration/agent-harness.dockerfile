@@ -487,6 +487,7 @@ ARG KILO_VERSION=7.8.40
 RUN set -eu; \
     bun-install --bun -p "@kilocode/cli@${KILO_VERSION}"; \
     chmod -R a+rX /usr/local/bun /usr/local/bin; \
+    rm -rf /home/agent/.config/opencode; \
     mkdir -p /home/agent/.config/kilo; \
     chown agent:agent /home/agent/.config/kilo; \
     { kilo --version || kilocode --version; }
@@ -545,6 +546,8 @@ RUN set -eu; \
 # URL that already ends in /v1.
 COPY --chown=agent:agent --chmod=0600 <<'CRUSH_CONFIG_EOF' /home/agent/.config/crush/crush.json
 {
+  "default_large_model_id": "shaper-messages/model-crush-interactions",
+  "default_small_model_id": "shaper-messages/model-crush-interactions",
   "providers": {
     "shaper-messages": {
       "type": "anthropic",
