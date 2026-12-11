@@ -1,6 +1,10 @@
 package transcode
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -27,6 +31,9 @@ type ContinuityStore struct {
 	capacity int
 	ttl      time.Duration
 	now      func() time.Time
+	// scopeKey is process-local random material: the principal/account
+	// digest it derives cannot be reproduced by another process or tenant.
+	scopeKey [32]byte
 }
 
 // continuityChain is one retained conversation: the canonical turns that
@@ -73,12 +80,31 @@ func NewContinuityStore(config ContinuityConfig) *ContinuityStore {
 	if ttl <= 0 {
 		ttl = DefaultContinuityTTL
 	}
-	return &ContinuityStore{
+	store := &ContinuityStore{
 		chains:   make(map[string]*continuityChain),
 		capacity: capacity,
 		ttl:      ttl,
 		now:      time.Now,
 	}
+	if _, err := rand.Read(store.scopeKey[:]); err != nil {
+		panic(fmt.Sprintf("continuity store: generate scope key: %v", err))
+	}
+	return store
+}
+
+// ScopeDigest binds response ids to the caller and the upstream account. A
+// rotating credential for the same verified principal keeps its chains, while
+// another tenant can never resolve them. Target compatibility is deliberately
+// excluded: a model switch keeps the chain, and each envelope inside still
+// enforces its own target tag.
+func (s *ContinuityStore) ScopeDigest(principal, account string) string {
+	if s == nil {
+		return ""
+	}
+	h := hmac.New(sha256.New, s.scopeKey[:])
+	h.Write(lenPrefixed(principal))
+	h.Write(lenPrefixed(account))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // continuityKey scopes a response id to the provider mapping that emitted
@@ -348,7 +374,7 @@ func (h *TranscodeHandler) recordContinuityFromEnvelope(r *http.Request, context
 	}
 	preference := context.storagePreference()
 	storeFalse := preference != nil && !*preference
-	if dropped := store.RecordEvicted(h.cfg.ContinuityKey, envelope.ID, turns, context.RequestDepth, storeFalse); dropped > 0 {
+	if dropped := store.RecordEvicted(context.continuityMappingKey, envelope.ID, turns, context.RequestDepth, storeFalse); dropped > 0 {
 		h.logRequestError(r, fmt.Errorf("[local_response_conversion_error] continuity store evicted %d chain(s) at capacity/TTL bound", dropped))
 	}
 }

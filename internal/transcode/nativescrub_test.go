@@ -1,6 +1,9 @@
 package transcode
 
-import "testing"
+import (
+	"encoding/base64"
+	"testing"
+)
 
 func TestScrubNativeReasoning(t *testing.T) {
 	const marker = `{"type":"thinking","thinking":"s","signature":"` + SyntheticThinkingSignature + `"}`
@@ -43,7 +46,7 @@ func TestScrubNativeReasoning(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := string(ScrubNativeReasoning(NativeMessages, []byte(tc.in))); got != tc.want {
+			if got := string(ScrubNativeReasoning(NativeMessages, []byte(tc.in), nil)); got != tc.want {
 				t.Fatalf("got  %s\nwant %s", got, tc.want)
 			}
 		})
@@ -51,7 +54,7 @@ func TestScrubNativeReasoning(t *testing.T) {
 }
 
 func TestScrubNativeEnvelopes(t *testing.T) {
-	env := reasoningEnvelopePrefix + "payload"
+	env := EnvelopeEncodedFamily + "payload"
 	for name, tc := range map[string]struct {
 		protocol NativeProtocol
 		in, want string
@@ -98,8 +101,83 @@ func TestScrubNativeEnvelopes(t *testing.T) {
 		},
 		"chat carries none": {NativeChat, `{"messages":[{"content":"` + env + `"}]}`, `{"messages":[{"content":"` + env + `"}]}`},
 	} {
-		if got := string(ScrubNativeReasoning(tc.protocol, []byte(tc.in))); got != tc.want {
+		if got := string(ScrubNativeReasoning(tc.protocol, []byte(tc.in), nil)); got != tc.want {
 			t.Errorf("%s\ngot  %s\nwant %s", name, got, tc.want)
+		}
+	}
+}
+
+// TestScrubNativeInteractionsNested proves nested multi-turn content[] steps
+// are scrubbed: a thought step is dropped whole, another step keeps its
+// identity and loses only the signature, and an emptied turn is dropped.
+func TestScrubNativeInteractionsNested(t *testing.T) {
+	env := EnvelopeEncodedFamily + "payload"
+	for name, tc := range map[string]struct{ in, want string }{
+		"nested turn": {
+			`{"input":[{"type":"user_input","content":[{"type":"thought","signature":"` + env + `"},{"type":"function_call","id":"c","name":"f","arguments":{},"signature":"` + env + `"}]}]}`,
+			`{"input":[{"type":"user_input","content":[{"type":"function_call","id":"c","name":"f","arguments":{}}]}]}`,
+		},
+		"provider step keeps itself": {
+			`{"input":[{"type":"google_search_call","id":"s","signature":"` + env + `"}]}`,
+			`{"input":[{"type":"google_search_call","id":"s"}]}`,
+		},
+		"emptied turn is dropped": {
+			`{"input":[{"type":"user_input","content":[{"type":"thought","signature":"` + env + `"}]},{"type":"user_input","content":"x"}]}`,
+			`{"input":[{"type":"user_input","content":"x"}]}`,
+		},
+	} {
+		if got := string(ScrubNativeReasoning(NativeInteractions, []byte(tc.in), nil)); got != tc.want {
+			t.Errorf("%s\ngot  %s\nwant %s", name, got, tc.want)
+		}
+	}
+}
+
+// TestScrubNativeGeminiCarriers proves a proxy-emitted empty-text carrier is
+// dropped while real content survives.
+func TestScrubNativeGeminiCarriers(t *testing.T) {
+	env := EnvelopeEncodedFamily + "payload"
+	in := `{"contents":[{"parts":[` +
+		`{"thoughtSignature":"` + env + `","text":""},` +
+		`{"thoughtSignature":"` + env + `","thought":false,"text":""},` +
+		`{"thoughtSignature":"` + env + `","text":"kept"},` +
+		`{"thoughtSignature":"` + env + `","thought":false,"text":"kept"}]}]}`
+	want := `{"contents":[{"parts":[{"text":"kept"},{"thought":false,"text":"kept"}]}]}`
+	if got := string(ScrubNativeReasoning(NativeGemini, []byte(in), nil)); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+// TestScrubNativeReportsKinds proves the closed kind vocabulary is reported
+// for each owned value.
+func TestScrubNativeReportsKinds(t *testing.T) {
+	raw, err := base64.StdEncoding.DecodeString(katInline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsupported := append([]byte(nil), raw...)
+	unsupported[len(EnvelopeFamily)] = 0x7f
+	tokens := map[string]string{
+		"synthetic":           SyntheticThinkingSignature,
+		"v2":                  katInline,
+		"reference":           katRefToken,
+		"unsupported_version": base64.StdEncoding.EncodeToString(unsupported),
+		"malformed":           EnvelopeEncodedFamily + "payload",
+	}
+	body := `{"messages":[{"content":[`
+	first := true
+	for _, token := range tokens {
+		if !first {
+			body += ","
+		}
+		first = false
+		body += `{"type":"thinking","signature":"` + token + `"}`
+	}
+	body += `]}]}`
+	counts := map[string]int{}
+	ScrubNativeReasoning(NativeMessages, []byte(body), func(kind string) { counts[kind]++ })
+	for kind := range tokens {
+		if counts[kind] != 1 {
+			t.Errorf("kind %q reported %d times, want 1 (all: %v)", kind, counts[kind], counts)
 		}
 	}
 }

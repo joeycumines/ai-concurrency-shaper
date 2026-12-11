@@ -17,7 +17,6 @@ package transcode
 
 import (
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"sync"
 	"time"
@@ -93,18 +92,15 @@ func geminiSignatureKey(scope, callID string) string {
 
 // geminiSignatureExchangeScope derives the opaque cache scope for one exchange
 // from the configured provider scope and the exchange's reasoning scope
-// (provider, upstream model, credential source, and forwarded inbound
-// credential). Hashing length-prefixed fields prevents boundary collisions,
+// (principal, upstream account domain, and target compatibility). Hashing
+// length-prefixed fields prevents boundary collisions,
 // keeps raw credentials and helper arguments out of cache keys, and avoids
 // embedded NUL bytes colliding with geminiSignatureKey.
-func geminiSignatureExchangeScope(base string, scope ReasoningScope) string {
+func geminiSignatureExchangeScope(base string, scope ExchangeScope) string {
 	h := sha256.New()
 	h.Write([]byte("gemini-sig-scope\x00"))
-	var size [8]byte
-	for _, field := range []string{base, scope.Provider, scope.Model, scope.Account, scope.inboundCredential} {
-		binary.BigEndian.PutUint64(size[:], uint64(len(field)))
-		h.Write(size[:])
-		h.Write([]byte(field))
+	for _, field := range []string{base, scope.Principal, scope.AccountDomain, string(scope.UpstreamProtocol), scope.TargetCompat} {
+		h.Write(lenPrefixed(field))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

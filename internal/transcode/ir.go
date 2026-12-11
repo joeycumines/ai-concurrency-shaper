@@ -357,19 +357,29 @@ type ExchangeContext struct {
 	NoStore bool
 
 	// ReasoningCodec, when set, carries opaque upstream reasoning through the
-	// client in envelopes bound to ReasoningProvider, UpstreamModel and
-	// ReasoningAccount.
-	ReasoningCodec    *ReasoningCodec
-	ReasoningProvider string
-	ReasoningAccount  string
+	// client in envelopes bound to ReasoningExchangeScope (principal, upstream
+	// account domain, and target compatibility).
+	ReasoningCodec         *ReasoningCodec
+	ReasoningExchangeScope ExchangeScope
+	// ResolvedReasoningGroup is the target-compatibility group resolved for
+	// this exchange (model-table fact first, then the provider flag).
+	ResolvedReasoningGroup string
 
 	// inboundCredential is the client credential the target request forwards
 	// when inbound authentication is configured. It binds the envelope to
 	// that client and is never serialized or logged.
 	inboundCredential Credential
-	// envelopeMiss, when set, is notified with the cause of each dropped
-	// reasoning envelope (see ReasoningEnvelopeMiss* constants).
-	envelopeMiss func(reason string)
+	// envelopeObserver, when set, receives one event per reasoning-envelope
+	// operation (seal/open, ok/miss/reject) for metrics.
+	envelopeObserver EnvelopeObserver
+	// sealPrefixDigest is the prefix digest a sealed artifact is bound to when
+	// prefix binding is enabled: the request history preceding the position
+	// the artifact will occupy on replay.
+	sealPrefixDigest []byte
+
+	// continuityMappingKey scopes previous_response_id chains to the caller
+	// and the upstream account (see ContinuityStore.ScopeDigest).
+	continuityMappingKey string
 }
 
 // lossPolicy returns the exchange loss policy, or the strictest policy when

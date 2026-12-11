@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -28,10 +29,82 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
+
+// envelopeSettings is one scope's reasoning-envelope tuning. Every field is
+// dual: a provider inherits what it does not set.
+type envelopeSettings struct {
+	Pad              bool
+	MaxAge           time.Duration
+	MaxCount         int
+	MaxArtifactBytes int
+	MaxRequestBytes  int
+	BindPrefix       bool
+}
+
+// effectiveEnvelopeSettings overlays a provider's set fields on the server's.
+func (p *Provider) effectiveEnvelopeSettings(server envelopeSettings) envelopeSettings {
+	own := p.Envelope
+	return envelopeSettings{
+		Pad:              dualScalar(p.sectionSet("transcode-envelope-pad"), own.Pad, server.Pad, false),
+		MaxAge:           dualScalar(p.sectionSet("transcode-envelope-max-age"), own.MaxAge, server.MaxAge, 0),
+		MaxCount:         dualScalar(p.sectionSet("transcode-envelope-max-count"), own.MaxCount, server.MaxCount, 0),
+		MaxArtifactBytes: dualScalar(p.sectionSet("transcode-envelope-max-artifact-bytes"), own.MaxArtifactBytes, server.MaxArtifactBytes, 0),
+		MaxRequestBytes:  dualScalar(p.sectionSet("transcode-envelope-max-request-bytes"), own.MaxRequestBytes, server.MaxRequestBytes, 0),
+		BindPrefix:       dualScalar(p.sectionSet("transcode-envelope-bind-prefix"), own.BindPrefix, server.BindPrefix, false),
+	}
+}
+
+// validate refuses negative tuning values at startup.
+func (e envelopeSettings) validate() error {
+	switch {
+	case e.MaxAge < 0:
+		return fmt.Errorf("-transcode-envelope-max-age must not be negative (got %s)", e.MaxAge)
+	case e.MaxCount < 0:
+		return fmt.Errorf("-transcode-envelope-max-count must not be negative (got %d)", e.MaxCount)
+	case e.MaxArtifactBytes < 0:
+		return fmt.Errorf("-transcode-envelope-max-artifact-bytes must not be negative (got %d)", e.MaxArtifactBytes)
+	case e.MaxRequestBytes < 0:
+		return fmt.Errorf("-transcode-envelope-max-request-bytes must not be negative (got %d)", e.MaxRequestBytes)
+	}
+	return nil
+}
+
+// configured returns a codec view carrying these settings. The zero settings
+// return the codec itself, so the shared ephemeral codec keeps its identity
+// when nothing overrides its defaults; otherwise a copy is configured, because
+// the underlying codec may be shared by several providers.
+func (e envelopeSettings) configured(codec *transcode.ReasoningCodec) *transcode.ReasoningCodec {
+	if codec == nil || e == (envelopeSettings{}) {
+		return codec
+	}
+	out := *codec
+	e.apply(&out)
+	return &out
+}
+
+// apply configures a codec with the settings.
+func (e envelopeSettings) apply(codec *transcode.ReasoningCodec) {
+	if codec == nil {
+		return
+	}
+	codec.Pad = e.Pad
+	codec.MaxAge = e.MaxAge
+	if e.MaxCount > 0 {
+		codec.MaxCount = e.MaxCount
+	}
+	if e.MaxArtifactBytes > 0 {
+		codec.MaxArtifactBytes = e.MaxArtifactBytes
+	}
+	if e.MaxRequestBytes > 0 {
+		codec.MaxRequestBytes = e.MaxRequestBytes
+	}
+	codec.BindPrefix = e.BindPrefix
+}
 
 // envelopeKeySpec is one configuration scope's loaded envelope-key sources.
 // An empty spec inherits the ephemeral default; disabled is the explicit
@@ -224,10 +297,14 @@ func (c *Config) resolveReasoningEnvelopes() error {
 		if len(p.transcodeMappings) == 0 {
 			continue
 		}
-		for j := range p.transcodeMappings {
-			p.transcodeMappings[j].Mapping.ReasoningCodec = codecs[i]
+		settings := p.effectiveEnvelopeSettings(c.Server.Envelope)
+		if err := settings.validate(); err != nil {
+			return fmt.Errorf("provider %q: %w", effectiveName(p), err)
 		}
-		logReasoningEnvelopeMode(p, codecs[i])
+		for j := range p.transcodeMappings {
+			p.transcodeMappings[j].Mapping.ReasoningCodec = settings.configured(codecs[i])
+		}
+		logReasoningEnvelopeMode(p, settings.configured(codecs[i]))
 	}
 	return nil
 }
@@ -236,14 +313,25 @@ func (c *Config) resolveReasoningEnvelopes() error {
 // key, a key identifier, or any other secret byte.
 func logReasoningEnvelopeMode(p *Provider, codec *transcode.ReasoningCodec) {
 	name := effectiveName(p)
-	switch {
-	case codec == nil:
-		log.Printf("transcode: provider %q: reasoning envelopes disabled (-transcode-envelope-key none)", name)
-	case codec.Ephemeral():
-		log.Printf("transcode: provider %q: reasoning envelopes enabled (ephemeral process key; single-process only - configure -transcode-envelope-key to preserve across restarts/replicas, or none to disable)", name)
-	default:
-		log.Printf("transcode: provider %q: reasoning envelopes enabled (%d configured key(s); first seals, all verify)", name, codec.KeyCount())
+	if codec == nil {
+		log.Printf("transcode: provider %q: reasoning envelopes disabled (envelope-mode=disabled key-count=0 mode-reason=-transcode-envelope-key-none)", name)
+		return
 	}
+	// sealing-kid is the key identifier already carried on the wire: it is not
+	// secret, but it does make envelopes more linkable across logs.
+	sealing := codec.SealingKeyID()
+	kid := hex.EncodeToString(sealing[:])
+	mode := "explicit"
+	if codec.Ephemeral() {
+		mode = "ephemeral process key; single-process only - configure -transcode-envelope-key to preserve across restarts/replicas, or none to disable"
+	}
+	log.Printf("transcode: provider %q: reasoning envelopes enabled (envelope-mode=inline key-count=%d sealing-kid=%s mode-reason=%s)", name, codec.KeyCount(), kid, mode)
+}
+
+// logPrincipalMode names the resolved principal mode. Hyphen-bound summaries
+// keep the line out of the TUI error-toast heuristic.
+func logPrincipalMode(p *Provider, settings principalSettings) {
+	log.Printf("transcode: provider %q: principal-mode=%s", effectiveName(p), settings.Mode)
 }
 
 // parseEnvelopeSources validates one scope's -transcode-envelope-key syntax and

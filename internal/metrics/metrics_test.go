@@ -755,10 +755,10 @@ func TestCollector_RouteTimeoutTracking(t *testing.T) {
 
 func TestCollectorReasoningEnvelopeMisses(t *testing.T) {
 	c := NewCollector()
-	c.IncReasoningEnvelopeMiss("ephemeral_key_mismatch")
-	c.IncReasoningEnvelopeMiss("ephemeral_key_mismatch")
-	c.IncReasoningEnvelopeMiss("foreign_scope")
-	c.IncReasoningEnvelopeMiss("") // ignored
+	c.ObserveEnvelope("open", "miss", "ephemeral_key_mismatch", 0)
+	c.ObserveEnvelope("open", "miss", "ephemeral_key_mismatch", 0)
+	c.ObserveEnvelope("open", "miss", "foreign_scope", 0)
+	c.ObserveEnvelope("open", "miss", "", 0) // ignored
 
 	snap := c.Snapshot()
 	if snap.EnvelopeMisses["ephemeral_key_mismatch"] != 2 || snap.EnvelopeMisses["foreign_scope"] != 1 {

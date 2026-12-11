@@ -5,18 +5,33 @@ import (
 	"encoding/json"
 )
 
+// Native scrub kinds for the native_scrubbed metric.
+const (
+	NativeScrubV2                 = "v2"
+	NativeScrubReference          = "reference"
+	NativeScrubUnsupportedVersion = "unsupported_version"
+	NativeScrubMalformed          = "malformed"
+	NativeScrubSynthetic          = "synthetic"
+)
+
 // ScrubNativeReasoning removes the reasoning this proxy owns from a native
 // request: thinking it synthesized and envelopes it sealed. A conversation that
 // moves from a converted model to a natively served one replays them, and the
 // upstream refuses a signature it did not issue. An item that is only reasoning
 // is removed, with the message it leaves empty; a part that is the client's own
 // content loses the signature alone. Every other byte is kept, and a document of
-// another shape is returned unchanged for the upstream to judge.
-func ScrubNativeReasoning(protocol NativeProtocol, body []byte) []byte {
+// another shape is returned unchanged for the upstream to judge. onScrub, when
+// non-nil, is called once per removed value with its kind.
+func ScrubNativeReasoning(protocol NativeProtocol, body []byte, onScrub func(kind string)) []byte {
 	if !bytes.Contains(body, []byte(SyntheticThinkingSignature)) &&
-		!bytes.Contains(body, []byte(reasoningEnvelopePrefix)) &&
+		!bytes.Contains(body, []byte(EnvelopeEncodedFamily)) &&
 		!bytes.Contains(body, []byte(`\u`)) {
 		return body
+	}
+	report := func(kind string) {
+		if onScrub != nil {
+			onScrub(kind)
+		}
 	}
 	switch protocol {
 	case NativeMessages:
@@ -24,23 +39,55 @@ func ScrubNativeReasoning(protocol NativeProtocol, body []byte) []byte {
 			return editNested(message, "content", func(block []byte) ([]byte, bool) {
 				kind := stringMember(block, "type")
 				thinking := kind == string(AnthropicContentBlockTypeThinking) || kind == string(AnthropicContentBlockTypeRedactedThinking)
-				return block, !thinking || !ownsSignature(stringMember(block, "signature")) && !ownsSignature(stringMember(block, "data"))
+				if !thinking {
+					return block, true
+				}
+				for _, name := range []string{"signature", "data"} {
+					if scrubKind, owned := ownedSignatureKind(stringMember(block, name)); owned {
+						report(scrubKind)
+						return block, false
+					}
+				}
+				return block, true
 			})
 		})
 	case NativeResponses:
 		return editMember(body, "input", func(item []byte) ([]byte, bool) {
-			return item, !ownsSignature(stringMember(item, "encrypted_content"))
+			switch stringMember(item, "type") {
+			case "reasoning", "compaction":
+				if scrubKind, owned := ownedSignatureKind(stringMember(item, "encrypted_content")); owned {
+					report(scrubKind)
+					return item, false
+				}
+			}
+			return item, true
 		})
 	case NativeInteractions:
-		return editMember(body, "input", func(step []byte) ([]byte, bool) {
-			return step, stringMember(step, "type") != "thought" || !ownsSignature(stringMember(step, "signature"))
-		})
+		// Both flat input[] steps and the steps nested in a multi-turn
+		// entry's content[] are scrubbed. A thought step with an owned
+		// signature is dropped whole; every other step keeps its identity and
+		// loses only the signature member.
+		var scrubStep func([]byte) ([]byte, bool)
+		scrubStep = func(step []byte) ([]byte, bool) {
+			if stringMember(step, "type") == "thought" {
+				if scrubKind, owned := ownedSignatureKind(stringMember(step, "signature")); owned {
+					report(scrubKind)
+					return step, false
+				}
+			} else if scrubKind, owned := ownedSignatureKind(stringMember(step, "signature")); owned {
+				report(scrubKind)
+				step = dropMember(step, "signature")
+			}
+			return editNested(step, "content", scrubStep)
+		}
+		return editMember(body, "input", scrubStep)
 	case NativeGemini:
 		return editMember(body, "contents", func(content []byte) ([]byte, bool) {
 			return editNested(content, "parts", func(part []byte) ([]byte, bool) {
 				rest := part
 				for _, name := range []string{"thoughtSignature", "thought_signature"} { // the API reads both
-					if ownsSignature(stringMember(rest, name)) {
+					if scrubKind, owned := ownedSignatureKind(stringMember(rest, name)); owned {
+						report(scrubKind)
 						rest = dropMember(rest, name)
 					}
 				}
@@ -51,15 +98,44 @@ func ScrubNativeReasoning(protocol NativeProtocol, body []byte) []byte {
 				if json.Unmarshal(rest, &members) != nil {
 					return rest, true
 				}
-				return rest, len(members) > 0 && string(members["thought"]) != "true"
+				if len(members) == 0 || string(members["thought"]) == "true" {
+					return rest, false
+				}
+				// A proxy-emitted empty-text carrier carries nothing the
+				// client wrote: drop it rather than replay a hollow part.
+				if text, ok := members["text"]; ok && string(text) == `""` {
+					if len(members) == 1 ||
+						(len(members) == 2 && string(members["thought"]) == "false") {
+						return rest, false
+					}
+				}
+				return rest, true
 			})
 		})
 	}
 	return body
 }
 
-// ownsSignature reports whether an opaque value is one this proxy made.
-func ownsSignature(s string) bool { return s == SyntheticThinkingSignature || isReasoningEnvelope(s) }
+// ownedSignatureKind classifies a value this proxy owns for the scrub metric.
+func ownedSignatureKind(s string) (string, bool) {
+	switch {
+	case s == SyntheticThinkingSignature:
+		return NativeScrubSynthetic, true
+	case isReasoningEnvelope(s):
+		switch ClassifyEnvelope(s, 0) {
+		case EnvelopeCurrent:
+			return NativeScrubV2, true
+		case EnvelopeReference:
+			return NativeScrubReference, true
+		case EnvelopeUnsupportedVersion:
+			return NativeScrubUnsupportedVersion, true
+		default:
+			return NativeScrubMalformed, true
+		}
+	default:
+		return "", false
+	}
+}
 
 // editMember maps the elements of an array member of a document.
 func editMember(body []byte, key string, each func([]byte) ([]byte, bool)) []byte {

@@ -78,6 +78,7 @@ type proxyConfig struct {
 	transcodeMappings      []TranscodeMapping
 	nativeRoutes           []NativeRoute
 	authPolicy             *auth.AuthPolicy
+	principalResolver      transcode.PrincipalResolver
 	modelCatalog           *transcode.CatalogConfig
 	opencode               transcode.OpencodePreset
 }
@@ -631,6 +632,24 @@ func (o *AuthPolicyOption) applyProxyOption(cfg *proxyConfig) error {
 	return nil
 }
 
+// PrincipalResolverOption attaches the pre-admission principal resolver.
+type PrincipalResolverOption struct {
+	value transcode.PrincipalResolver
+}
+
+// WithPrincipalResolver returns an option that sets the resolver verifying
+// caller identity before admission on every POST to this provider's
+// transcoded or native routes. A nil resolver (the default) leaves the
+// in-handler derivation (inbound credential or shared route principal).
+func WithPrincipalResolver(resolver transcode.PrincipalResolver) *PrincipalResolverOption {
+	return &PrincipalResolverOption{value: resolver}
+}
+
+func (o *PrincipalResolverOption) applyProxyOption(cfg *proxyConfig) error {
+	cfg.principalResolver = o.value
+	return nil
+}
+
 var (
 	_ Option = (*UpstreamOption)(nil)
 	_ Option = (*MatcherOption)(nil)
@@ -656,4 +675,5 @@ var (
 	_ Option = (*AdaptiveHeadroomWindowOption)(nil)
 	_ Option = (*LimitAllOption)(nil)
 	_ Option = (*AuthPolicyOption)(nil)
+	_ Option = (*PrincipalResolverOption)(nil)
 )

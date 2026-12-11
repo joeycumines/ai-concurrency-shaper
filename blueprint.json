@@ -35,7 +35,7 @@
     "knowledgeMaintenance": "`knowledgeStore` is the consolidated, self-contained single source of truth for exact binary grammars, byte arithmetic, cryptographic derivations, scoping/principal rules, dialect replay contracts, store protocols, key lifecycle/reload semantics, CLI flag scopes (`knowledgeStore.flagScopeMatrix`), startup validation (`knowledgeStore.startupValidationMatrix`), containerized SSH multi-agent E2E architecture (`knowledgeStore.integrationArchitecture`, `knowledgeStore.agentHarnessMatrix`), the offline upstream simulator (`knowledgeStore.upstreamSimulatorProfiles`), the 20-direction wire matrix (`knowledgeStore.twentyDirectionMatrix`), carrier/restoration rules (`knowledgeStore.carrierAndRestorationMatrix`), HTTP-boundary/KAT verification specs (`knowledgeStore.testVectorsAndVerificationMatrix`), Prometheus/TUI/journal observability (`knowledgeStore.observabilityAndMetricsMatrix`), resolved design seams (`knowledgeStore.resolvedSeams`), verified live-code facts (`knowledgeStore.liveCodebaseFacts`), and file placement (`knowledgeStore.fileOrganizationMap`). `knowledgeStore` holds only settled, executable planning state and lookup data — never open questions, parked trade-offs, or deferred work. Record any discovered schema, platform, or runtime discrepancy in `blueprint.json` immediately and reassess downstream tasks holistically. Only the orchestrating agent writes `blueprint.json`."
   },
   "statusSection": {
-    "currentState": "Milestones 1 (offline upstream verification foundation) and 2 (real-engine llama-server suite + opt-in live-vendor conformance) are Done. Milestone 3 (primary vendor CLI harness) is In Progress: its suite is green and the remaining gap is PTY steering for every target (proven for claude-code; codex and other non-submitting TUIs are pinned). Milestone 4 (extended BYOK CLI harness) is In Progress with its suite green: nine CLIs, 26 headless directions (native and cross-dialect), 8 tool-execution proofs (7 tool loops plus aider's edit block), 9 SIGINT + recovery proofs, 5 resumed follow-ups (cline pinned), PTY steering for pi/kilo/crush, and pi model switching; remaining is the independent quality review. Then the product rework milestones follow in blueprint order.",
+    "currentState": "Milestones 1-5 are Done. Milestone 5 (sole v2 envelope core, 3-axis ExchangeScope, pre-admission principal gate with JWT/JWKS + trusted-header + mTLS, inbound TLS/mTLS, envelope/principal flags, EnvelopeObserver telemetry, KAT/fuzz vectors, and the two new offline suites) passed every gate: host -race suite, lint, cross-platform compile, integration-tests-fast, the vendor CLI suite, and an independent quality review whose findings were all fixed. Milestone 6 (scoped reference-handle storage with hybrid spillover and Redis-backed continuity) is next.",
     "goalState": "The proxy's transcoding and native-passthrough opaque-reasoning subsystem is completely reworked into the sole v2 (`0x02`, `\"acs-envelope\"`) format across all 4 client x 5 upstream dialects including first-class `UpstreamChat` (20 directions, streaming + non-streaming), all 6 deployment topologies (zero-config ephemeral inline; persistent crash-safe `file:`/`init-file:` + `exec:` + fleet-wide atomic live reload; multi-replica 3-axis decoupled scoping with pre-admission JWT/JWKS, CIDR-trusted-header, and inbound TLS/mTLS principal verification; encrypted memory and stdlib RESP/Redis reference-handle stores with hybrid spillover and Redis-backed 3-axis `previous_response_id` continuity; explicit `none`), hardened `GeminiSignatureStore`, full-system low-cardinality Prometheus/TUI/journal observability including Anthropic and OpenAI Responses `input_transformations`, honest documentation, and an anti-tautology verification stack (16-profile adversarial upstream simulator, 20-direction wire matrix, 15 containerized agentic CLIs over SSH pinned to cross-dialect directions, real `llama-server` engine suite, opt-in `integration/manual/` live conformance harness, real `redis:8`/`valkey:9`/`redis:6.0`/`nginx:1.29`/`dex:v2.46.1`/`prometheus:v3.16.0`) passing `gmake fmt && gmake lint && gmake test GO_TEST_FLAGS=-race && gmake docker-build && gmake integration-tests` plus the linux/darwin/windows compile gate, with every milestone cleared by an independent subagent `/quality-check` review.",
     "goalFocus": [
       {
@@ -436,26 +436,146 @@
           "S7 envelope hygiene: every upstream request body is scanned for the `YWNzLWVudmVsb3Bl` prefix and the synthetic marker signature — zero occurrences."
         ],
         "cells": [
-          {"client": "Messages", "upstream": "Messages", "mode": "native", "profiles": "`anthropic-fable-strict`, `anthropic-oss-unsigned`", "specific": "Byte-exact forwarding except model rewrite and keyless scrub; ordinary user prose mentioning the family prefix preserved byte-for-byte."},
-          {"client": "Messages", "upstream": "Responses", "mode": "cross", "profiles": "`responses-openai-gpt62-strict`, `responses-azure-stateless`, `responses-meta-include-required`", "specific": "reasoning + compaction + per-message phase + recorded `PairedItemIDs` cleanup + `reasoning_item_id_policy=omit`."},
-          {"client": "Messages", "upstream": "Gemini", "mode": "cross", "profiles": "`gemini-gc-strict-v4`", "specific": "first-FC thoughtSignature, trailing empty-text parts, `inlineData`, CONTINUATION auto-continue, `GeminiSignatureStore` fallback."},
-          {"client": "Messages", "upstream": "Interactions", "mode": "cross", "profiles": "`gemini-interactions-cloud`, `gemini-interactions-developer`", "specific": "thought steps, Cloud step signatures, provider steps, `requires_continuation` auto-continue."},
-          {"client": "Messages", "upstream": "Chat", "mode": "cross", "profiles": "all six chat profiles", "specific": "`reasoning_content`, `reasoning`, `extra_content.google.thought_signature`, merged `reasoning_details[]`, strict OpenAI/Groq zero extra fields."},
-          {"client": "Responses", "upstream": "Messages", "mode": "cross", "profiles": "`anthropic-fable-strict`, `anthropic-cohort-warn`, `anthropic-oss-unsigned`", "specific": "thinking incl. empty omitted-display, redacted_thinking, `block_binding` flag + merged beta, cascade pruning, `between_tools`, compaction blocks."},
-          {"client": "Responses", "upstream": "Responses", "mode": "native", "profiles": "`responses-openai-gpt62-strict`", "specific": "Byte-exact + keyless scrub of proxy-owned `reasoning` and `compaction` items."},
-          {"client": "Responses", "upstream": "Gemini", "mode": "cross", "profiles": "`gemini-gc-strict-v4`", "specific": "thoughtSignature + CONTINUATION auto-continue + signature store + `previous_response_id` 3-axis continuity."},
-          {"client": "Responses", "upstream": "Interactions", "mode": "cross", "profiles": "`gemini-interactions-cloud`", "specific": "thought + Cloud step signatures + `requires_continuation` auto-continue."},
-          {"client": "Responses", "upstream": "Chat", "mode": "cross", "profiles": "all six chat profiles", "specific": "all chat replay modes + `previous_response_id` continuity against a stateless chat upstream."},
-          {"client": "Gemini", "upstream": "Messages", "mode": "cross", "profiles": "`anthropic-fable-strict`", "specific": "1-slot bundle `[thinking, redacted_thinking]` restored at Anthropic start-of-turn / before the anchored `tool_use`, cascade."},
-          {"client": "Gemini", "upstream": "Responses", "mode": "cross", "profiles": "`responses-openai-gpt62-strict`", "specific": "1-slot bundle `[reasoning, compaction, phase]` restored in order."},
-          {"client": "Gemini", "upstream": "Gemini", "mode": "native", "profiles": "`gemini-gc-strict-v4`", "specific": "Byte-exact + keyless scrub of `thoughtSignature`/`thought_signature`, empty-text and thought carrier part drop."},
-          {"client": "Gemini", "upstream": "Interactions", "mode": "cross", "profiles": "`gemini-interactions-cloud`, `gemini-interactions-developer`", "specific": "CONTINUATION <-> `requires_continuation` pass-through + step signatures; Developer never receives function-step signatures."},
-          {"client": "Gemini", "upstream": "Chat", "mode": "cross", "profiles": "`chat-gemini-openai-compat`, `chat-openrouter-details`, `chat-deepseek-kimi-strict`", "specific": "1-slot bundle of `reasoning_details[]` / `extra_content` signature / `reasoning_content`."},
-          {"client": "Interactions", "upstream": "Messages", "mode": "cross", "profiles": "`anthropic-fable-strict`", "specific": "thinking + redacted_thinking + cascade."},
-          {"client": "Interactions", "upstream": "Responses", "mode": "cross", "profiles": "`responses-openai-gpt62-strict`", "specific": "reasoning + compaction + phase."},
-          {"client": "Interactions", "upstream": "Gemini", "mode": "cross", "profiles": "`gemini-gc-strict-v4`", "specific": "`requires_continuation` <-> CONTINUATION pass-through + thoughtSignature."},
-          {"client": "Interactions", "upstream": "Interactions", "mode": "native", "profiles": "`gemini-interactions-cloud`", "specific": "Byte-exact + keyless scrub across BOTH flat `input[]` steps AND nested multi-turn `input[].content[]`."},
-          {"client": "Interactions", "upstream": "Chat", "mode": "cross", "profiles": "all six chat profiles", "specific": "all chat replay modes + strict refusal of a client `continuation_token` toward Chat."}
+          {
+            "client": "Messages",
+            "upstream": "Messages",
+            "mode": "native",
+            "profiles": "`anthropic-fable-strict`, `anthropic-oss-unsigned`",
+            "specific": "Byte-exact forwarding except model rewrite and keyless scrub; ordinary user prose mentioning the family prefix preserved byte-for-byte."
+          },
+          {
+            "client": "Messages",
+            "upstream": "Responses",
+            "mode": "cross",
+            "profiles": "`responses-openai-gpt62-strict`, `responses-azure-stateless`, `responses-meta-include-required`",
+            "specific": "reasoning + compaction + per-message phase + recorded `PairedItemIDs` cleanup + `reasoning_item_id_policy=omit`."
+          },
+          {
+            "client": "Messages",
+            "upstream": "Gemini",
+            "mode": "cross",
+            "profiles": "`gemini-gc-strict-v4`",
+            "specific": "first-FC thoughtSignature, trailing empty-text parts, `inlineData`, CONTINUATION auto-continue, `GeminiSignatureStore` fallback."
+          },
+          {
+            "client": "Messages",
+            "upstream": "Interactions",
+            "mode": "cross",
+            "profiles": "`gemini-interactions-cloud`, `gemini-interactions-developer`",
+            "specific": "thought steps, Cloud step signatures, provider steps, `requires_continuation` auto-continue."
+          },
+          {
+            "client": "Messages",
+            "upstream": "Chat",
+            "mode": "cross",
+            "profiles": "all six chat profiles",
+            "specific": "`reasoning_content`, `reasoning`, `extra_content.google.thought_signature`, merged `reasoning_details[]`, strict OpenAI/Groq zero extra fields."
+          },
+          {
+            "client": "Responses",
+            "upstream": "Messages",
+            "mode": "cross",
+            "profiles": "`anthropic-fable-strict`, `anthropic-cohort-warn`, `anthropic-oss-unsigned`",
+            "specific": "thinking incl. empty omitted-display, redacted_thinking, `block_binding` flag + merged beta, cascade pruning, `between_tools`, compaction blocks."
+          },
+          {
+            "client": "Responses",
+            "upstream": "Responses",
+            "mode": "native",
+            "profiles": "`responses-openai-gpt62-strict`",
+            "specific": "Byte-exact + keyless scrub of proxy-owned `reasoning` and `compaction` items."
+          },
+          {
+            "client": "Responses",
+            "upstream": "Gemini",
+            "mode": "cross",
+            "profiles": "`gemini-gc-strict-v4`",
+            "specific": "thoughtSignature + CONTINUATION auto-continue + signature store + `previous_response_id` 3-axis continuity."
+          },
+          {
+            "client": "Responses",
+            "upstream": "Interactions",
+            "mode": "cross",
+            "profiles": "`gemini-interactions-cloud`",
+            "specific": "thought + Cloud step signatures + `requires_continuation` auto-continue."
+          },
+          {
+            "client": "Responses",
+            "upstream": "Chat",
+            "mode": "cross",
+            "profiles": "all six chat profiles",
+            "specific": "all chat replay modes + `previous_response_id` continuity against a stateless chat upstream."
+          },
+          {
+            "client": "Gemini",
+            "upstream": "Messages",
+            "mode": "cross",
+            "profiles": "`anthropic-fable-strict`",
+            "specific": "1-slot bundle `[thinking, redacted_thinking]` restored at Anthropic start-of-turn / before the anchored `tool_use`, cascade."
+          },
+          {
+            "client": "Gemini",
+            "upstream": "Responses",
+            "mode": "cross",
+            "profiles": "`responses-openai-gpt62-strict`",
+            "specific": "1-slot bundle `[reasoning, compaction, phase]` restored in order."
+          },
+          {
+            "client": "Gemini",
+            "upstream": "Gemini",
+            "mode": "native",
+            "profiles": "`gemini-gc-strict-v4`",
+            "specific": "Byte-exact + keyless scrub of `thoughtSignature`/`thought_signature`, empty-text and thought carrier part drop."
+          },
+          {
+            "client": "Gemini",
+            "upstream": "Interactions",
+            "mode": "cross",
+            "profiles": "`gemini-interactions-cloud`, `gemini-interactions-developer`",
+            "specific": "CONTINUATION <-> `requires_continuation` pass-through + step signatures; Developer never receives function-step signatures."
+          },
+          {
+            "client": "Gemini",
+            "upstream": "Chat",
+            "mode": "cross",
+            "profiles": "`chat-gemini-openai-compat`, `chat-openrouter-details`, `chat-deepseek-kimi-strict`",
+            "specific": "1-slot bundle of `reasoning_details[]` / `extra_content` signature / `reasoning_content`."
+          },
+          {
+            "client": "Interactions",
+            "upstream": "Messages",
+            "mode": "cross",
+            "profiles": "`anthropic-fable-strict`",
+            "specific": "thinking + redacted_thinking + cascade."
+          },
+          {
+            "client": "Interactions",
+            "upstream": "Responses",
+            "mode": "cross",
+            "profiles": "`responses-openai-gpt62-strict`",
+            "specific": "reasoning + compaction + phase."
+          },
+          {
+            "client": "Interactions",
+            "upstream": "Gemini",
+            "mode": "cross",
+            "profiles": "`gemini-gc-strict-v4`",
+            "specific": "`requires_continuation` <-> CONTINUATION pass-through + thoughtSignature."
+          },
+          {
+            "client": "Interactions",
+            "upstream": "Interactions",
+            "mode": "native",
+            "profiles": "`gemini-interactions-cloud`",
+            "specific": "Byte-exact + keyless scrub across BOTH flat `input[]` steps AND nested multi-turn `input[].content[]`."
+          },
+          {
+            "client": "Interactions",
+            "upstream": "Chat",
+            "mode": "cross",
+            "profiles": "all six chat profiles",
+            "specific": "all chat replay modes + strict refusal of a client `continuation_token` toward Chat."
+          }
         ],
         "multiHopSwitching": [
           "Messages client: `UpstreamMessages -> UpstreamChat -> UpstreamMessages` (two `--provider` sections, client switches model): the middle hop omits Anthropic envelopes as `target_mismatch` without leaking them to Chat or mutating client history; the third hop restores them byte-exact.",
@@ -713,7 +833,7 @@
         "continuityBackend": "DECISION: Redis-backed continuity when the provider's envelope store is Redis, in-process otherwise; keyed by principal + account (not target).",
         "anthropicCompaction": "DECISION: `anthropic_compaction` is modeled and replayed (kind 10) because an `UpstreamMessages` deployment can emit compaction blocks on transcoded exchanges; request-side Anthropic `context_management`/`compaction` parameters stay native-only.",
         "realEngineTokenBudget": "DECISION: the real-engine suite bounds generation at max_tokens 256, not the <= 64 stated in layer3RealEngine.coverage. Evidence: with 64 tokens Qwen3 0.6B spends the entire budget inside its reasoning block and most directions then return an empty visible answer (stop_reason max_tokens), so a 64-token bound cannot observe reasoning-field placement, usage, or terminal handling. 256 keeps the whole suite at about 72s while letting the model finish thinking and answer. Recorded as a deliberate deviation from the coverage text.",
-      "chatClients": "DECISION: CLIs that speak Chat Completions are served by native `chat` routes only; their cross-dialect coverage comes from their Messages/Responses/Gemini modes."
+        "chatClients": "DECISION: CLIs that speak Chat Completions are served by native `chat` routes only; their cross-dialect coverage comes from their Messages/Responses/Gemini modes."
       },
       "liveCodebaseFacts": [
         "`go.mod`: `go 1.27.4`; `github.com/creack/pty v1.1.24 // indirect`; `golang.org/x/sys v0.50.0 // indirect`.",
@@ -780,7 +900,8 @@
       "task": "Rework the envelope core to sole v2 (0x02) with innerFlags, HKDF per-message crypto, keyless native scrubbing, decoupled 3-axis scoping, the pre-admission JWT/JWKS + trusted-header + mTLS principal gate, inbound TLS/mTLS, envelope/principal telemetry, and offline core + IdP/Nginx/mTLS suites",
       "description": "Requires the green 20-direction baseline and both CLI harness suites. Incremental confirmation: read `internal/transcode/{ir.go,losses.go,reasoningenvelope.go,nativescrub.go,continuity.go,auth.go,limits.go,handler.go,handlerrequest.go,handlererrors.go,messagesrequestdecode.go,responsesturns.go,responsesoutput.go,geminirequestparts.go,interactionsrequest.go,jsonequality.go}`, `internal/proxy/{new.go,limited.go,proxy.go,native.go,transcodedispatcher.go}`, `internal/config/{flags.go,parser.go,transcode.go,transcodecli.go,modeltable.go,config.go,auth.go,envelope.go}` (verifying `rcclient.DecodeMaterial` in `UpstreamTLSConfig`, `Config.Close()` at `config.go:579`, `cloneTranscodeMapping` at `config.go:407`, and `auth.DynamicSecretSource` in `buildAuthPolicy`), `internal/metrics/{metrics.go,prom.go}`, and `main.go`, cross-checking every line pointer in `knowledgeStore.liveCodebaseFacts`. Implement per `knowledgeStore.wireFormatV2`, `knowledgeStore.nativeScrubbing`, `knowledgeStore.recordKindFieldTable`, `knowledgeStore.carrierAndRestorationMatrix`, `knowledgeStore.scopingAndPrincipals`, `knowledgeStore.flagScopeMatrix`, `knowledgeStore.startupValidationMatrix`, `knowledgeStore.observabilityAndMetricsMatrix`, and `knowledgeStore.testVectorsAndVerificationMatrix`: (1) separate placement-anchored replay IR into `internal/transcode/replayunit.go` (registering the 6 kinds the live code emits: 1, 2, 3, 6, 7, 8) and policy/report mechanics into `internal/transcode/lossreport.go`, adding `FeatureUnsupportedEnvelopeVersion` (`unsupported_envelope_version`, strict default) and `FeatureReasoningPrincipalMismatch` (`reasoning_principal_mismatch`, default-approved, deniable via `!reasoning_principal_mismatch`) to `losses.go`; (2) create `internal/transcode/canonicaljson.go` (`json.Decoder.UseNumber()`, sorted keys, preserved array order and omitted-vs-`null`) — the single canonicalizer later reused by `ComputePrefixDigest`, `ReplayAnchor` encoding, and `GeminiSignatureStore`; (3) create `envelopeformat.go` and `envelopecrypto.go` implementing the sole v2 format exactly as specified (78B outer header, 58B min inner header with `innerFlags`, 136B fixed overhead, outer flags `0x01`/`0x04` with reserved bits refused, `ClassifyEnvelope`, StdEncoding emission + 4-variant acceptance, pre-scan ahead of `Strict()`, canonical base64 unpacking, authenticated Padmé, multi-record bundles with strict decode rules, HKDF + per-message Verify-then-Decrypt, keyring dedup + 64-bit `kid` collision fail-fast, 3x16B tags, max-age + 5m skew, dynamic `maxEncodedBytes`, `EnvelopeBudget` counting every recognized token before crypto/store); delete the pre-rework codec from `reasoningenvelope.go` outright and migrate every seal/decode site listed in `knowledgeStore.liveCodebaseFacts`; update `continuity.go:responseItemsToTurns` and all 4 client decoders; (4) upgrade `nativescrub.go` to `ScrubNativeReasoning(protocol, body, onScrub)` with nested `NativeInteractions` `input[].content[]`, JSON-whitespace trimming, and the Gemini `{\"thought\":false,\"text\":\"\"}` carrier rule; (5) implement `envelopescope.go` (`AccountDomain` with base-path-aware `normalizedTarget`), `;reasoning_group=` in `modeltable.go` + `-transcode-reasoning-group` through BOTH branches of `resolveMapped`, `reasoning_group` agreement in `transcodedispatcher.go`, and `ComputePrefixDigest` (excluding envelopes, thinking parts, `cache_control`, transient item ids) behind `-transcode-envelope-bind-prefix`/`innerPrefixBound`; re-key `continuity.go` by principal + account; (6) implement `internal/transcode/principal.go` (`PrincipalResolver`, `PrincipalAuthError`, `WithPrincipal`/`PrincipalFromContext`), `internal/config/principal.go` (stdlib RFC 8725/9068 JWT incl. `crit`/`jku`/`jwk`/`x5u`/`x5c` rejection and JWK `use`/`key_ops`/`alg` checks, JWKS sources incl. HTTPS with `-transcode-principal-jwks-ca`, refresh + rate-limited unknown-`kid` refresh closed in `Config.Close()`; trusted-header with `Unmap()`; mtls), and `internal/proxy/principalgate.go` invoked in `Proxy.ServeHTTP` before the breaker peek/queue-depth/body read/queue-comments/`acquireSlot` for POSTs on the provider's transcoded and native routes, deleting the principal header / dedicated JWT header before admission, rendering refusals through the dialect error renderer extracted from `writeDialectHTTPError`; `convertRequest` consumes the context principal; (7) inbound TLS/mTLS (`internal/config/inboundtls.go`, `maintls.go`, `tls.NewListener` in `main.go` preserving `listening on <addr>`, `inbound-tls:` line, `defer cfg.Close()` after `ResolveAndValidate`); (8) map `errEnvelopeBudgetExceeded` (`413`) in `handler.go:ServeHTTP` through `writeDialectHTTPError(..., ProvenanceLocalRequestConversionError)` so post-commit refusals are dialect SSE errors and breaker-neutral; (9) flags per `knowledgeStore.flagScopeMatrix` (core-milestone subset: envelope pad/max-age/max-count/max-artifact/max-request/bind-prefix, all principal flags, `-bind-*`, account-domain, reasoning-group), `recordExplicitFlags(fs, p, sectioned)` with replace semantics for repeatable dual flags, deep copies in `cloneMapping` and `cloneTranscodeMapping`, and the matching `knowledgeStore.startupValidationMatrix` rows; (10) telemetry wired in this milestone: `EnvelopeObserver` replacing `HandlerConfig.EnvelopeMiss`, `ServerCollector` + `WritePrometheusFleetWithServer` + reset together on TUI Reset Stats, families `operations`, `misses` (reasons this milestone produces), `rejections`, `native_scrubbed`, `bytes` histogram, `principal_auth_rejections`, `principal_jwks_refresh`, plus hyphen-bound startup lines (`envelope-mode`, `key-count`, `sealing-kid`, `principal-mode`). Tests: host unit, fuzz (`ClassifyEnvelope`, record decoder, JWT parser), KAT vectors, HTTP-boundary leak suite, post-commit refusal suite, scoping matrix, principal gate ordering tests (refusal with `-queue-comments` + occupied slot produces no commit and no queue consumption), whole-surface model tests updated; PLUS fast suites `integration/reasoning-envelopes-core.compose.yaml` + `internal/integration/reasoning-envelopes-core/` and `integration/principals-and-mtls.compose.yaml` + `internal/integration/principals-and-mtls/` (real `ghcr.io/dexidp/dex:v2.46.1-alpine` + in-network HTTPS Go JWKS server signed by a private CA passed via `-transcode-principal-jwks-ca`, real `nginx:1.29-alpine` trusted proxy reaching `shaper` over dual-stack `:8080`, direct untrusted spoofing container, inbound `-bind-tls`/`-bind-client-ca` mTLS clients); flip the baseline/CLI expectation cells this milestone fixes. MANDATORY QUALITY GATE: `gmake fmt && gmake lint && gmake test GO_TEST_FLAGS=-race`, cross-platform compile gate, `gmake integration-tests-fast`, `gmake integration-test.ai-harnesses-vendor`, independent subagent `/quality-check` (security-focused: crypto, JWT, gate ordering, scrub leaks), resolve, re-verify.",
       "acceptance": "NON-NEGOTIABLE: Only v2 (`0x02`, `\"acs-envelope\"`) exists, with zero earlier-format or WIP-codec code (`grep -rn 'reasoningEnvelopeMagic' internal/` empty); KAT vectors pin the 58B inner header, `innerFlags`, and every error branch; Verify-then-Decrypt strictly precedes AES and unknown keys never decrypt; canonical base64 unpacking restores artifacts bit-exact; native routes scrub every proxy-owned envelope keylessly — including nested `NativeInteractions` `input[].content[]` — while unrelated bytes and prose stay identical; repointed `env:`/`file:` upstream keys yield `account_mismatch`, same-host different base paths do not share continuity, failover mounts do; rotating verified JWTs keep envelopes and `previous_response_id` chains while different users/grants yield `reasoning_principal_mismatch` and Tenant B cannot resolve Tenant A's response ids; `alg:none`/`HS256`/`crit`/`jku`/`jwk`/`x5u`/`x5c` tokens fail 401; principal refusals occur before admission (no queue consumption, no `-queue-comments` commit, breaker untouched) while `errEnvelopeBudgetExceeded` (`413`) and tampered envelopes render pre-commit statuses or post-commit dialect SSE errors without feeding the breaker; real Dex + private-CA JWKS, Nginx trusted-header (IPv4-mapped peer accepted, spoofing refused, header stripped on transcoded and native routes), and inbound mTLS pass `gmake integration-test.principals-and-mtls`; `gmake integration-test.reasoning-envelopes-core` passes; `/metrics` exposes the operations/misses/rejections/native_scrubbed/bytes/principal families; lint (strict deadcode), `-race`, cross-platform gate, updated baseline/vendor-CLI suites, and independent `/quality-check` pass.",
-      "status": "Not Started"
+      "status": "Done",
+      "evidence": "Foundation landed 2026-12-11: canonicaljson.go (UseNumber, sorted keys, exact number tokens, lossless-string refusal), replayunit.go (14 record kinds with their closed field tables, canonical ReplayAnchor, ReplayFields, ReplayProvenance), envelopecrypto.go (HKDF keyring with kid collision refusal, per-message nonce-derived Encrypt-then-MAC, Verify-before-Decrypt, 70B reference handles and records, four-variant classifier, Padme, MaxEncodedBytes), envelopeformat.go (58B inner header, multi-record grammar, canonical opaque-string packing, strict decode) and envelopescope.go (ExchangeScope 3x16B tags, lenPrefixed, ComputePrefixDigest excluding proxy carriers/thinking/transient item ids), each with passing unit tests. Remaining: wire them into the live seal/decode paths, delete the pre-rework codec, principal gate, inbound TLS, flags/telemetry, and the two offline suites. Progress 2026-12-12: the v2 codec is the sole format in the live seal/decode paths and the whole host suite is green; ExchangeScope (principal/account/target) is derived per exchange and shared by envelopes, GeminiSignatureStore, and the continuity store (continuity re-keyed by a process-local principal/account digest); reasoning_group is threaded through the model table fact, the provider flag, and dispatcher claimant agreement; the pre-admission principal gate with JWT/JWKS, trusted-header, and mTLS resolvers and inbound TLS configuration is implemented with principal-mode/envelope-mode startup summaries; KAT vectors pin the subkey derivations, inner header flags, Padmé table, opaque tags, inline/reference tokens, and the encoded ceiling (the KAT also exposed and fixed a std-alphabet classifier bug on the fixed family prefix); fuzz targets cover the classifier, inner decoder, and JWT parser; the scope matrix host tests cover repointed credentials/upstreams, base paths, and tenant isolation; the reasoning-envelopes-core compose suite passes. Remaining: principal/mTLS compose suite, flag documentation, baseline/CLI expectation flips, race and cross-platform gates, quality check. 2026-12-12 update: both offline suites pass (reasoning-envelopes-core; principals-and-mtls with real Dex, an HTTPS JWKS mirror on a private CA, nginx trusted proxy, dual-stack peer unmapping, header stripping on transcoded and native routes, and inbound mTLS). The baseline suite is green with the six drifted cells re-pinned honestly (an interactions signature decode 502 and Gemini-to-chat tool-loop 400s owned by the later Gemini and UpstreamChat replay milestones). Native scrubbing now follows the full contract (nested Interactions turns, provider-step signature stripping, Responses compaction, Gemini empty-text carriers, closed kind reporting). Envelope tuning and principal flags are documented in README and CHANGELOG, the TUI Summary shows envelope operations and rejections, and lint plus the cross-platform compile gate pass. Independent quality review (security-focused) returned PASS WITH FINDINGS; all addressed: prefix binding now seals (digest of the pre-resolution history) and the per-turn digest is computed only for turns carrying tokens; principal refusals call the exchange finalizer so their observed status is journaled and counted; JWK key_ops is tagged and enforced; JWT header/payload decoding rejects duplicate members and trailing data; the reference record is nonce-keyed; multi-unit restore keeps call signatures and every unit; the request budget counts exact decoded bytes; envelope snapshot copies take one lock; the superseded miss-increment method and the README typ overstatement were removed/corrected. FINAL GATES 2026-12-12: gmake fmt and gmake lint clean; gmake test GO_TEST_FLAGS=-race passed; the linux/darwin/windows compile gate passed; gmake integration-tests-fast passed 3/3 (principals-and-mtls, reasoning-envelopes-core, transcode-matrix-baseline) and gmake integration-test.ai-harnesses-vendor passed. Independent /quality-check returned PASS WITH FINDINGS with every finding resolved and re-verified."
     },
     {
       "task": "Implement scoped reference-handle storage (encrypted memory + stdlib RESP/Redis/Valkey) with hybrid spillover and Redis-backed continuity, crash-safe cross-platform key lifecycle, exec: parity, fleet-wide atomic live keyring reload, store/reload telemetry, and real Redis/Valkey/reload + real-CLI E2E",

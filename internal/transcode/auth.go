@@ -182,10 +182,10 @@ func (p AuthPolicy) IsZero() bool {
 	return p.Mode == "" && !p.Inbound && p.Secret == nil && p.Signer == nil && p.CustomHeader == "" && p.AnthropicVersion == ""
 }
 
-// forwardsInbound reports whether the policy authenticates the target request
+// ForwardsInbound reports whether the policy authenticates the target request
 // with the client's own credential. It mirrors ApplyTargetAuthentication's
 // use of the inbound value: none and external-signer never resolve a secret.
-func (p AuthPolicy) forwardsInbound() bool {
+func (p AuthPolicy) ForwardsInbound() bool {
 	return p.Inbound && p.Mode != AuthNone && p.Mode != AuthExternalSigner
 }
 

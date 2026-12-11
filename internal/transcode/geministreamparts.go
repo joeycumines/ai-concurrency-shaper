@@ -155,7 +155,7 @@ func (s *geminiResponsesStreamState) finishPart(
 
 // sealSignature emits a reasoning item that carries the signature, or reports
 // false when envelopes are not configured.
-func (s *geminiResponsesStreamState) sealSignature(kind reasoningKind, signed geminiSignature) ([]ResponsesSSEEvent, bool, error) {
+func (s *geminiResponsesStreamState) sealSignature(kind reasoningFamily, signed geminiSignature) ([]ResponsesSSEEvent, bool, error) {
 	raw, err := json.Marshal(signed)
 	if err != nil {
 		return nil, false, err
@@ -164,7 +164,7 @@ func (s *geminiResponsesStreamState) sealSignature(kind reasoningKind, signed ge
 }
 
 // sealArtifact emits a reasoning item that carries an artifact.
-func (s *geminiResponsesStreamState) sealArtifact(kind reasoningKind, raw []byte) ([]ResponsesSSEEvent, bool, error) {
+func (s *geminiResponsesStreamState) sealArtifact(kind reasoningFamily, raw []byte) ([]ResponsesSSEEvent, bool, error) {
 	token, ok := s.ctx.sealReasoning(kind, raw)
 	if !ok {
 		return nil, false, nil

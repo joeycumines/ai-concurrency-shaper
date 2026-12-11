@@ -193,16 +193,16 @@ func TestGeminiSignatureStoreHonorsExchangeScopeIsolation(t *testing.T) {
 					ModelMap:         ModelMap{AllowIdentity: true},
 					LossPolicy: LossPolicy{Allowed: map[Feature]struct{}{
 						FeatureAuthenticatedThinking:             {},
+						FeatureReasoningPrincipalMismatch:        {},
 						FeatureGeminiThoughtSignaturePlaceholder: {},
 						FeatureGeminiUsageBreakdown:              {},
 						FeatureGeminiModelStatus:                 {},
 						FeatureGeminiToolStrictness:              {},
 						FeatureResponsesControls:                 {},
 					}},
-					Auth:              AuthPolicy{Mode: AuthGoogAPIKey, Inbound: true},
-					ReasoningCodec:    codec,
-					ReasoningProvider: "gemini-prov",
-					ReasoningAccount:  account,
+					Auth:                   AuthPolicy{Mode: AuthGoogAPIKey, Inbound: true},
+					ReasoningCodec:         codec,
+					ReasoningAccountDomain: account,
 				}
 				ct := "application/json"
 				if streamUpstream {
@@ -213,7 +213,7 @@ func TestGeminiSignatureStoreHonorsExchangeScopeIsolation(t *testing.T) {
 					Upstream:             &url.URL{Scheme: "https", Host: "upstream.example"},
 					GeminiSignatures:     store,
 					GeminiSignatureScope: "gemini-prov",
-					EnvelopeMiss:         met.IncReasoningEnvelopeMiss,
+					EnvelopeObserver:     observeEnvelopes(met),
 				}, func(req *http.Request) (*http.Response, error) {
 					raw, _ := io.ReadAll(req.Body)
 					*received = string(raw)
@@ -232,7 +232,7 @@ func TestGeminiSignatureStoreHonorsExchangeScopeIsolation(t *testing.T) {
 			if stream {
 				firstReply = streamReply
 			}
-			h1 := newHandler("|inbound", firstReply, stream, &received, &gotKey)
+			h1 := newHandler("", firstReply, stream, &received, &gotKey)
 			firstBody := fmt.Sprintf(`{"model":"gemini-2.5-flash","stream":%v,"input":"hi","tools":[{"type":"function","name":"f","strict":false,"parameters":{"type":"object"}}]}`, stream)
 			req1 := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(firstBody))
 			req1.Header.Set("Authorization", "Bearer alice-secret-cred")
@@ -274,7 +274,7 @@ func TestGeminiSignatureStoreHonorsExchangeScopeIsolation(t *testing.T) {
 			}
 
 			// Turn 2a: Alice replaying same model without envelope restores from cache.
-			h2 := newHandler("|inbound", okReply, false, &received, &gotKey)
+			h2 := newHandler("", okReply, false, &received, &gotKey)
 			req2a := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(replayBody("gemini-2.5-flash", "")))
 			req2a.Header.Set("Authorization", "Bearer alice-secret-cred")
 			rec2a := httptest.NewRecorder()
@@ -297,8 +297,8 @@ func TestGeminiSignatureStoreHonorsExchangeScopeIsolation(t *testing.T) {
 			if !strings.Contains(received, skipThoughtSignatureValidator) {
 				t.Fatalf("bob with Alice's envelope did not receive placeholder: %s", received)
 			}
-			if met.Snapshot().EnvelopeMisses[ReasoningEnvelopeMissForeignScope] != 1 {
-				t.Fatalf("expected 1 foreign_scope miss, got %+v", met.Snapshot().EnvelopeMisses)
+			if met.Snapshot().EnvelopeMisses[EnvelopeReasonPrincipalMismatch] != 1 {
+				t.Fatalf("expected 1 principal_mismatch miss, got %+v", met.Snapshot().EnvelopeMisses)
 			}
 
 			// Turn 2c: Bob omitting the envelope and sending only Alice's call_id must NOT get Alice's signature.
@@ -320,7 +320,7 @@ func TestGeminiSignatureStoreHonorsExchangeScopeIsolation(t *testing.T) {
 			}
 
 			// Turn 2e: Different credential account must NOT get the previous account's cached signature.
-			hOtherAccount := newHandler("other|inbound", okReply, false, &received, &gotKey)
+			hOtherAccount := newHandler("other", okReply, false, &received, &gotKey)
 			req2e := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(replayBody("gemini-2.5-flash", "")))
 			req2e.Header.Set("Authorization", "Bearer alice-secret-cred")
 			rec2e := httptest.NewRecorder()

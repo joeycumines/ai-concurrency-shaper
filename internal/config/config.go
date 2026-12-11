@@ -38,6 +38,7 @@ import (
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/circuitbreaker"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/proxy"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/queue"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/rcclient"
@@ -92,6 +93,13 @@ type Config struct {
 	// provider that transcodes without a configured envelope key. It is
 	// rebuilt by ResolveAndValidate and cleared by Close.
 	ephemeralReasoningCodec *transcode.ReasoningCodec
+	// principalResolvers holds one resolver per distinct effective principal
+	// configuration, shared by every provider that resolves to it and closed
+	// by Close.
+	principalResolvers []transcode.PrincipalResolver
+	// serverCollector holds server-scope metrics (JWKS refresh outcomes),
+	// rebuilt by ResolveAndValidate.
+	serverCollector *metrics.ServerCollector
 }
 
 // Server holds the server/global section settings (legacy -bind/-tui/-version).
@@ -99,6 +107,14 @@ type Server struct {
 	Bind    string
 	TUI     bool
 	Version bool
+	// BindTLS enables inbound TLS on the listen address (-bind-tls), with
+	// BindCert/BindKey as its certificate and BindClientCA enabling verified
+	// client certificates (mTLS). Material flags accept file:PATH or
+	// base64:VALUE.
+	BindTLS      bool
+	BindCert     string
+	BindKey      string
+	BindClientCA string
 	// MetricsBind is the dedicated listen address for the Prometheus
 	// /metrics endpoint (-metrics-bind). Empty disables the endpoint.
 	MetricsBind string
@@ -113,6 +129,12 @@ type Server struct {
 	// with its own; an empty server list and an empty provider list enable
 	// the ephemeral process key on providers that transcode.
 	TranscodeEnvelopeKeys []string
+	// Principal holds the server-scope principal-resolver settings; a
+	// provider inherits every field it does not set itself.
+	Principal principalSettings
+	// Envelope holds the server-scope reasoning-envelope tuning; a provider
+	// inherits every field it does not set itself.
+	Envelope envelopeSettings
 	// Help is set by -h/-help at server scope (or legacy top level): the
 	// caller prints usage and exits 0 instead of running the proxy.
 	Help bool
@@ -250,6 +272,23 @@ type Provider struct {
 	TranscodeAnthropicVersion string
 	TranscodeAnthropicPing    time.Duration
 	TranscodeEnvelopeKeys     []string
+
+	// Principal holds this provider's principal-resolver settings, merged
+	// over the server scope field by field.
+	Principal principalSettings
+	// Envelope holds this provider's reasoning-envelope tuning, merged over
+	// the server scope field by field.
+	Envelope envelopeSettings
+	// principalResolver is the resolved pre-admission resolver (nil in auto
+	// mode), assigned by ResolveAndValidate.
+	principalResolver transcode.PrincipalResolver
+	// TranscodeEnvelopeAccountDomain is the explicit account-domain override
+	// for reasoning envelopes; empty derives it from the upstream target and
+	// the credential source.
+	TranscodeEnvelopeAccountDomain string
+	// TranscodeReasoningGroup widens the target-compatibility axis to a
+	// named group of models known to share a backend.
+	TranscodeReasoningGroup string
 
 	// ---- Circuit breaker (provider scope) ----
 
@@ -579,6 +618,10 @@ func (c *Config) ResolveAndValidate() error {
 func (c *Config) Close() {
 	c.Server.rcServerConfig = nil
 	c.ephemeralReasoningCodec = nil
+	for _, resolver := range c.principalResolvers {
+		_ = resolver.Close()
+	}
+	c.principalResolvers = nil
 	for _, p := range c.Providers {
 		p.closeRCDialer()
 		// The channel credential belongs to the dialer: a failed resolve
@@ -647,6 +690,9 @@ func (c *Config) resolveAndValidate() error {
 	if err := c.Server.resolveRC(); err != nil {
 		return err
 	}
+	if err := c.Server.validateInboundTLS(); err != nil {
+		return err
+	}
 
 	for i, p := range c.Providers {
 		if err := p.resolve(i, multi, c.modelTableByProvider[effectiveName(p)]); err != nil {
@@ -657,7 +703,12 @@ func (c *Config) resolveAndValidate() error {
 	// Envelope codecs are assigned after every provider resolves: a provider
 	// with an explicit key must recognise another provider's key identifier as
 	// a sibling, which is only knowable once every key list has been loaded.
-	return c.resolveReasoningEnvelopes()
+	if err := c.resolveReasoningEnvelopes(); err != nil {
+		return err
+	}
+	// Principal resolvers depend on the bind TLS settings, so they resolve
+	// last, once every provider and the server are final.
+	return c.resolvePrincipalResolvers()
 }
 
 // EffectiveName is the provider name the global model table references: the

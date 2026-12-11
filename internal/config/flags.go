@@ -135,15 +135,147 @@ const transcodeEnvelopeKeyUsage = "repeatable reasoning-envelope key source (env
 
 // registerServerFlags registers the server/global-section flags (legacy
 // -bind/-tui/-version) bounded to s.
+
+// principalFlagUsages is the single usage text per principal flag, shared by
+// the server and provider registrations.
+var principalFlagUsages = map[string]string{
+	"transcode-principal-mode":          "caller identity before admission: auto | jwt | trusted-header | mtls (auto derives from the inbound credential or the shared route principal)",
+	"transcode-principal-jwks":          "JWKS source for jwt mode: file:PATH | env:VAR | exec:[\"/abs/cmd\",\"arg\"] | https://...",
+	"transcode-principal-jwks-ca":       "CA bundle for an https JWKS source: file:PATH | base64:VALUE (default: system roots)",
+	"transcode-principal-jwks-refresh":  "how often an https JWKS source is refreshed (default 15m)",
+	"transcode-principal-jwt-header":    "header carrying the JWT (default Authorization, which requires a Bearer scheme)",
+	"transcode-principal-issuer":        "exact required JWT issuer (iss)",
+	"transcode-principal-audience":      "required JWT audience; repeatable, matching aud as a string or array element",
+	"transcode-principal-claim":         "JWT claim carrying the principal (default sub)",
+	"transcode-principal-grant-claim":   "JWT claim folded into the principal so grant revocation cannot reuse replay authority; repeatable (e.g. tid, scp, roles)",
+	"transcode-principal-typ":           "optional required JWT typ, with an application/ prefix accepted",
+	"transcode-principal-clock-skew":    "allowed clock skew for exp/nbf (default 30s)",
+	"transcode-principal-header":        "trusted-header mode: header carrying the principal (deleted before admission)",
+	"transcode-principal-trusted-proxy": "trusted-header mode: peer CIDR allowed to set the principal header; repeatable",
+	"transcode-principal-mtls-source":   "mtls mode identity source: spiffe | san-uri | san-dns | san-email | cn | fingerprint (default spiffe)",
+}
+
+// registerPrincipalFlags registers the principal flags for the current scope.
+// The server registration marks every name dual so a --provider section can
+// override it; the provider registration skips a name the section's FlagSet
+// already owns (the legacy flat invocation binds to the server scope).
+func (r *registrar) registerPrincipalFlags(settings *principalSettings, server bool) {
+	register := func(name string, fn func()) {
+		if !server && r.fs.Lookup(name) != nil {
+			return
+		}
+		fn()
+		if server {
+			meta := r.meta[name]
+			meta.dual = true
+			r.meta[name] = meta
+		}
+	}
+	register("transcode-principal-mode", func() {
+		r.stringVar(&settings.Mode, "transcode-principal-mode", "", principalFlagUsages["transcode-principal-mode"])
+	})
+	register("transcode-principal-jwks", func() {
+		r.stringVar(&settings.JWKS, "transcode-principal-jwks", "", principalFlagUsages["transcode-principal-jwks"])
+	})
+	register("transcode-principal-jwks-ca", func() {
+		r.stringVar(&settings.JWKSCA, "transcode-principal-jwks-ca", "", principalFlagUsages["transcode-principal-jwks-ca"])
+	})
+	register("transcode-principal-jwks-refresh", func() {
+		r.durationVar(&settings.JWKSRefresh, "transcode-principal-jwks-refresh", 0, principalFlagUsages["transcode-principal-jwks-refresh"])
+	})
+	register("transcode-principal-jwt-header", func() {
+		r.stringVar(&settings.JWTHeader, "transcode-principal-jwt-header", "", principalFlagUsages["transcode-principal-jwt-header"])
+	})
+	register("transcode-principal-issuer", func() {
+		r.stringVar(&settings.Issuer, "transcode-principal-issuer", "", principalFlagUsages["transcode-principal-issuer"])
+	})
+	register("transcode-principal-audience", func() {
+		r.stringListVar(&settings.Audiences, "transcode-principal-audience", principalFlagUsages["transcode-principal-audience"])
+	})
+	register("transcode-principal-claim", func() {
+		r.stringVar(&settings.Claim, "transcode-principal-claim", "", principalFlagUsages["transcode-principal-claim"])
+	})
+	register("transcode-principal-grant-claim", func() {
+		r.stringListVar(&settings.GrantClaims, "transcode-principal-grant-claim", principalFlagUsages["transcode-principal-grant-claim"])
+	})
+	register("transcode-principal-typ", func() {
+		r.stringVar(&settings.Typ, "transcode-principal-typ", "", principalFlagUsages["transcode-principal-typ"])
+	})
+	register("transcode-principal-clock-skew", func() {
+		r.durationVar(&settings.ClockSkew, "transcode-principal-clock-skew", 0, principalFlagUsages["transcode-principal-clock-skew"])
+	})
+	register("transcode-principal-header", func() {
+		r.stringVar(&settings.Header, "transcode-principal-header", "", principalFlagUsages["transcode-principal-header"])
+	})
+	register("transcode-principal-trusted-proxy", func() {
+		r.stringListVar(&settings.TrustedProxies, "transcode-principal-trusted-proxy", principalFlagUsages["transcode-principal-trusted-proxy"])
+	})
+	register("transcode-principal-mtls-source", func() {
+		r.stringVar(&settings.MTLSSource, "transcode-principal-mtls-source", "", principalFlagUsages["transcode-principal-mtls-source"])
+	})
+}
+
+// envelopeFlagUsages is the single usage text per envelope-tuning flag.
+var envelopeFlagUsages = map[string]string{
+	"transcode-envelope-pad":                "pad reasoning envelopes to a length-class bucket (authenticated Padme padding; hides exact artifact sizes)",
+	"transcode-envelope-max-age":            "maximum accepted envelope age (default 0 = unlimited); older envelopes are lost as expired",
+	"transcode-envelope-max-count":          "maximum proxy tokens inspected per request (default 256)",
+	"transcode-envelope-max-artifact-bytes": "maximum decoded payload of one sealed artifact (default 1048576)",
+	"transcode-envelope-max-request-bytes":  "maximum decoded envelope bytes per request (default 8388608)",
+	"transcode-envelope-bind-prefix":        "bind each envelope to the visible history preceding it (rejects replay against altered history)",
+}
+
+// registerEnvelopeFlags registers the envelope-tuning flags for the current
+// scope, with the same dual/server-then-provider shape as the principal flags.
+func (r *registrar) registerEnvelopeFlags(settings *envelopeSettings, server bool) {
+	register := func(name string, fn func()) {
+		if !server && r.fs.Lookup(name) != nil {
+			return
+		}
+		fn()
+		if server {
+			// Keep isBool: the section walker must not consume the next
+			// lexeme as a bool flag's value.
+			meta := r.meta[name]
+			meta.dual = true
+			r.meta[name] = meta
+		}
+	}
+	register("transcode-envelope-pad", func() {
+		r.boolVar(&settings.Pad, "transcode-envelope-pad", false, envelopeFlagUsages["transcode-envelope-pad"])
+	})
+	register("transcode-envelope-max-age", func() {
+		r.durationVar(&settings.MaxAge, "transcode-envelope-max-age", 0, envelopeFlagUsages["transcode-envelope-max-age"])
+	})
+	register("transcode-envelope-max-count", func() {
+		r.intVar(&settings.MaxCount, "transcode-envelope-max-count", 0, envelopeFlagUsages["transcode-envelope-max-count"])
+	})
+	register("transcode-envelope-max-artifact-bytes", func() {
+		r.intVar(&settings.MaxArtifactBytes, "transcode-envelope-max-artifact-bytes", 0, envelopeFlagUsages["transcode-envelope-max-artifact-bytes"])
+	})
+	register("transcode-envelope-max-request-bytes", func() {
+		r.intVar(&settings.MaxRequestBytes, "transcode-envelope-max-request-bytes", 0, envelopeFlagUsages["transcode-envelope-max-request-bytes"])
+	})
+	register("transcode-envelope-bind-prefix", func() {
+		r.boolVar(&settings.BindPrefix, "transcode-envelope-bind-prefix", false, envelopeFlagUsages["transcode-envelope-bind-prefix"])
+	})
+}
+
 func registerServerFlags(r *registrar, s *Server) {
 	r.scope = scopeServer
 	r.stringVar(&s.Bind, "bind", defaultBind, "listen address")
+	r.boolVar(&s.BindTLS, "bind-tls", false, "serve inbound HTTPS on -bind (requires -bind-cert and -bind-key)")
+	r.stringVar(&s.BindCert, "bind-cert", "", "inbound TLS certificate: file:PATH | base64:VALUE")
+	r.stringVar(&s.BindKey, "bind-key", "", "inbound TLS private key: file:PATH | base64:VALUE")
+	r.stringVar(&s.BindClientCA, "bind-client-ca", "", "CA bundle verifying inbound client certificates (enables mTLS): file:PATH | base64:VALUE")
 	r.boolVar(&s.TUI, "tui", false, "enable terminal dashboard")
 	r.boolVar(&s.Version, "version", false, "print version and exit")
 	r.stringVar(&s.MetricsBind, "metrics-bind", "", "dedicated listen address for the Prometheus /metrics endpoint (empty = disabled; server scope)")
 	r.stringListVar(&s.ModelTable, "model-table", "global model table entry: surrogate@provider=wire[;facts] (repeatable; server scope)")
 	r.stringListVar(&s.CatalogSuites, "catalog-suite", "repeatable catalog suite mount: [name@]prefix[=models][;options] (repeatable; server scope)")
 	r.stringListVar(&s.TranscodeEnvelopeKeys, "transcode-envelope-key", transcodeEnvelopeKeyUsage)
+	r.registerPrincipalFlags(&s.Principal, true)
+	r.registerEnvelopeFlags(&s.Envelope, true)
 	r.meta["transcode-envelope-key"] = flagMeta{scope: scopeServer, dual: true}
 
 	// Embedded RC server (server scope).
@@ -272,6 +404,10 @@ func registerProviderFlags(r *registrar, p *Provider) {
 		r.stringListVar(&p.TranscodeEnvelopeKeys, "transcode-envelope-key", transcodeEnvelopeKeyUsage)
 		r.meta["transcode-envelope-key"] = flagMeta{scope: scopeProvider, dual: true}
 	}
+	r.registerPrincipalFlags(&p.Principal, false)
+	r.registerEnvelopeFlags(&p.Envelope, false)
+	r.stringVar(&p.TranscodeEnvelopeAccountDomain, "transcode-envelope-account-domain", "", "explicit account-domain override for reasoning envelopes; empty derives it from the upstream target and the credential source (path-scoped tenants such as Vertex projects never collide)")
+	r.stringVar(&p.TranscodeReasoningGroup, "transcode-reasoning-group", "", "target-compatibility group shared by models known to run on the same backend (1-128 chars [A-Za-z0-9._-]); empty means the exact upstream protocol and model")
 	r.durationVar(&p.TranscodeAnthropicPing, "transcode-anthropic-ping-interval", 0, "emit Anthropic SSE ping keepalives at this interval on converted Messages streams, between message_start and the terminal event (0 disables)")
 
 	// Upstream transport and Sesame endpoint options.

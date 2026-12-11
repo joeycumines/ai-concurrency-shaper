@@ -1,0 +1,110 @@
+# Paths in this file resolve relative to the repository root.
+#
+# Core v2 reasoning-envelope suite: a Messages client against a Responses
+# upstream, driving seal/restore, 3-axis scoping, native scrubbing, the request
+# budget, and the envelope metrics through the production shaper. The test
+# driver hosts its own scripted upstream on the compose network, so the suite
+# is fully offline and self-contained.
+include:
+  - integration/shaper-compose-include.yaml
+
+services:
+  shaper:
+    environment:
+      - SIM_UPSTREAM_KEY=test-key
+      - OTHER_UPSTREAM_KEY=other-key
+      - ENVELOPE_KEY=0123456789abcdef0123456789abcdef
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "env:ENVELOPE_KEY"
+      - "-model-table"
+      - "model-a@envelopes-a=wire-a;via=responses"
+      - "-model-table"
+      - "model-b@envelopes-b=wire-b;via=responses"
+      - "-model-table"
+      - "model-budget@envelopes-budget=wire-budget;via=responses"
+      - "--provider=envelopes-a"
+      - "-upstream"
+      - "http://main:18080/a"
+      - "-prefix"
+      - "/a"
+      - "-queue-comments"
+      - "10ms"
+      - "-concurrency"
+      - "1"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-auth-source"
+      - "env:SIM_UPSTREAM_KEY"
+      - "-auth-mode"
+      - "bearer"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "-native-route"
+      - "responses@/v1/responses"
+      - "--provider=envelopes-b"
+      - "-upstream"
+      - "http://main:18080/b"
+      - "-prefix"
+      - "/b"
+      - "-concurrency"
+      - "1"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-auth-source"
+      - "env:OTHER_UPSTREAM_KEY"
+      - "-auth-mode"
+      - "bearer"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "--provider=envelopes-budget"
+      - "-upstream"
+      - "http://main:18080/budget"
+      - "-prefix"
+      - "/budget"
+      - "-concurrency"
+      - "1"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-auth-source"
+      - "env:SIM_UPSTREAM_KEY"
+      - "-auth-mode"
+      - "bearer"
+      - "-transcode-envelope-max-count"
+      - "1"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+
+  main:
+    build:
+      context: .
+      dockerfile: internal/integration/reasoning-envelopes-core/Dockerfile
+    depends_on:
+      shaper:
+        condition: service_started
+
+networks:
+  default:
+    internal: true

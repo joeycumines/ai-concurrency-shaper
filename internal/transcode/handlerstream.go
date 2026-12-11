@@ -143,7 +143,7 @@ func (h *TranscodeHandler) streamResponse(
 				}
 				store := context.storagePreference()
 				storeFalse := store != nil && !*store
-				if dropped := h.cfg.Continuity.RecordEvicted(h.cfg.ContinuityKey, id, turns, depth, storeFalse); dropped > 0 {
+				if dropped := h.cfg.Continuity.RecordEvicted(context.continuityMappingKey, id, turns, depth, storeFalse); dropped > 0 {
 					h.logRequestError(r, fmt.Errorf("[local_response_conversion_error] continuity store evicted %d chain(s) at capacity/TTL bound", dropped))
 				}
 			}

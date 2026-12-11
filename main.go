@@ -19,6 +19,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -177,6 +178,7 @@ func buildProvider(p *config.Provider) (*proxy.Proxy, *metrics.Collector, *journ
 		proxy.WithAdaptiveHeadroomWindow(p.AdaptiveHeadroomWindow),
 		proxy.WithLimitAll(p.LimitAll),
 		proxy.WithAuthPolicy(p.AuthPolicy()),
+		proxy.WithPrincipalResolver(p.PrincipalResolver()),
 		proxy.WithTransport(transport),
 		proxy.WithJournal(j),
 		proxy.WithBreaker(p.Breaker()),
@@ -553,6 +555,17 @@ func run() error {
 		return fmt.Errorf("bind %s: %w", cfg.Server.Bind, err)
 	}
 	defer ln.Close()
+	inboundTLS, err := cfg.Server.InboundTLSConfig()
+	if err != nil {
+		return err
+	}
+	if inboundTLS != nil {
+		ln = tls.NewListener(ln, inboundTLS)
+		log.Printf(
+			"inbound-tls: TLS enabled (client certificates required: %v)",
+			inboundTLS.ClientAuth == tls.RequireAndVerifyClientCert,
+		)
+	}
 	log.Printf("listening on %s", ln.Addr().String())
 
 	// Opt-in Prometheus endpoint on a DEDICATED listener: it never shares the
@@ -596,7 +609,7 @@ func run() error {
 			// contiguous block across all providers, as the text format's
 			// grouping rule requires. A scrape that walked away cannot be
 			// written to anyway, so the error is deliberately discarded.
-			_ = metrics.WritePrometheusFleet(w, snaps)
+			_ = metrics.WritePrometheusFleetWithServer(w, cfg.ServerCollector(), snaps)
 		})
 		metricsSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 		log.Printf("metrics endpoint listening on %s/metrics", metricsLn.Addr().String())
@@ -652,6 +665,7 @@ func run() error {
 					for _, mc := range mets {
 						mc.Reset()
 					}
+					cfg.ServerCollector().Reset()
 				case <-ticker.C:
 					// Snapshot every provider's collector and merge that
 					// provider's breaker stats (as before) before sending.

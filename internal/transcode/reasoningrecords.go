@@ -1,0 +1,318 @@
+package transcode
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminiinteractions"
+)
+
+// reasoningFamily names what a sealed artifact is, and so which dialect can
+// replay it. It is the renderer-level family, not a wire kind: the v2 records
+// carry the structured ReplayRecordKind instead.
+type reasoningFamily string
+
+const (
+	reasoningAnthropicBlock  reasoningFamily = "anthropic_block"  // a thinking or redacted_thinking block
+	reasoningResponsesItem   reasoningFamily = "responses_item"   // a reasoning item with encrypted_content
+	reasoningGeminiPart      reasoningFamily = "gemini_part"      // a signed content part
+	reasoningGeminiCall      reasoningFamily = "gemini_call"      // the signature of one function call
+	reasoningInteractionStep reasoningFamily = "interaction_step" // a signed thought step
+)
+
+// geminiSignature is the artifact of a signed Gemini part or call.
+type geminiSignature struct {
+	Signature string  `json:"sig"`
+	Text      *string `json:"text,omitempty"`
+	Thought   bool    `json:"thought,omitempty"`
+	CallID    string  `json:"call,omitempty"`
+
+	// TextInContent marks text already emitted as ordinary client content.
+	// Replay consumes that copy before restoring this signed part, so its
+	// signature stays on the original text without duplicating the answer.
+	TextInContent bool `json:"visible,omitempty"`
+}
+
+// CanonicalReasoning is opaque reasoning at its place in an assistant turn. A
+// decoder sets Token; resolveReasoning replaces it with the artifact, for the
+// renderer of the dialect that issued it.
+type CanonicalReasoning struct {
+	Token string
+	Kind  reasoningFamily
+	Data  []byte
+}
+
+func (CanonicalReasoning) isCanonicalPart() {}
+
+// geminiCallSignature is a restored function-call signature, applied to the
+// call with the matching id.
+type geminiCallSignature struct {
+	CallID    string
+	Signature string
+}
+
+// sealReasoning packs one artifact into a v2 replay unit and seals it.
+func (c *ExchangeContext) sealReasoning(family reasoningFamily, data []byte) (token string, ok bool) {
+	unit, err := replayUnitFromArtifact(family, data)
+	if err != nil {
+		return "", false
+	}
+	return c.sealReasoningUnits(nil, unit)
+}
+
+// replayUnitFromArtifact converts one vendor artifact into its structured
+// replay record. Opaque base64 strings are unpacked with their exact encoding
+// tag so restoration is bit-exact.
+func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, error) {
+	unit := ReplayUnit{Provenance: ProvenanceUpstreamIssued}
+	switch family {
+	case reasoningAnthropicBlock:
+		var block struct {
+			Type      string `json:"type"`
+			Thinking  string `json:"thinking"`
+			Signature string `json:"signature"`
+			Data      string `json:"data"`
+		}
+		if err := json.Unmarshal(data, &block); err != nil {
+			return unit, fmt.Errorf("anthropic reasoning block: %w", err)
+		}
+		switch block.Type {
+		case "thinking":
+			unit.Kind = ReplayAnthropicThinking
+			unit.setField(1, EnvelopeEncodingUTF8, []byte(block.Thinking))
+			if block.Signature != "" {
+				tag, raw := UnpackOpaqueString(block.Signature)
+				unit.setField(2, tag, raw)
+			}
+		case "redacted_thinking":
+			unit.Kind = ReplayAnthropicRedactedThinking
+			tag, raw := UnpackOpaqueString(block.Data)
+			unit.setField(1, tag, raw)
+		default:
+			return unit, fmt.Errorf("anthropic reasoning block of type %q", block.Type)
+		}
+
+	case reasoningResponsesItem:
+		meta, encrypted, err := splitResponsesReasoningItem(data)
+		if err != nil {
+			return unit, err
+		}
+		unit.Kind = ReplayResponsesReasoning
+		unit.setField(1, EnvelopeEncodingUTF8, meta)
+		tag, raw := UnpackOpaqueString(encrypted)
+		unit.setField(2, tag, raw)
+
+	case reasoningGeminiPart, reasoningGeminiCall:
+		var signed geminiSignature
+		if err := json.Unmarshal(data, &signed); err != nil {
+			return unit, fmt.Errorf("gemini signature: %w", err)
+		}
+		tag, raw := UnpackOpaqueString(signed.Signature)
+		if family == reasoningGeminiCall {
+			unit.Kind = ReplayGeminiCallSignature
+			unit.Anchor.CallID = signed.CallID
+		} else {
+			unit.Kind = ReplayGeminiSignedPart
+			unit.Anchor.Thought = signed.Thought
+			unit.Anchor.TextInContent = signed.TextInContent
+			if signed.Text != nil {
+				unit.Anchor.HasText = true
+				unit.setField(2, EnvelopeEncodingUTF8, []byte(*signed.Text))
+			}
+		}
+		unit.setField(1, tag, raw)
+
+	case reasoningInteractionStep:
+		var step struct {
+			Signature string                       `json:"signature"`
+			Summary   []geminiinteractions.Content `json:"summary"`
+		}
+		if err := json.Unmarshal(data, &step); err != nil {
+			return unit, fmt.Errorf("interaction thought step: %w", err)
+		}
+		unit.Kind = ReplayInteractionsThoughtStep
+		tag, raw := UnpackOpaqueString(step.Signature)
+		unit.setField(1, tag, raw)
+		if len(step.Summary) > 0 {
+			summary, err := json.Marshal(step.Summary)
+			if err != nil {
+				return unit, err
+			}
+			unit.setField(2, EnvelopeEncodingUTF8, summary)
+		}
+
+	default:
+		return unit, fmt.Errorf("unknown reasoning family %q", family)
+	}
+	return unit, nil
+}
+
+// splitResponsesReasoningItem separates one reasoning item into its metadata
+// (everything except encrypted_content, canonically encoded) and its encrypted
+// content string.
+func splitResponsesReasoningItem(data []byte) (meta []byte, encrypted string, err error) {
+	var item map[string]json.RawMessage
+	if err := json.Unmarshal(data, &item); err != nil {
+		return nil, "", fmt.Errorf("responses reasoning item: %w", err)
+	}
+	raw, ok := item["encrypted_content"]
+	if !ok {
+		return nil, "", fmt.Errorf("responses reasoning item has no encrypted_content")
+	}
+	if err := json.Unmarshal(raw, &encrypted); err != nil {
+		return nil, "", fmt.Errorf("responses reasoning item encrypted_content: %w", err)
+	}
+	delete(item, "encrypted_content")
+	encoded, err := json.Marshal(item)
+	if err != nil {
+		return nil, "", err
+	}
+	canonical, err := CanonicalJSON(encoded)
+	if err != nil {
+		return nil, "", err
+	}
+	return canonical, encrypted, nil
+}
+
+// restoreReasoningUnits expands one opened bundle into canonical parts.
+// Function-call signatures are returned separately, keyed by call id, so the
+// caller can attach each to its call; no unit is ever discarded.
+func restoreReasoningUnits(units []ReplayUnit) ([]CanonicalPart, map[string]string, error) {
+	parts := make([]CanonicalPart, 0, len(units))
+	var signatures map[string]string
+	for _, unit := range units {
+		artifact, family, call, err := artifactFromReplayUnit(unit)
+		if err != nil {
+			return nil, nil, err
+		}
+		if call != nil {
+			if signatures == nil {
+				signatures = make(map[string]string)
+			}
+			signatures[call.CallID] = call.Signature
+			continue
+		}
+		parts = append(parts, CanonicalReasoning{Kind: family, Data: artifact})
+	}
+	return parts, signatures, nil
+}
+
+// artifactFromReplayUnit rebuilds the vendor artifact a renderer consumes.
+func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamily, call *geminiCallSignature, err error) {
+	switch unit.Kind {
+	case ReplayAnthropicThinking:
+		thinking, _ := unit.field(1)
+		block := map[string]any{"type": "thinking", "thinking": string(thinking)}
+		if signature, tag := unit.field(2); len(signature) > 0 {
+			packed, packErr := PackOpaqueString(tag, signature)
+			if packErr != nil {
+				return nil, "", nil, packErr
+			}
+			block["signature"] = packed
+		}
+		encoded, err := json.Marshal(block)
+		return encoded, reasoningAnthropicBlock, nil, err
+
+	case ReplayAnthropicRedactedThinking:
+		redacted, tag := unit.field(1)
+		packed, packErr := PackOpaqueString(tag, redacted)
+		if packErr != nil {
+			return nil, "", nil, packErr
+		}
+		encoded, err := json.Marshal(map[string]any{"type": "redacted_thinking", "data": packed})
+		return encoded, reasoningAnthropicBlock, nil, err
+
+	case ReplayResponsesReasoning:
+		meta, _ := unit.field(1)
+		encrypted, tag := unit.field(2)
+		var item map[string]json.RawMessage
+		if err := json.Unmarshal(meta, &item); err != nil {
+			return nil, "", nil, fmt.Errorf("responses reasoning item meta: %w", err)
+		}
+		packed, packErr := PackOpaqueString(tag, encrypted)
+		if packErr != nil {
+			return nil, "", nil, packErr
+		}
+		encoded, err := json.Marshal(packed)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		item["encrypted_content"] = encoded
+		full, err := json.Marshal(item)
+		return full, reasoningResponsesItem, nil, err
+
+	case ReplayGeminiSignedPart:
+		signature, tag := unit.field(1)
+		packed, packErr := PackOpaqueString(tag, signature)
+		if packErr != nil {
+			return nil, "", nil, packErr
+		}
+		signed := geminiSignature{Signature: packed, Thought: unit.Anchor.Thought, TextInContent: unit.Anchor.TextInContent}
+		if text, _ := unit.field(2); unit.Anchor.HasText {
+			value := string(text)
+			signed.Text = &value
+		}
+		encoded, err := json.Marshal(signed)
+		return encoded, reasoningGeminiPart, nil, err
+
+	case ReplayGeminiCallSignature:
+		signature, tag := unit.field(1)
+		packed, packErr := PackOpaqueString(tag, signature)
+		if packErr != nil {
+			return nil, "", nil, packErr
+		}
+		return nil, "", &geminiCallSignature{CallID: unit.Anchor.CallID, Signature: packed}, nil
+
+	case ReplayInteractionsThoughtStep:
+		signature, tag := unit.field(1)
+		packed, packErr := PackOpaqueString(tag, signature)
+		if packErr != nil {
+			return nil, "", nil, packErr
+		}
+		step := map[string]any{"type": "thought", "signature": packed}
+		if summary, _ := unit.field(2); len(summary) > 0 {
+			var content []geminiinteractions.Content
+			if err := json.Unmarshal(summary, &content); err != nil {
+				return nil, "", nil, fmt.Errorf("interaction thought summary: %w", err)
+			}
+			step["summary"] = content
+		}
+		encoded, err := json.Marshal(step)
+		return encoded, reasoningInteractionStep, nil, err
+
+	default:
+		return nil, "", nil, fmt.Errorf("unregistered reasoning record kind %d", unit.Kind)
+	}
+}
+
+// reasoningItemToken returns the envelope for a Responses reasoning item. An
+// item built from another dialect already holds it; an item from a Responses
+// upstream is sealed whole, because the upstream takes back the item it sent.
+func (c *ExchangeContext) reasoningItemToken(item *ResponsesReasoningOutputItem) (string, bool) {
+	if encrypted := string(item.EncryptedContent); isReasoningEnvelope(encrypted) {
+		return encrypted, true
+	} else if encrypted == "" {
+		return "", false
+	}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return "", false
+	}
+	return c.sealReasoning(reasoningResponsesItem, raw)
+}
+
+// sealedReasoningItem is a reasoning item that holds only an envelope.
+func sealedReasoningItem(id, token string) *ResponsesReasoningOutputItem {
+	item := &ResponsesReasoningOutputItem{
+		ID: id, Type: "reasoning", Status: ResponsesItemCompleted, Summary: []ResponsesReasoningSummary{},
+	}
+	item.EncryptedContent = wire.NullOmitString(token)
+	return item
+}
+
+// isReasoningEnvelope reports whether a value is one this proxy sealed, or
+// claims to be.
+func isReasoningEnvelope(s string) bool {
+	return ClassifyEnvelope(s, 0) != EnvelopeOutside
+}

@@ -51,7 +51,7 @@ func (h *TranscodeHandler) convertRequest(
 	// authenticates the target request and binds reasoning envelopes to the
 	// client that supplied it. The value is held only on the exchange.
 	var inbound Credential
-	if mapping.Auth.forwardsInbound() {
+	if mapping.Auth.ForwardsInbound() {
 		var err error
 		inbound, err = ExtractInboundCredential(r.Header)
 		if err != nil {
@@ -60,6 +60,14 @@ func (h *TranscodeHandler) convertRequest(
 		if inbound.Value == "" {
 			return nil, nil, fmt.Errorf("%w: no inbound credential was supplied", errAuthInboundCredential)
 		}
+	}
+
+	// The principal is the verified identity when the pre-admission gate ran;
+	// otherwise a forwarded inbound credential names the caller, and a
+	// provider-keyed route is one shared trust domain.
+	principal := PrincipalFromContext(r.Context())
+	if principal == "" && mapping.Auth.ForwardsInbound() {
+		principal = "inbound:" + inbound.Value
 	}
 
 	context := &ExchangeContext{
@@ -76,11 +84,10 @@ func (h *TranscodeHandler) convertRequest(
 		GeminiSignatures:     h.cfg.GeminiSignatures,
 		GeminiSignatureScope: h.cfg.GeminiSignatureScope,
 		ReasoningCodec:       mapping.ReasoningCodec,
-		ReasoningProvider:    mapping.ReasoningProvider + "/" + string(mapping.UpstreamProtocol),
-		ReasoningAccount:     mapping.ReasoningAccount,
 		inboundCredential:    inbound,
-		envelopeMiss:         h.cfg.EnvelopeMiss,
+		envelopeObserver:     h.cfg.EnvelopeObserver,
 	}
+	context.continuityMappingKey = h.continuityMappingKey(principal)
 
 	// Resolve the client model through the mapping once the decoded request
 	// reveals it. The client-facing alias is returned in the response; the
@@ -113,6 +120,7 @@ func (h *TranscodeHandler) convertRequest(
 			context.RequestedClientModel = clientModel
 			context.UpstreamModel = mappingModel.UpstreamModel
 			context.ModelMaxOutputTokens = mappingModel.MaxOutput
+			resolveExchangeScope(context, mapping, h.accountDomain, principal, mappingModel)
 			return nil
 		}
 		// No profile match. Fall through to ModelMap.Resolve.
@@ -124,6 +132,7 @@ func (h *TranscodeHandler) convertRequest(
 		context.UpstreamModel = mappingModel.UpstreamModel
 		context.ResolvedReasoningTier = mappingModel.ReasoningTier
 		context.ModelMaxOutputTokens = mappingModel.MaxOutput
+		resolveExchangeScope(context, mapping, h.accountDomain, principal, mappingModel)
 		return nil
 	}
 	// A Gemini upstream carries the model in the URL path, so the resolved
@@ -422,7 +431,7 @@ func (h *TranscodeHandler) continueFrom(previous string, result *DecodeResult, c
 	if h.cfg.Continuity == nil {
 		return false, nil
 	}
-	prior, depth, ok := resolveContinuityChain(h.cfg.Continuity, h.cfg.ContinuityKey, previous)
+	prior, depth, ok := resolveContinuityChain(h.cfg.Continuity, context.continuityMappingKey, previous)
 	if !ok {
 		return false, nil
 	}
@@ -559,6 +568,28 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	}
 
 	return outReq, nil
+}
+
+// continuityMappingKey is the previous_response_id store key prefix for one
+// caller: the provider mapping key plus the principal/account digest.
+func (h *TranscodeHandler) continuityMappingKey(principal string) string {
+	if h.cfg.Continuity == nil {
+		return h.cfg.ContinuityKey
+	}
+	return h.cfg.ContinuityKey + "\x00" + h.cfg.Continuity.ScopeDigest(principal, h.accountDomain)
+}
+
+// resolveExchangeScope fills the single canonical scope every scoped store
+// shares: the caller, the upstream account, and the target's compatibility.
+func resolveExchangeScope(context *ExchangeContext, mapping Mapping, accountDomain, principal string, model ModelMapping) {
+	context.ResolvedReasoningGroup = firstNonEmpty(model.ReasoningGroup, mapping.ReasoningGroup)
+	context.ReasoningExchangeScope = ExchangeScopeFor(
+		principal,
+		accountDomain,
+		mapping.UpstreamProtocol,
+		context.UpstreamModel,
+		context.ResolvedReasoningGroup,
+	)
 }
 
 // checkDecodedRequestSize rejects decoded requests that amplify beyond the

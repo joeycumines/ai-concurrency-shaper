@@ -184,6 +184,7 @@ func New(opts ...Option) (*Proxy, error) {
 		adaptiveHeadroomWindow: cfg.adaptiveHeadroomWindow,
 		limitAll:               cfg.limitAll,
 		authPolicy:             cfg.authPolicy,
+		principalResolver:      cfg.principalResolver,
 		opencode:               cfg.opencode,
 	}
 
@@ -222,7 +223,7 @@ func New(opts ...Option) (*Proxy, error) {
 				ContinuityKey:        m.ContinuityKey,
 				GeminiSignatures:     m.GeminiSignatures,
 				GeminiSignatureScope: m.GeminiSignatureScope,
-				EnvelopeMiss:         p.m.IncReasoningEnvelopeMiss,
+				EnvelopeObserver:     envelopeMetrics{p.m},
 			},
 			p.RoundTrip,
 			nil,

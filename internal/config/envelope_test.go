@@ -275,7 +275,7 @@ func TestConfigCloseClearsResolvedEnvelopeState(t *testing.T) {
 // key) degrades to the authenticated_thinking loss rather than a 400. Strict
 // mode still refuses the miss.
 func TestEphemeralEnvelopeAutoWiringAcrossTurns(t *testing.T) {
-	const envelopePrefix = "YWNzLXJlYXNvbmluZy0y"
+	envelopePrefix := transcode.EnvelopeEncodedFamily
 	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
 
 	resolve := func(extra ...string) *Config {
@@ -394,7 +394,7 @@ func TestReasoningEnvelopeStartupModeLog(t *testing.T) {
 	}
 	buf.Reset()
 	resolve("-transcode-envelope-key", "file:"+keyFile)
-	if !strings.Contains(buf.String(), "1 configured key(s)") {
+	if !strings.Contains(buf.String(), "key-count=1") || !strings.Contains(buf.String(), "sealing-kid=") {
 		t.Fatalf("explicit mode not logged: %s", buf.String())
 	}
 	if strings.Contains(buf.String(), key) {
@@ -414,7 +414,7 @@ func TestReasoningEnvelopeStartupModeLog(t *testing.T) {
 // what the sibling-key hint exists for.
 func TestMultiProviderSiblingKeysDegradeNotRefuse(t *testing.T) {
 	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
-	const envelopePrefix = "YWNzLXJlYXNvbmluZy0y"
+	envelopePrefix := transcode.EnvelopeEncodedFamily
 	keyA := writeEnvelopeFile(t, "a.key", strings.Repeat("a", 32)+"\n")
 	keyB := writeEnvelopeFile(t, "b.key", strings.Repeat("b", 32)+"\n")
 
@@ -492,16 +492,30 @@ func TestMultiProviderSiblingKeysDegradeNotRefuse(t *testing.T) {
 		return rec.Code, received
 	}
 
-	for name, cfg := range map[string]*Config{
-		"shared server key": resolve(
-			[]string{"-transcode-envelope-key", "file:" + keyA}, nil),
-		"distinct provider keys": resolve(nil, map[string]string{"a": keyA, "b": keyB}),
+	// The account axis is the upstream target and credential source, never the
+	// provider's display label: one shared key serving the same upstream and
+	// target restores across providers, while distinct provider keys are a
+	// different account and degrade observably.
+	for name, tc := range map[string]struct {
+		cfg      *Config
+		restored bool
+	}{
+		"shared server key": {
+			cfg:      resolve([]string{"-transcode-envelope-key", "file:" + keyA}, nil),
+			restored: true,
+		},
+		"distinct provider keys": {
+			cfg: resolve(nil, map[string]string{"a": keyA, "b": keyB}),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			token := sealWith(cfg, 0)
-			code, received := openWith(cfg, 1, continuation(token))
-			if code != http.StatusOK || strings.Contains(received, envelopePrefix) || strings.Contains(received, "opaque") {
+			token := sealWith(tc.cfg, 0)
+			code, received := openWith(tc.cfg, 1, continuation(token))
+			if code != http.StatusOK || strings.Contains(received, envelopePrefix) {
 				t.Fatalf("provider switch: %d\n%s", code, received)
+			}
+			if restored := strings.Contains(received, `"signature":"opaque"`); restored != tc.restored {
+				t.Fatalf("artifact restored = %v, want %v: %s", restored, tc.restored, received)
 			}
 		})
 	}
@@ -531,10 +545,12 @@ func TestSharedEphemeralCodecAcrossProviders(t *testing.T) {
 // TestMixedExplicitAndEphemeralSiblingClassification proves that in one
 // process where one provider sets an explicit -transcode-envelope-key and a
 // sibling inherits the default ephemeral key, moving a conversation in either
-// direction classifies as foreign_scope (not ephemeral_key_mismatch).
+// direction classifies as sibling_key_hint (not ephemeral_key_mismatch): the
+// envelope names a key a sibling provider holds, which is a foreign scope, and
+// the hint never authenticates or restores anything.
 func TestMixedExplicitAndEphemeralSiblingClassification(t *testing.T) {
 	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
-	const envelopePrefix = "YWNzLXJlYXNvbmluZy0y"
+	envelopePrefix := transcode.EnvelopeEncodedFamily
 	explicitKey := writeEnvelopeFile(t, "explicit.key", strings.Repeat("e", 32)+"\n")
 
 	cfg, err := Parse([]string{
@@ -551,14 +567,16 @@ func TestMixedExplicitAndEphemeralSiblingClassification(t *testing.T) {
 	}
 
 	newHandler := func(index int, met *metrics.Collector, received *string) *transcode.TranscodeHandler {
-		var onMiss func(string)
+		var observer transcode.EnvelopeObserver
 		if met != nil {
-			onMiss = met.IncReasoningEnvelopeMiss
+			observer = envelopeObserverFunc(func(event transcode.EnvelopeEvent) {
+				met.ObserveEnvelope(event.Op, event.Outcome, event.Reason, event.Bytes)
+			})
 		}
 		return transcode.NewTranscodeHandler(transcode.HandlerConfig{
-			Mapping:      cfg.Providers[index].TranscodeMappings()[0].Mapping,
-			Upstream:     &url.URL{Scheme: "https", Host: "upstream.example"},
-			EnvelopeMiss: onMiss,
+			Mapping:          cfg.Providers[index].TranscodeMappings()[0].Mapping,
+			Upstream:         &url.URL{Scheme: "https", Host: "upstream.example"},
+			EnvelopeObserver: observer,
 		}, func(r *http.Request) (*http.Response, error) {
 			body, _ := io.ReadAll(r.Body)
 			*received = string(body)
@@ -622,11 +640,11 @@ func TestMixedExplicitAndEphemeralSiblingClassification(t *testing.T) {
 				t.Fatalf("switch failed: code=%d body=%s", rec.Code, received)
 			}
 			misses := met.Snapshot().EnvelopeMisses
-			if misses[transcode.ReasoningEnvelopeMissForeignScope] != 1 || misses[transcode.ReasoningEnvelopeMissEphemeralKeyMismatch] != 0 {
-				t.Fatalf("miss reasons = %+v, want foreign_scope=1 only", misses)
+			if misses["sibling_key_hint"] != 1 || misses[transcode.ReasoningEnvelopeMissEphemeralKeyMismatch] != 0 {
+				t.Fatalf("miss reasons = %+v, want sibling_key_hint=1 only", misses)
 			}
-			if !strings.Contains(logBuf.String(), "[cause: foreign_scope]") {
-				t.Fatalf("per-request log missing foreign_scope cause: %s", logBuf.String())
+			if !strings.Contains(logBuf.String(), "[cause: sibling_key_hint]") {
+				t.Fatalf("per-request log missing sibling_key_hint cause: %s", logBuf.String())
 			}
 		})
 	}
@@ -815,5 +833,54 @@ func TestInitEnvelopeKeyFileReadsConcurrentWinner(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "envelope.key" {
 		t.Fatalf("losing creator left a temporary key: %v, %v", entries, err)
+	}
+}
+
+// envelopeObserverFunc adapts a function to transcode.EnvelopeObserver.
+type envelopeObserverFunc func(transcode.EnvelopeEvent)
+
+func (f envelopeObserverFunc) ObserveEnvelope(event transcode.EnvelopeEvent) { f(event) }
+
+// TestEnvelopeTuningDualFlags proves the envelope tuning flags reach the codec
+// at server scope, are overridden per provider, and refuse negative values.
+func TestEnvelopeTuningDualFlags(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-transcode-envelope-max-count", "9",
+		"-transcode-envelope-pad",
+		"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a", "-transcode-responses-messages",
+		"-transcode-envelope-max-count", "3",
+		"--provider=b", "-upstream", "https://b.example.com", "-prefix", "/b", "-transcode-responses-messages",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec
+	b := cfg.Providers[1].TranscodeMappings()[0].Mapping.ReasoningCodec
+	if a == nil || b == nil {
+		t.Fatal("a provider has no codec")
+	}
+	if a.MaxCount != 3 {
+		t.Errorf("provider a max count = %d, want the explicit 3", a.MaxCount)
+	}
+	if b.MaxCount != 9 {
+		t.Errorf("provider b max count = %d, want the inherited 9", b.MaxCount)
+	}
+	if !a.Pad || !b.Pad {
+		t.Errorf("the server-scope pad flag was not inherited: a=%v b=%v", a.Pad, b.Pad)
+	}
+
+	bad, err := Parse([]string{
+		"-upstream", "https://api.example.com",
+		"-transcode-responses-messages",
+		"-transcode-envelope-max-count=-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bad.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "-transcode-envelope-max-count") {
+		t.Fatalf("negative max count: error = %v, want it to name the flag", err)
 	}
 }

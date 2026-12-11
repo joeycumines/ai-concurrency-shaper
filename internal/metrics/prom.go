@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -77,6 +78,34 @@ func breakerSeriesValue(state string) int64 {
 	default:
 		return 0
 	}
+}
+
+// WritePrometheusFleetWithServer writes the server-scope families first, then
+// every provider's snapshot, each family as one contiguous block.
+func WritePrometheusFleetWithServer(w io.Writer, server *ServerCollector, providers []ProviderSnapshot) error {
+	if server != nil {
+		snap := server.Snapshot()
+		if len(snap.JWKSRefresh) > 0 {
+			keys := make([]string, 0, len(snap.JWKSRefresh))
+			for key := range snap.JWKSRefresh {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				scope, result, ok := strings.Cut(key, "\x00")
+				if !ok || !validLabelValues(scope, result) {
+					continue
+				}
+				if _, err := fmt.Fprintf(w,
+					"shaper_principal_jwks_refresh_total{scope=\"%s\",result=\"%s\"} %d\n",
+					escapeLabelValue(scope), escapeLabelValue(result), snap.JWKSRefresh[key],
+				); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return WritePrometheusFleet(w, providers)
 }
 
 // WritePrometheusFleet writes every provider's snapshot as Prometheus
@@ -178,6 +207,147 @@ func WritePrometheusFleet(w io.Writer, providers []ProviderSnapshot) error {
 	}
 	if len(envelopeMissLines) > 0 {
 		families = append(families, envelopeMissLines)
+	}
+	// Envelope operations: one series per {op,outcome}, both the numerator
+	// and the denominator of every success rate.
+	var envelopeOpLines []string
+	for i, p := range providers {
+		snap := &p.Snapshot
+		keys := make([]EnvelopeOpKey, 0, len(snap.EnvelopeOperations))
+		for key := range snap.EnvelopeOperations {
+			keys = append(keys, key)
+		}
+		sort.Slice(keys, func(a, b int) bool {
+			if keys[a].Op != keys[b].Op {
+				return keys[a].Op < keys[b].Op
+			}
+			return keys[a].Outcome < keys[b].Outcome
+		})
+		for _, key := range keys {
+			count := snap.EnvelopeOperations[key]
+			if count == 0 || !validLabelValues(labels[i], key.Op, key.Outcome) {
+				continue
+			}
+			envelopeOpLines = append(envelopeOpLines, fmt.Sprintf(
+				"shaper_reasoning_envelope_operations_total{%s,op=\"%s\",outcome=\"%s\"} %d\n",
+				labels[i], escapeLabelValue(key.Op), escapeLabelValue(key.Outcome), count,
+			))
+		}
+	}
+	if len(envelopeOpLines) > 0 {
+		families = append(families, envelopeOpLines)
+	}
+	// Envelope rejections by reason.
+	var envelopeRejectLines []string
+	for i, p := range providers {
+		snap := &p.Snapshot
+		reasons := make([]string, 0, len(snap.EnvelopeRejections))
+		for reason := range snap.EnvelopeRejections {
+			reasons = append(reasons, reason)
+		}
+		sort.Strings(reasons)
+		for _, reason := range reasons {
+			count := snap.EnvelopeRejections[reason]
+			if count == 0 || !validLabelValues(labels[i], reason) {
+				continue
+			}
+			envelopeRejectLines = append(envelopeRejectLines, fmt.Sprintf(
+				"shaper_reasoning_envelope_rejections_total{%s,reason=\"%s\"} %d\n",
+				labels[i], escapeLabelValue(reason), count,
+			))
+		}
+	}
+	if len(envelopeRejectLines) > 0 {
+		families = append(families, envelopeRejectLines)
+	}
+	// Native scrubs by kind.
+	var nativeScrubLines []string
+	for i, p := range providers {
+		snap := &p.Snapshot
+		kinds := make([]string, 0, len(snap.NativeScrubbed))
+		for kind := range snap.NativeScrubbed {
+			kinds = append(kinds, kind)
+		}
+		sort.Strings(kinds)
+		for _, kind := range kinds {
+			count := snap.NativeScrubbed[kind]
+			if count == 0 || !validLabelValues(labels[i], kind) {
+				continue
+			}
+			nativeScrubLines = append(nativeScrubLines, fmt.Sprintf(
+				"shaper_reasoning_native_scrubbed_total{%s,kind=\"%s\"} %d\n",
+				labels[i], escapeLabelValue(kind), count,
+			))
+		}
+	}
+	if len(nativeScrubLines) > 0 {
+		families = append(families, nativeScrubLines)
+	}
+	// Envelope bytes histograms, one per provider and op.
+	var envelopeBytesLines []string
+	for i, p := range providers {
+		snap := &p.Snapshot
+		ops := make([]string, 0, len(snap.EnvelopeBytes))
+		for op := range snap.EnvelopeBytes {
+			ops = append(ops, op)
+		}
+		sort.Strings(ops)
+		for _, op := range ops {
+			histogram := snap.EnvelopeBytes[op]
+			if histogram == nil || histogram.Count == 0 || !validLabelValues(labels[i], op) {
+				continue
+			}
+			// Prometheus buckets are cumulative: each le line counts every
+			// observation at or below its bound.
+			var cumulative int64
+			for bucket, bound := range EnvelopeBytesBuckets {
+				cumulative += histogram.Counts[bucket]
+				envelopeBytesLines = append(envelopeBytesLines, fmt.Sprintf(
+					"shaper_reasoning_envelope_bytes_bucket{%s,op=\"%s\",le=\"%s\"} %d\n",
+					labels[i], escapeLabelValue(op), strconv.FormatFloat(bound, 'f', -1, 64), cumulative,
+				))
+			}
+			cumulative += histogram.Counts[len(EnvelopeBytesBuckets)]
+			envelopeBytesLines = append(envelopeBytesLines,
+				fmt.Sprintf("shaper_reasoning_envelope_bytes_bucket{%s,op=\"%s\",le=\"+Inf\"} %d\n",
+					labels[i], escapeLabelValue(op), cumulative),
+				fmt.Sprintf("shaper_reasoning_envelope_bytes_sum{%s,op=\"%s\"} %g\n",
+					labels[i], escapeLabelValue(op), histogram.Sum),
+				fmt.Sprintf("shaper_reasoning_envelope_bytes_count{%s,op=\"%s\"} %d\n",
+					labels[i], escapeLabelValue(op), histogram.Count),
+			)
+		}
+	}
+	if len(envelopeBytesLines) > 0 {
+		families = append(families, envelopeBytesLines)
+	}
+	// Principal-gate refusals by mode and reason.
+	var principalLines []string
+	for i, p := range providers {
+		snap := &p.Snapshot
+		keys := make([]PrincipalRejectionKey, 0, len(snap.PrincipalAuthRejections))
+		for key := range snap.PrincipalAuthRejections {
+			keys = append(keys, key)
+		}
+		sort.Slice(keys, func(a, b int) bool {
+			if keys[a].Mode != keys[b].Mode {
+				return keys[a].Mode < keys[b].Mode
+			}
+			return keys[a].Reason < keys[b].Reason
+		})
+		for _, key := range keys {
+			count := snap.PrincipalAuthRejections[key]
+			if count == 0 || !validLabelValues(labels[i], key.Mode, key.Reason) {
+				continue
+			}
+			principalLines = append(principalLines, fmt.Sprintf(
+				"shaper_principal_auth_rejections_total{%s,mode=\"%s\",reason=\"%s\"} %d\n",
+				labels[i], escapeLabelValue(key.Mode), escapeLabelValue(key.Reason), count,
+			))
+		}
+	}
+	if len(principalLines) > 0 {
+		families = append(families, principalLines)
 	}
 	// Breaker state exports as ONE stable series per provider with the state
 	// encoded in the value alone (closed=0, half_open=1, open=2): a mutating

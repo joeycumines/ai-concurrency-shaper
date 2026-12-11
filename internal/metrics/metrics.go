@@ -115,6 +115,18 @@ type Collector struct {
 	envelopeMu     sync.Mutex
 	envelopeMisses map[string]int64
 
+	// Envelope operations by {op,outcome}, rejections by reason, native
+	// scrubs by kind, and one bytes histogram per op. envelopeMu guards all
+	// four.
+	envelopeOps        map[EnvelopeOpKey]int64
+	envelopeRejections map[string]int64
+	nativeScrubbed     map[string]int64
+	envelopeBytes      map[string]*EnvelopeByteHistogram
+
+	// Principal-gate refusals by mode and reason.
+	principalMu             sync.Mutex
+	principalAuthRejections map[PrincipalRejectionKey]int64
+
 	// Ring buffer of completed requests.
 	logMu    sync.Mutex
 	logBuf   [maxLogEntries]RequestLogEntry
@@ -201,19 +213,101 @@ func (c *Collector) IncCircuitRejected() { c.totalCircuitReject.Add(1) }
 // request never waited for a slot.
 func (c *Collector) IncQueueRejected() { c.totalQueueReject.Add(1) }
 
-// IncReasoningEnvelopeMiss increments the counter for a dropped
-// reasoning-envelope part, keyed by its operational cause (see the
-// transcode.ReasoningEnvelopeMiss* constants).
-func (c *Collector) IncReasoningEnvelopeMiss(reason string) {
-	if reason == "" {
+// EnvelopeOpKey labels one envelope operation series.
+type EnvelopeOpKey struct {
+	Op      string
+	Outcome string
+}
+
+// PrincipalRejectionKey labels one principal refusal series.
+type PrincipalRejectionKey struct {
+	Mode   string
+	Reason string
+}
+
+// EnvelopeBytesBuckets are the exported upper bounds of the envelope-size
+// histogram; the implicit final bucket is +Inf.
+var EnvelopeBytesBuckets = []float64{256, 1024, 4096, 16384, 65536, 262144, 1048576}
+
+// EnvelopeByteHistogram is one cumulative envelope-size histogram.
+type EnvelopeByteHistogram struct {
+	Counts []int64
+	Sum    float64
+	Count  int64
+}
+
+// ObserveEnvelope records one envelope operation: its {op,outcome} series,
+// the rejection reason, and the encoded size in the per-op histogram.
+func (c *Collector) ObserveEnvelope(op, outcome, reason string, size int) {
+	if op == "" || outcome == "" {
 		return
 	}
 	c.envelopeMu.Lock()
-	if c.envelopeMisses == nil {
-		c.envelopeMisses = make(map[string]int64)
+	defer c.envelopeMu.Unlock()
+	if c.envelopeOps == nil {
+		c.envelopeOps = make(map[EnvelopeOpKey]int64)
 	}
-	c.envelopeMisses[reason]++
+	c.envelopeOps[EnvelopeOpKey{Op: op, Outcome: outcome}]++
+	if outcome == "miss" && reason != "" {
+		if c.envelopeMisses == nil {
+			c.envelopeMisses = make(map[string]int64)
+		}
+		c.envelopeMisses[reason]++
+	}
+	if outcome == "reject" && reason != "" {
+		if c.envelopeRejections == nil {
+			c.envelopeRejections = make(map[string]int64)
+		}
+		c.envelopeRejections[reason]++
+	}
+	if size <= 0 {
+		return
+	}
+	if c.envelopeBytes == nil {
+		c.envelopeBytes = make(map[string]*EnvelopeByteHistogram)
+	}
+	histogram := c.envelopeBytes[op]
+	if histogram == nil {
+		histogram = &EnvelopeByteHistogram{Counts: make([]int64, len(EnvelopeBytesBuckets)+1)}
+		c.envelopeBytes[op] = histogram
+	}
+	histogram.Sum += float64(size)
+	histogram.Count++
+	for i, bound := range EnvelopeBytesBuckets {
+		if float64(size) <= bound {
+			histogram.Counts[i]++
+			return
+		}
+	}
+	histogram.Counts[len(EnvelopeBytesBuckets)]++
+}
+
+// IncNativeScrubbed records one proxy-owned reasoning value scrubbed from a
+// native request, by kind.
+func (c *Collector) IncNativeScrubbed(kind string) {
+	if kind == "" {
+		return
+	}
+	c.envelopeMu.Lock()
+	if c.nativeScrubbed == nil {
+		c.nativeScrubbed = make(map[string]int64)
+	}
+	c.nativeScrubbed[kind]++
 	c.envelopeMu.Unlock()
+}
+
+// IncPrincipalAuthRejection increments the pre-admission principal refusal
+// counter for the resolver mode and the closed refusal reason.
+func (c *Collector) IncPrincipalAuthRejection(mode, reason string) {
+	if mode == "" || reason == "" {
+		return
+	}
+	c.principalMu.Lock()
+	if c.principalAuthRejections == nil {
+		c.principalAuthRejections = make(map[PrincipalRejectionKey]int64)
+	}
+	c.principalAuthRejections[PrincipalRejectionKey{Mode: mode, Reason: reason}]++
+	c.principalMu.Unlock()
 }
 
 // RecordStatus records an HTTP status code.
@@ -554,7 +648,14 @@ func (c *Collector) Reset() {
 	c.mu.Unlock()
 	c.envelopeMu.Lock()
 	c.envelopeMisses = nil
+	c.envelopeOps = nil
+	c.envelopeRejections = nil
+	c.nativeScrubbed = nil
+	c.envelopeBytes = nil
 	c.envelopeMu.Unlock()
+	c.principalMu.Lock()
+	c.principalAuthRejections = nil
+	c.principalMu.Unlock()
 	c.logMu.Lock()
 	c.logHead = 0
 	c.logCount = 0
@@ -615,7 +716,33 @@ func (c *Collector) Snapshot() Snapshot {
 		s.EnvelopeMisses = make(map[string]int64, len(c.envelopeMisses))
 		maps.Copy(s.EnvelopeMisses, c.envelopeMisses)
 	}
+	if len(c.envelopeOps) > 0 {
+		s.EnvelopeOperations = make(map[EnvelopeOpKey]int64, len(c.envelopeOps))
+		maps.Copy(s.EnvelopeOperations, c.envelopeOps)
+	}
+	if len(c.envelopeRejections) > 0 {
+		s.EnvelopeRejections = make(map[string]int64, len(c.envelopeRejections))
+		maps.Copy(s.EnvelopeRejections, c.envelopeRejections)
+	}
+	if len(c.nativeScrubbed) > 0 {
+		s.NativeScrubbed = make(map[string]int64, len(c.nativeScrubbed))
+		maps.Copy(s.NativeScrubbed, c.nativeScrubbed)
+	}
+	if len(c.envelopeBytes) > 0 {
+		s.EnvelopeBytes = make(map[string]*EnvelopeByteHistogram, len(c.envelopeBytes))
+		for op, histogram := range c.envelopeBytes {
+			copied := *histogram
+			copied.Counts = append([]int64(nil), histogram.Counts...)
+			s.EnvelopeBytes[op] = &copied
+		}
+	}
 	c.envelopeMu.Unlock()
+	c.principalMu.Lock()
+	if len(c.principalAuthRejections) > 0 {
+		s.PrincipalAuthRejections = make(map[PrincipalRejectionKey]int64, len(c.principalAuthRejections))
+		maps.Copy(s.PrincipalAuthRejections, c.principalAuthRejections)
+	}
+	c.principalMu.Unlock()
 
 	// Calculate oldest queued age from in-flight snapshot.
 	var oldestQueue time.Duration
@@ -686,6 +813,18 @@ type Snapshot struct {
 	// EnvelopeMisses counts dropped reasoning-envelope parts by cause, e.g.
 	// ephemeral_key_mismatch or foreign_scope.
 	EnvelopeMisses map[string]int64
+	// PrincipalAuthRejections counts pre-admission principal refusals by
+	// mode and reason.
+	PrincipalAuthRejections map[PrincipalRejectionKey]int64
+	// EnvelopeOperations counts seal/open outcomes.
+	EnvelopeOperations map[EnvelopeOpKey]int64
+	// EnvelopeRejections counts refused envelopes by reason.
+	EnvelopeRejections map[string]int64
+	// NativeScrubbed counts proxy-owned reasoning values scrubbed from
+	// native requests by kind.
+	NativeScrubbed map[string]int64
+	// EnvelopeBytes holds one envelope-size histogram per operation.
+	EnvelopeBytes map[string]*EnvelopeByteHistogram
 }
 
 // CBStats is a snapshot of circuit breaker state for the TUI.

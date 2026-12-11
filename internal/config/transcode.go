@@ -226,9 +226,16 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		return fmt.Errorf("-transcode-anthropic-ping-interval must not be negative (got %s)", p.TranscodeAnthropicPing)
 	}
 	// Reasoning belongs to the credential source that produced it. A source
-	// specification can contain private helper arguments; the codec binds this
-	// identity without exposing it in the envelope.
-	reasoningAccount := p.AuthSource + "|" + p.TranscodeAuthSource
+	// specification can contain private helper arguments; the account axis
+	// hashes the specification rather than any resolved credential value, so
+	// it never retains a secret.
+	reasoningAccountSource := p.AuthSource + "|" + p.TranscodeAuthSource
+	if p.TranscodeReasoningGroup != "" && !transcode.ValidReasoningGroup(p.TranscodeReasoningGroup) {
+		return fmt.Errorf("-transcode-reasoning-group: want 1-128 chars of [A-Za-z0-9._-], got %q", p.TranscodeReasoningGroup)
+	}
+	if p.TranscodeEnvelopeAccountDomain != "" && !transcode.ValidAccountDomain(p.TranscodeEnvelopeAccountDomain) {
+		return fmt.Errorf("-transcode-envelope-account-domain: want 1-256 chars of [A-Za-z0-9._:/-], got %q", p.TranscodeEnvelopeAccountDomain)
+	}
 	if err := validateMBFlag("-transcode-max-request-mb", p.TranscodeMaxRequestMB, 20); err != nil {
 		return err
 	}
@@ -460,8 +467,9 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 			mappings[i].BodyLimits.SuccessfulResponseBytes = p.TranscodeMaxResponseMB << 20
 		}
 		mappings[i].FlowLogDir = p.TranscodeFlowLogDir
-		mappings[i].Mapping.ReasoningProvider = effectiveName(p)
-		mappings[i].Mapping.ReasoningAccount = reasoningAccount
+		mappings[i].Mapping.ReasoningGroup = p.TranscodeReasoningGroup
+		mappings[i].Mapping.ReasoningAccountDomain = p.TranscodeEnvelopeAccountDomain
+		mappings[i].Mapping.ReasoningAccountSourceSpec = reasoningAccountSource
 		if mappings[i].ClientProtocol == transcode.ClientMessages {
 			mappings[i].Mapping.AnthropicPingInterval = p.TranscodeAnthropicPing
 		}

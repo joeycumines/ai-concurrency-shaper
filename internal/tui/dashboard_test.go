@@ -94,6 +94,28 @@ func TestDashboardSummary(t *testing.T) {
 	}
 }
 
+// TestDashboardSummaryShowsEnvelopeActivity proves the Summary view surfaces
+// envelope operations and refusals from the provider snapshot.
+func TestDashboardSummaryShowsEnvelopeActivity(t *testing.T) {
+	m := NewModelForProviders([]ProviderMeta{{Concurrency: 4}})
+	m.width = 100
+	m.height = 40
+	m.tab = tabDashboard
+	m.snap.EnvelopeOperations = map[metrics.EnvelopeOpKey]int64{
+		{Op: "seal", Outcome: "ok"}: 3,
+		{Op: "open", Outcome: "ok"}: 5,
+	}
+	m.snap.EnvelopeRejections = map[string]int64{"mac_mismatch": 2}
+
+	v := m.View()
+	if !strings.Contains(v.Content, "Envelope ops: 8") {
+		t.Errorf("Summary should total envelope operations, got:\n%s", v.Content)
+	}
+	if !strings.Contains(v.Content, "Envelope rejects: 2") {
+		t.Errorf("Summary should total envelope rejections, got:\n%s", v.Content)
+	}
+}
+
 func TestDashboardSummaryShowsAborted(t *testing.T) {
 	m := NewModelForProviders([]ProviderMeta{{Concurrency: 4}})
 	m.width = 100

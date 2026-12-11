@@ -76,6 +76,11 @@ type Proxy struct {
 	// requests matching a limited route.
 	limitAll bool
 
+	// principalResolver, when non-nil, verifies caller identity before
+	// admission on every POST to this provider's transcoded or native
+	// routes. See applyPrincipalGate.
+	principalResolver transcode.PrincipalResolver
+
 	// transcodeHandlers serves transcoded routes, one per mapping.
 	transcodeHandlers []*transcode.TranscodeHandler
 
@@ -314,6 +319,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var reqBodyReader *journal.CapturingReader
 		reqBodyReader, reqBodyBuf = journal.TeeReadCloser(r.Body, captureMax)
 		r.Body = reqBodyReader
+	}
+
+	// The principal gate runs before any admission work (breaker peek,
+	// queue-depth bound, body reading, queue comments, slot acquisition), so
+	// a refusal consumes no queue or breaker state.
+	var principalOK bool
+	if r, principalOK = p.applyPrincipalGate(rec, r, entry); !principalOK {
+		// The refusal is a complete exchange: record its observed status in
+		// the journal and counters like any other response. It never reached
+		// the breaker or the queue, so no admission result exists to classify.
+		finalize(false)
+		return
 	}
 
 	// Dispatch to the admission paths. Transcoded routes are dispatched

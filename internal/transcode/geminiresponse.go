@@ -271,7 +271,7 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 			}
 		}
 		// seal appends opaque reasoning at its place in the reply.
-		seal := func(kind reasoningKind, signed geminiSignature) (bool, error) {
+		seal := func(kind reasoningFamily, signed geminiSignature) (bool, error) {
 			raw, err := json.Marshal(signed)
 			if err != nil {
 				return false, err
