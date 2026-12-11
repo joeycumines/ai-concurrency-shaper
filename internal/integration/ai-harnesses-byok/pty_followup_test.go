@@ -122,6 +122,15 @@ func TestBYOKPTYFollowUp(t *testing.T) {
 				{"sleep": "500ms"},
 			})
 			sshRun(t, target.service, target.cleanup, 30*time.Second)
+			held := false
+			for _, event := range simEvents(t, target.profile) {
+				if event.HeldAtChunk > 0 {
+					held = true
+				}
+			}
+			if !held {
+				t.Errorf("the first stream was never held, so the follow-up was not typed mid-turn")
+			}
 			bodies := requestBodies(t, target.profile)
 			delivered := false
 			for _, body := range bodies[1:] {

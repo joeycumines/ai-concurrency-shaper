@@ -15,6 +15,8 @@ type ptyTarget struct {
 	profile string
 	command string
 	marker  string // the TUI prompt marker
+	// ready overrides the marker expect when a TUI gives no stable marker.
+	ready map[string]any
 	// expectFollowUp is false when the TUI does not accept a scripted
 	// mid-turn follow-up under the pre-rework proxy (a pinned baseline fact).
 	expectFollowUp bool
@@ -41,6 +43,40 @@ var ptyTargets = []ptyTarget{
 		// pinned baseline records that; a later milestone can flip it.
 		expectFollowUp: false,
 	},
+	{
+		// OBSERVED in a probe: the Gemini CLI TUI ignored scripted input.
+		name:           "gemini-cli",
+		service:        "gemini-cli",
+		profile:        "gemini-gc-strict-v4",
+		command:        `cd /workspace && GOOGLE_GEMINI_BASE_URL=http://shaper:8080/gemini-cli-gemini GEMINI_API_KEY=test-key gemini -m model-gemini-cli-gemini`,
+		ready:          map[string]any{"sleep": "8s"},
+		expectFollowUp: false,
+	},
+	{
+		// OBSERVED in a probe: the opencode TUI ignored scripted input.
+		name:           "opencode",
+		service:        "opencode",
+		profile:        "anthropic-fable-strict",
+		command:        `cd /workspace && opencode -m shaper-messages/model-opencode-messages`,
+		ready:          map[string]any{"sleep": "8s"},
+		expectFollowUp: false,
+	},
+	{
+		name:           "opencode-v1",
+		service:        "opencode-v1",
+		profile:        "anthropic-fable-strict",
+		command:        `cd /workspace && opencode -m shaper-messages/model-opencode-v1-messages`,
+		ready:          map[string]any{"sleep": "8s"},
+		expectFollowUp: true,
+	},
+	{
+		name:           "copilot",
+		service:        "copilot",
+		profile:        "anthropic-fable-strict",
+		command:        `cd /workspace && COPILOT_PROVIDER_TYPE=anthropic COPILOT_PROVIDER_BASE_URL=http://shaper:8080/copilot-messages COPILOT_PROVIDER_API_KEY=test-key copilot --model model-copilot-messages`,
+		ready:          map[string]any{"sleep": "8s"},
+		expectFollowUp: true,
+	},
 }
 
 // TestCLIPTYFollowUp proves mid-turn steering: while the simulator holds the
@@ -55,8 +91,12 @@ func TestCLIPTYFollowUp(t *testing.T) {
 				{"text": "held first answer", "holdAfterChunk": 1},
 				{"text": "follow-up answer"},
 			})
+			ready := map[string]any{"expect": target.marker, "timeout": "120s"}
+			if target.ready != nil {
+				ready = target.ready
+			}
 			script := map[string]any{"steps": []map[string]any{
-				{"expect": target.marker, "timeout": "120s"},
+				ready,
 				{"sleep": "1500ms"},
 				{"send": "Tell me a long story"},
 				{"send": "\r"},

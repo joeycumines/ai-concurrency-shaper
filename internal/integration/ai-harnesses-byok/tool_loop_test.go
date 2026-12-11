@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -114,7 +115,8 @@ var byokToolTargets = []byokToolTarget{
 }
 
 // TestBYOKToolLoop proves a real local tool execution in /workspace for every
-// BYOK CLI, driven by the simulator's dynamic toolSelect.
+// tool-calling BYOK CLI, driven by the simulator's dynamic toolSelect (aider
+// is an editing agent and proves a workspace edit instead).
 func TestBYOKToolLoop(t *testing.T) {
 	for _, target := range byokToolTargets {
 		target := target
@@ -151,8 +153,19 @@ func TestBYOKToolLoop(t *testing.T) {
 				// An editing agent has no tool result to send back.
 				return
 			}
+			carried := false
 			requests := simRequests(t, target.profile)
-			if len(requests) < 2 {
+			for _, request := range requests[1:] {
+				body, err := base64.StdEncoding.DecodeString(request.BodyBase64)
+				if err != nil {
+					t.Fatalf("decode recorded request body: %v", err)
+				}
+				if strings.Contains(string(body), byokToolMarker) {
+					carried = true
+					break
+				}
+			}
+			if !carried {
 				t.Errorf("the tool result was not sent back upstream (%d requests)", len(requests))
 			}
 		})

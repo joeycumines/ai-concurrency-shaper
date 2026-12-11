@@ -455,7 +455,7 @@ COPY --chown=agent:agent --chmod=0600 <<'DROID_SETTINGS_EOF' /home/agent/.factor
     {"model": "model-droid-chat", "displayName": "shaper chat", "baseUrl": "http://shaper:8080/droid-chat", "apiKey": "test-key", "provider": "anthropic", "maxOutputTokens": 1024},
     {"model": "model-droid-messages", "displayName": "shaper messages", "baseUrl": "http://shaper:8080/droid-messages/v1", "apiKey": "test-key", "provider": "openai", "maxOutputTokens": 1024},
     {"model": "model-droid-interactions", "displayName": "shaper interactions", "baseUrl": "http://shaper:8080/droid-interactions/v1", "apiKey": "test-key", "provider": "openai", "maxOutputTokens": 1024},
-    {"model": "model-droid-chat", "displayName": "shaper chat native", "baseUrl": "http://shaper:8080/droid-chat/v1", "apiKey": "test-key", "provider": "generic-chat-completion-api", "maxOutputTokens": 1024}
+    {"model": "model-droid-chat-native", "displayName": "shaper chat native", "baseUrl": "http://shaper:8080/droid-chat/v1", "apiKey": "test-key", "provider": "generic-chat-completion-api", "maxOutputTokens": 1024}
   ]
 }
 DROID_SETTINGS_EOF

@@ -33,14 +33,14 @@ var byokResumeTargets = []byokResumeTarget{
 		name:    "qwen-code",
 		service: "qwen-code",
 		profile: "chat-deepseek-kimi-strict",
-		command: `OPENAI_BASE_URL=http://shaper:8080/qwen-code-chat/v1 OPENAI_API_KEY=test-key OPENAI_MODEL=model-qwen-code-chat qwen -p "Remember the codeword banana" >/dev/null 2>&1; ` +
+		command: `OPENAI_BASE_URL=http://shaper:8080/qwen-code-chat/v1 OPENAI_API_KEY=test-key OPENAI_MODEL=model-qwen-code-chat qwen -p "Remember the codeword I will tell you" >/dev/null 2>&1; ` +
 			`OPENAI_BASE_URL=http://shaper:8080/qwen-code-chat/v1 OPENAI_API_KEY=test-key OPENAI_MODEL=model-qwen-code-chat qwen -p --continue "What is the codeword?"`,
 	},
 	{
 		name:    "droid",
 		service: "droid",
 		profile: "responses-openai-gpt62-strict",
-		command: `first=$(droid exec --auto low --no-telemetry --no-cloud-sync -o json -m model-droid-responses "Remember the codeword banana" 2>&1); ` +
+		command: `first=$(droid exec --auto low --no-telemetry --no-cloud-sync -o json -m model-droid-responses "Remember the codeword I will tell you" 2>&1); ` +
 			`id=$(printf '%s' "$first" | grep -o '"session_id":"[^"]*"' | head -1 | cut -d'"' -f4); ` +
 			`droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-responses -s "$id" "What is the codeword?"`,
 	},
@@ -48,7 +48,7 @@ var byokResumeTargets = []byokResumeTarget{
 		name:    "continue-cli",
 		service: "continue-cli",
 		profile: "chat-deepseek-kimi-strict",
-		command: `cn -p "Remember the codeword banana" --config /home/agent/.continue/config.yaml >/dev/null 2>&1; ` +
+		command: `cn -p "Remember the codeword I will tell you" --config /home/agent/.continue/config.yaml >/dev/null 2>&1; ` +
 			`cn -p --resume "What is the codeword?" --config /home/agent/.continue/config.yaml`,
 	},
 	{
@@ -56,21 +56,21 @@ var byokResumeTargets = []byokResumeTarget{
 		service: "aider",
 		profile: "chat-deepseek-kimi-strict",
 		command: `rm -f notes.txt && touch notes.txt && ` +
-			`OPENAI_API_BASE=http://shaper:8080/aider-chat/v1 OPENAI_API_KEY=test-key LITELLM_LOCAL_MODEL_COST_MAP=True aider notes.txt --model openai/model-aider-chat --message "Remember the codeword banana" --no-check-update --analytics-disable --yes-always --no-auto-commits --no-show-model-warnings >/dev/null 2>&1; ` +
+			`OPENAI_API_BASE=http://shaper:8080/aider-chat/v1 OPENAI_API_KEY=test-key LITELLM_LOCAL_MODEL_COST_MAP=True aider notes.txt --model openai/model-aider-chat --message "Remember the codeword I will tell you" --no-check-update --analytics-disable --yes-always --no-auto-commits --no-show-model-warnings >/dev/null 2>&1; ` +
 			`OPENAI_API_BASE=http://shaper:8080/aider-chat/v1 OPENAI_API_KEY=test-key LITELLM_LOCAL_MODEL_COST_MAP=True aider notes.txt --restore-chat-history --model openai/model-aider-chat --message "What is the codeword?" --no-check-update --analytics-disable --yes-always --no-auto-commits --no-show-model-warnings`,
 	},
 	{
 		name:    "goose",
 		service: "goose",
 		profile: "responses-openai-gpt62-strict",
-		command: `GOOSE_MODE=auto GOOSE_PROVIDER=anthropic GOOSE_MODEL=model-goose-responses ANTHROPIC_HOST=http://shaper:8080/goose-responses ANTHROPIC_API_KEY=test-key goose run -n byok-resume -t "Remember the codeword banana" >/dev/null 2>&1; ` +
+		command: `GOOSE_MODE=auto GOOSE_PROVIDER=anthropic GOOSE_MODEL=model-goose-responses ANTHROPIC_HOST=http://shaper:8080/goose-responses ANTHROPIC_API_KEY=test-key goose run -n byok-resume -t "Remember the codeword I will tell you" >/dev/null 2>&1; ` +
 			`GOOSE_MODE=auto GOOSE_PROVIDER=anthropic GOOSE_MODEL=model-goose-responses ANTHROPIC_HOST=http://shaper:8080/goose-responses ANTHROPIC_API_KEY=test-key goose run --resume -n byok-resume -t "What is the codeword?"`,
 	},
 	{
 		name:    "cline",
 		service: "cline",
 		profile: "gemini-gc-strict-v4",
-		command: `first=$(timeout -k 5 20 cline --config /home/agent/.cline-gemini -P anthropic -m model-cline-gemini --auto-approve true --json "Remember the codeword banana" 2>&1); ` +
+		command: `first=$(timeout -k 5 20 cline --config /home/agent/.cline-gemini -P anthropic -m model-cline-gemini --auto-approve true --json "Remember the codeword I will tell you" 2>&1); ` +
 			`id=$(printf '%s' "$first" | grep -o '"conversationId":"[^"]*"' | head -1 | cut -d'"' -f4); ` +
 			`timeout -k 5 20 cline --config /home/agent/.cline-gemini --id "$id" --auto-approve true --json "What is the codeword?"`,
 	},

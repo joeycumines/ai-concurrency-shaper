@@ -43,6 +43,13 @@ Opt-in conformance and capture harness: it drives the four client dialects throu
 
 A genuine C++ `llama-server` (pinned immutable `ghcr.io/ggml-org/llama.cpp:server-b<build>` tag) serves a tiny Qwen3 GGUF with `--reasoning-format deepseek` and `deepseek-legacy`. The GGUF is downloaded once at image build time with a pinned SHA-256; runtime is fully offline and the ~400 MB download stays in the Docker build cache. It tolerates llama.cpp's non-standard `timings` extension and pins current behaviour exactly like the baseline matrix.
 
+### Agentic CLI suites (`integration/ai-harnesses-vendor.compose.yaml`, `integration/ai-harnesses-byok.compose.yaml`, slow profile)
+
+Both suites run each agentic CLI in its own isolated SSH container against the offline simulator through the scratch `shaper`, and assert only product-observable behaviour (the simulator's recorded upstream requests, `/workspace` effects, `/metrics`, stream lifecycle events) — never the model's prose.
+
+- **Vendor suite:** claude-code, codex, gemini-cli, opencode, opencode-v1, copilot. Each target is driven through its assigned directions (native and cross-dialect), headless multi-turn, a scripted tool loop, mid-stream `SIGINT` (upstream cancel observed, `shaper_active` back to 0) plus a recovery prompt, and a mid-turn follow-up in its fixed interaction mode (`ptySteering` through a real PTY, or `headlessResume`).
+- **BYOK suite:** pi, droid, cline, kilo, qwen-code, crush, continue-cli, aider, goose, each with offline provider configs baked into its image target. Across the suite every upstream dialect is reached cross-dialect by at least two targets; each target proves tool execution (aider applies an edit block; crush's headless run executes tools asynchronously and exits without completing the loop, so it has no tool-loop proof and its TUI is the tool-execution surface), `SIGINT` cancellation + recovery, a resumed follow-up where the CLI supports one headlessly, and a PTY follow-up for the interactive-only targets (pi, kilo, crush). pi also switches models mid-session across two upstream mounts.
+
 ### Why `amp` is not a harness target
 
 `amp` (`@ampcode/cli`) requires `amp login` and routes custom-URL requests from Amp's cloud servers rather than the local container, so it cannot run inside `networks: default: internal: true`.
@@ -115,7 +122,7 @@ All agentic AI CLI tools are built as separate named targets from the single mul
   1. **Explicitly check the latest version** of each npm package directly from `https://registry.npmjs.org/<pkg>/latest` before pinning it.
   2. Prefer Alpine (`FROM base AS <tool>`) and install via `bun-install --bun -p <pkg>@<verified-version>` (adding `--trust <pkg>` only when lifecycle scripts or release-age exemption are needed), followed by `chmod -R a+rX /usr/local/bun /usr/local/bin`.
   3. Only if a specific tool's native prebuilt binary empirically fails on Alpine/musl, add a `base-glibc` stage in the same `integration/agent-harness.dockerfile` (mirroring identical `agent` user, `/workspace`, Bun/`bun-install` `PATH`, and `sshd` config) and base ONLY that tool target on `base-glibc`.
-- **Major agentic AI coding tools to target (npm):**
+- **Major agentic AI coding tools targeted (npm unless stated):**
   - `@anthropic-ai/claude-code` (`claude`)
   - `@openai/codex` (`codex`)
   - `@google/gemini-cli` (`gemini`)
@@ -123,9 +130,11 @@ All agentic AI CLI tools are built as separate named targets from the single mul
   - `@github/copilot` (`copilot`)
   - `cline` (`cline`)
   - `@kilocode/cli` (`kilo`, `kilocode`)
-  - `@mariozechner/pi-coding-agent` (`pi`)
+  - `@earendil-works/pi-coding-agent` (`pi`; the former `@mariozechner/pi-coding-agent` was deprecated in May 2026)
   - `@qwen-code/qwen-code` (`qwen`)
   - `@charmland/crush` (`crush`)
   - `@continuedev/cli` (`cn`)
-  - Evaluate `@ampcode/cli` (`amp`) and `@factory/cli` (`droid`) for offline BYOK/custom-endpoint support.
+  - `droid` (`droid`, offline BYOK via `customModels`)
+  - `aider-chat` (`aider`, PyPI; installed into a venv on the `base-glibc-python` stage)
+  - `goose` (`goose`, GitHub release `block/goose`; SHA-256-verified tarball on the `base-glibc` stage)
 - **Execution model:** Include [agent-harness-compose-include.yaml](agent-harness-compose-include.yaml) to provision the shared `ssh-auth` volume and `ssh-init` keygen service. Each agent runs in its own isolated Compose service container (`build: { context: ., dockerfile: integration/agent-harness.dockerfile, target: <tool> }`, `volumes: [ssh-auth:/run/ssh-auth:ro]`, `depends_on: { ssh-init: { condition: service_completed_successfully } }`), driven by the `main` Go test container over SSH (`ssh` / `ssh -tt` PTY + `github.com/creack/pty` for interactive multi-turn prompts, real tool loops, and `SIGINT` mid-stream cancellation) against `http://shaper:8080` inside `networks: default: internal: true`.

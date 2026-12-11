@@ -2,6 +2,7 @@ package integration
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -86,7 +87,7 @@ var byokTargets = []byokTarget{
 		name:    "droid/messages_chat",
 		service: "droid",
 		profile: "chat-deepseek-kimi-strict",
-		command: `droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-chat "Say hello"`,
+		command: `droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-chat-native "Say hello"`,
 	},
 	{
 		name:    "droid/responses_messages",
@@ -192,19 +193,17 @@ var byokTargets = []byokTarget{
 // byokPin is the pinned CURRENT behaviour of one direction.
 type byokPin struct {
 	exitOK bool
+	// contains, when set, is text the observed output must carry, so a pin
+	// fails when the direction starts failing for an unrelated reason.
+	contains string
 }
 
 // byokPins records directions whose current behaviour differs from the default
 // (a clean exit). Filled only from observed runs.
 var byokPins = map[string]byokPin{
-	// OBSERVED 2026-12-11: crush's headless `run` receives a valid streamed
-	// tool_use block from the shaper but exits without executing the call
-	// (its interactive TUI is crush's tool-execution surface).
-	"crush/tool_loop": {exitOK: false},
 	// OBSERVED 2026-12-11: cline's `--id` resume implies an interactive
-	// session, and its JSON output mode refuses interactive sessions:
-	// "JSON output mode requires a prompt argument or piped stdin".
-	"cline/resume": {exitOK: false},
+	// session, and its JSON output mode refuses interactive sessions.
+	"cline/resume": {exitOK: false, contains: "JSON output mode requires a prompt argument"},
 }
 
 // expectByok resolves a direction's pin.
@@ -219,7 +218,12 @@ func expectByok(key string) byokPin {
 func checkByokPin(t *testing.T, key string, ok bool, detail string) {
 	t.Helper()
 	want := expectByok(key)
-	if got := (byokPin{exitOK: ok}); got != want {
+	got := byokPin{exitOK: ok}
+	if want.contains != "" && ok == want.exitOK && !strings.Contains(detail, want.contains) {
+		t.Errorf("PIN BYOK %s ok=%v (pinned %v for %q; %s)", key, ok, want.exitOK, want.contains, detail)
+		return
+	}
+	if got != (byokPin{exitOK: want.exitOK}) {
 		t.Errorf("PIN BYOK %s ok=%v (pinned %v; %s)", key, ok, want.exitOK, detail)
 	}
 }

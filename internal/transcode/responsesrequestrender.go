@@ -436,8 +436,8 @@ func RenderResponsesRequest(
 		}
 	}
 
-	// Tools. The pinned Responses function-tool contract requires an
-	// explicit strict on the wire. A source tool that carries no strictness
+	// Tools. The Responses function-tool contract accepts an explicit
+	// strict on the wire. A source tool that carries no strictness
 	// semantic (Messages tools have none; Chat tools may omit it) cannot
 	// provide one: under strict policy the conversion is rejected, and under
 	// the tool_schema_strictness permission it emits explicit strict:false —
@@ -654,8 +654,8 @@ func RenderResponsesRequest(
 	return body, report, nil
 }
 
-// responsesToolStrictField renders the required strict field of a Responses
-// function tool. A source strict value is preserved exactly. A source tool
+// responsesToolStrictField renders the strict field of a Responses function
+// tool. A source strict value is preserved exactly. A source tool
 // without a strictness semantic is an explicit loss decision: rejected under
 // strict policy, and emitted as explicit strict:false under the
 // tool_schema_strictness permission.

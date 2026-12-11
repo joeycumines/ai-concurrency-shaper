@@ -147,9 +147,13 @@ func TestBYOKSIGINT(t *testing.T) {
 			// background and consumes a later direction's scripted turns.
 			sshRun(t, target.service, `kill -KILL -- "-$(cat /tmp/cli.pid)" 2>/dev/null || true`, 30*time.Second)
 
+			before := len(simRequests(t, target.profile))
 			recovery := sshRun(t, target.service, `cd /workspace && `+target.recover, 150*time.Second)
 			checkByokPin(t, target.name+"/sigint_recovery", recovery.ExitCode == 0,
 				fmt.Sprintf("exit %d stdout %q stderr %q", recovery.ExitCode, truncate(recovery.Stdout, 200), truncate(recovery.Stderr, 400)))
+			if recovery.ExitCode == 0 && len(simRequests(t, target.profile)) <= before {
+				t.Errorf("the recovery run did not reach the upstream (%d requests before, %d after)", before, len(simRequests(t, target.profile)))
+			}
 		})
 	}
 }
