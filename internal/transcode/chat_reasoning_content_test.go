@@ -1190,3 +1190,32 @@ func TestChatExtraContentSignatureReplay(t *testing.T) {
 		t.Fatalf("the signature was not restored: %s", rendered)
 	}
 }
+
+// TestChatStreamReasoningReplay proves a streamed reasoning text seals into one
+// carrier item at the finish.
+func TestChatStreamReasoningReplay(t *testing.T) {
+	ctx := testStreamContext()
+	ctx.ReasoningCodec = mustEphemeralCodec(t)
+	ctx.ChatReasoningReplay = "reasoning_content"
+	state := newChatResponsesStreamState(ctx, allLossesPolicy(), ChatCapabilities{}, "resp_1", "m", 1, nil)
+	stream := sseChatChunk(`{"reasoning_content":"hidden "}`, "") +
+		sseChatChunk(`{"reasoning_content":"reasoning"}`, "stop")
+	for frame := range strings.SplitSeq(strings.TrimSpace(stream), "\n\n") {
+		chunk, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(strings.TrimPrefix(frame, "data: "))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := state.Convert(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := false
+	for _, item := range state.items {
+		if reasoning, ok := item.item.(*ResponsesReasoningOutputItem); ok && reasoning.EncryptedContent != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no sealed reasoning carrier: %+v", state.items)
+	}
+}

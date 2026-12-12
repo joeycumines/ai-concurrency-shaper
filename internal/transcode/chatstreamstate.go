@@ -59,11 +59,13 @@ type chatResponsesStreamState struct {
 	// records that the span was stripped, and reasoningSeen is the reasoning
 	// text streamed so far.
 	thinkProbe strings.Builder
-	// replayNoted gates the batch-only reasoning-replay notice.
-	replayNoted    bool
-	thinkDecided   bool
-	thinkDuplicate bool
-	reasoningSeen  strings.Builder
+	// replayNoted gates the one sealed reasoning carrier per turn, and
+	// reasoningSourceField is the provider member the reasoning came from.
+	replayNoted          bool
+	reasoningSourceField string
+	thinkDecided         bool
+	thinkDuplicate       bool
+	reasoningSeen        strings.Builder
 
 	items        []openResponsesItem
 	itemIndex    int64

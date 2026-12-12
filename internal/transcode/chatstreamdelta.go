@@ -142,19 +142,14 @@ func (s *chatResponsesStreamState) convertChunk(
 			events = append(events, deltaEvents...)
 		}
 		if choice.FinishReason != nil {
-			// Reasoning replay is batch-only so far: the stream records the
-			// not-carried fact instead of dropping it silently.
 			if mode := s.ctx.chatReplayMode(); (mode == "reasoning_content" || mode == "reasoning") &&
 				s.reasoningSeen.Len() > 0 && !s.replayNoted {
 				s.replayNoted = true
-				if err := s.report.Lose(
-					s.policy,
-					FeatureProviderReasoningText,
-					"choices[].delta.reasoning",
-					"chat reasoning replay is not implemented for streams yet; the reasoning is not carried",
-				); err != nil {
+				sealed, err := s.sealStreamReasoning()
+				if err != nil {
 					return nil, err
 				}
+				events = append(events, sealed...)
 			}
 			// An undecided think probe settles as ordinary content.
 			if pending := s.probeThink("", true); pending != "" {
@@ -234,6 +229,7 @@ func (s *chatResponsesStreamState) convertContent(
 	)
 	if reasoningText != "" {
 		s.reasoningSeen.WriteString(reasoningText)
+		s.reasoningSourceField = strings.TrimPrefix(reasoningPath, "choices[].delta.")
 	}
 	if conflict {
 		return nil, s.wireError(errors.New(chatProviderReasoningBothDetail))

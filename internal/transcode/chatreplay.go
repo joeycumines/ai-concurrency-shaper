@@ -129,3 +129,40 @@ func sealExtraContentSignatures(
 	}
 	return nil
 }
+
+// sealStreamReasoning seals the streamed assistant reasoning as one record and
+// returns its carrier item's events.
+func (s *chatResponsesStreamState) sealStreamReasoning() ([]ResponsesSSEEvent, error) {
+	sourceField := s.reasoningSourceField
+	if sourceField == "" {
+		sourceField = "reasoning"
+	}
+	record, err := json.Marshal(map[string]string{"text": s.reasoningSeen.String(), "source_field": sourceField})
+	if err != nil {
+		return nil, err
+	}
+	unit, err := replayUnitFromArtifact(reasoningChatReasoningText, record)
+	if err != nil {
+		return nil, err
+	}
+	for _, pending := range s.pendingCalls {
+		unit.Anchor.NextCallID = pending.callID
+		break
+	}
+	token, ok := s.ctx.sealReasoningUnits(nil, unit)
+	if !ok {
+		return nil, s.report.Lose(s.policy, FeatureAuthenticatedThinking, "choices[].delta.reasoning",
+			"the assistant reasoning text cannot be carried for this exchange")
+	}
+	if err := s.budget.addItem(); err != nil {
+		return nil, s.wireError(err)
+	}
+	item := sealedReasoningItem(s.ctx.IDs.New("rs_"), token)
+	outputIndex := s.itemIndex
+	s.itemIndex++
+	s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, openPartIndex: -1, item: item})
+	return []ResponsesSSEEvent{
+		s.builder.OutputItemAdded(outputIndex, item),
+		s.builder.OutputItemDone(outputIndex, item),
+	}, nil
+}
