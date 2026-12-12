@@ -13,6 +13,9 @@ type crossTarget struct {
 	provider string
 	profile  string
 	command  string
+	// turns overrides the shared one-turn script when a direction needs a
+	// specific upstream reply shape (for example a continuation hop).
+	turns []map[string]any
 }
 
 // crossTargets pins each CLI's cross-dialect directions: the client dialect is
@@ -61,7 +64,13 @@ var crossTargets = []crossTarget{
 		command:  `opencode run -m shaper-responses/model-opencode-v1-responses "Say hello"`,
 	},
 	{
-		name:     "claude-code_to_gemini",
+		name: "claude-code_to_gemini",
+		// The Gemini upstream asks for one continuation hop, which the proxy
+		// follows automatically inside the same exchange.
+		turns: []map[string]any{
+			{"text": "cross answer", "continuationHops": 1},
+			{"text": "continuation answer"},
+		},
 		service:  "claude-code",
 		provider: "claude-code-gemini",
 		profile:  "gemini-gc-strict-v4",
@@ -180,7 +189,11 @@ func TestCLICrossDialects(t *testing.T) {
 		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
-			simScript(t, target.profile, []map[string]any{{"text": "cross answer"}})
+			turns := target.turns
+			if turns == nil {
+				turns = []map[string]any{{"text": "cross answer"}}
+			}
+			simScript(t, target.profile, turns)
 			before := providerRequests(t, target.provider)
 			result := sshRun(t, target.service, `cd /workspace && `+target.command, 240*time.Second)
 			checkVendorPin(t, target.name, result)

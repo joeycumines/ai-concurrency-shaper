@@ -180,6 +180,8 @@ services:
       - "--provider=claude-code-gemini"
       - "-upstream"
       - "http://upstream:18080/p/gemini-gc-strict-v4"
+      # The upstream scripts a continuation hop; the proxy follows it.
+      - "-transcode-gemini-auto-continue"
       - "-prefix"
       - "/claude-code-gemini"
       - "-concurrency"
