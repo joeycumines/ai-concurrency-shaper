@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Canonical IR contains only semantics genuinely shared by the supported
@@ -436,6 +437,10 @@ type ExchangeContext struct {
 	// pendingSignatures holds thought signatures the stream accepted; they
 	// are written to GeminiSignatures only when the whole stream succeeds.
 	pendingSignatures []pendingSignature
+	// LaterHopStatus and LaterHopRetryAfter carry a continuation hop's own
+	// failure facts so the exchange classifies with them, not with hop one.
+	LaterHopStatus     Optional[int]
+	LaterHopRetryAfter Optional[time.Duration]
 	// streamContinuation shares a continuation handle between a Gemini
 	// upstream stream state and the reader that switches bodies between hops.
 	streamContinuation *continuationHandle

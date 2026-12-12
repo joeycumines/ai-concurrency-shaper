@@ -272,12 +272,25 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 		// expand in order on replay. A keyless exchange is decided at the
 		// queue point so each caller keeps its own loss and its position.
 		var pendingUnits []ReplayUnit
+		pendingBytes := 0
+		// One envelope holds at most EnvelopeMaxRecordsPerEnvelope records and
+		// MaxArtifactBytes of decoded payload: overflowing either would lose
+		// artifacts that each restore on their own.
+		maxBundleRecords := EnvelopeMaxRecordsPerEnvelope
+		maxBundleBytes := 0
+		if context != nil && context.ReasoningCodec != nil {
+			maxBundleBytes = context.ReasoningCodec.MaxArtifactBytes
+		}
+		if maxBundleBytes <= 0 {
+			maxBundleBytes = DefaultMaxEnvelopeArtifactBytes
+		}
 		flushBundle := func() error {
 			if len(pendingUnits) == 0 {
 				return nil
 			}
 			units := pendingUnits
 			pendingUnits = nil
+			pendingBytes = 0
 			flushMessage()
 			token, ok := context.sealReasoningUnits(nil, units...)
 			if !ok {
@@ -305,6 +318,12 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 			if err != nil {
 				return false, err
 			}
+			if len(pendingUnits) >= maxBundleRecords || pendingBytes+len(raw) > maxBundleBytes {
+				if err := flushBundle(); err != nil {
+					return false, err
+				}
+			}
+			pendingBytes += len(raw)
 			pendingUnits = append(pendingUnits, unit)
 			return true, nil
 		}

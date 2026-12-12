@@ -79,8 +79,17 @@ type geminiCallSignature struct {
 // inlineDataSHA256 hashes an inline payload, decoding base64 when valid so a
 // re-spelled encoding of the same bytes hashes the same.
 func inlineDataSHA256(data string) string {
-	raw, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
+	// Every RFC 4648 spelling of the same bytes hashes the same.
+	raw := []byte(nil)
+	for _, encoding := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		if decoded, err := encoding.DecodeString(data); err == nil {
+			raw = decoded
+			break
+		}
+	}
+	if raw == nil {
 		raw = []byte(data)
 	}
 	sum := sha256.Sum256(raw)

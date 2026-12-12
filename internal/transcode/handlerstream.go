@@ -50,8 +50,14 @@ func (h *TranscodeHandler) streamResponse(
 	if handle := context.streamContinuation; handle != nil {
 		hops := 0
 		if h.cfg.Mapping.AutoContinue {
+			maxHops := MaxContinuations(h.cfg.Mapping.MaxContinuations)
 			handle.auto = func(string) bool {
-				if hops >= h.cfg.Mapping.MaxContinuations {
+				if hops >= maxHops {
+					context.noteContinuationHop("hop_limit")
+					return false
+				}
+				if r.Context().Err() != nil {
+					context.noteContinuationHop("client_canceled")
 					return false
 				}
 				hops++
@@ -141,6 +147,15 @@ func (h *TranscodeHandler) streamResponse(
 		outcome.Provenance = ProvenanceUpstreamHTTP
 		outcome.DownstreamComplete = downstreamComplete
 	}
+	if context.LaterHopStatus.Set {
+		// A later hop's own failure classifies the exchange.
+		outcome.UpstreamAttempted = true
+		outcome.UpstreamStatus = context.LaterHopStatus
+		outcome.UpstreamFailure = true
+		if context.LaterHopRetryAfter.Set {
+			outcome.RetryAfter = context.LaterHopRetryAfter
+		}
+	}
 	h.recordOutcome(r, outcome)
 	// Thought signatures accepted by the stream commit only on success: a
 	// truncated, aborted, or failed stream never retains a signature the
@@ -195,6 +210,7 @@ func (h *TranscodeHandler) openContinuationHop(r *http.Request, context *Exchang
 		return nil, err
 	}
 	resp, err := h.roundTrip(outReq)
+	receivedAt := time.Now()
 	if err != nil {
 		if resp != nil && resp.Body != nil {
 			resp.Body.Close()
@@ -205,6 +221,15 @@ func (h *TranscodeHandler) openContinuationHop(r *http.Request, context *Exchang
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		resp.Body.Close()
 		context.noteContinuationHop("upstream_error")
+		// The later hop's status and hold signal are the exchange's
+		// definitive observed outcome.
+		context.LaterHopStatus = Optional[int]{Value: resp.StatusCode, Set: true}
+		if resp.Header.Get("Retry-After") != "" {
+			context.LaterHopRetryAfter = Optional[time.Duration]{
+				Value: circuitbreaker.ParseRetryAfter(resp.Header, receivedAt, time.Now()),
+				Set:   true,
+			}
+		}
 		return nil, fmt.Errorf("continuation hop upstream status %d", resp.StatusCode)
 	}
 	context.noteContinuationHop("completed")
@@ -334,6 +359,7 @@ func (h *TranscodeHandler) newFrameConverter(
 			createdAt,
 			context.OriginalResponsesRequest,
 		)
+		state.continuation = continuation
 		return newGeminiToResponsesConverter(state), nil
 
 	case client == ClientMessages && upstream == UpstreamGemini:

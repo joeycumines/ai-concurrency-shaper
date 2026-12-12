@@ -234,6 +234,18 @@ type ChatCapabilities struct {
 
 // Mapping declares one transcoded route: a POST client route in one client
 // protocol rendered into one upstream protocol.
+// DefaultMaxContinuations bounds automatic continuation hops when none is
+// configured.
+const DefaultMaxContinuations = 8
+
+// MaxContinuations resolves a configured hop bound against the default.
+func MaxContinuations(configured int) int {
+	if configured <= 0 {
+		return DefaultMaxContinuations
+	}
+	return configured
+}
+
 type Mapping struct {
 	ClientRoute RouteKey
 
@@ -279,7 +291,7 @@ type Mapping struct {
 	ReasoningAccountSourceSpec string
 
 	// AutoContinue follows the upstream's continuation hops automatically and
-	// MaxContinuations bounds them (0 with AutoContinue follows the default).
+	// MaxContinuations bounds them (0 selects DefaultMaxContinuations).
 	AutoContinue     bool
 	MaxContinuations int
 	// GeminiSignaturePlaceholder is the -transcode-gemini-signature-placeholder

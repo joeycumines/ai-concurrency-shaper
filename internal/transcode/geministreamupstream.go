@@ -43,6 +43,10 @@ func (h *continuationHandle) hopPending() bool { return h != nil && h.pending !=
 
 // offer delivers the token when a sink is wired, and refuses it otherwise.
 func (h *continuationHandle) offer(token string) error {
+	if h != nil && h.pending == token {
+		// A chunk may carry the same token twice; it is still one hop.
+		return nil
+	}
 	if h != nil && h.auto != nil && h.auto(token) {
 		h.pending = token
 		return nil
@@ -61,13 +65,13 @@ type geminiResponsesStreamState struct {
 	// continuation carries an upstream continuation token to the client sink
 	// or to the next hop.
 	continuation *continuationHandle
-	// firstHopUsage keeps the first hop's prompt usage while later hops sum
-	// their generated usage into the terminal.
-	firstHopUsage *ResponsesUsage
-	ctx           *ExchangeContext
-	policy        LossPolicy
-	capabilities  ChatCapabilities
-	builder       ResponsesEventBuilder
+	// hopUsage accumulates finished hops' usage: the first prompt kept,
+	// generated tokens summed into the terminal.
+	hopUsage     *ResponsesUsage
+	ctx          *ExchangeContext
+	policy       LossPolicy
+	capabilities ChatCapabilities
+	builder      ResponsesEventBuilder
 
 	responseID string
 	model      string
@@ -415,11 +419,10 @@ func (s *geminiResponsesStreamState) convertChunk(chunk geminigeneratecontent.Ge
 	if reason != "" {
 		if s.continuation.hopPending() {
 			// Another hop follows: close this hop's items, keep the final
-			// terminal for the last hop, and keep the first prompt usage.
-			if s.firstHopUsage == nil && s.usage != nil {
-				first := *s.usage
-				s.firstHopUsage = &first
-			}
+			// terminal for the last hop, and fold this hop's usage (first
+			// prompt kept, generated tokens summed).
+			s.hopUsage = foldHopUsage(s.hopUsage, s.usage)
+			s.usage = nil
 			events = append(events, s.closeAllAndHold()...)
 			return events, nil
 		}

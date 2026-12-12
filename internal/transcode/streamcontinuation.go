@@ -17,7 +17,12 @@ type continuationReader struct {
 func (r *continuationReader) Read(p []byte) (int, error) {
 	for {
 		n, err := r.current.Read(p)
-		if n > 0 || !errors.Is(err, io.EOF) {
+		if n > 0 {
+			// Data wins over a simultaneous EOF: the hop switch happens on the
+			// next read, after the caller consumed this data.
+			return n, nil
+		}
+		if !errors.Is(err, io.EOF) {
 			return n, err
 		}
 		nextBody, nextErr := r.next()
@@ -27,7 +32,8 @@ func (r *continuationReader) Read(p []byte) (int, error) {
 		if nextBody == nil {
 			return 0, io.EOF
 		}
-		r.current.Close()
+		// The consumed hop's close error cannot affect the next hop.
+		_ = r.current.Close()
 		r.current = nextBody
 	}
 }

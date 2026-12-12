@@ -171,9 +171,12 @@ func mergeContinuation(accumulated, hop CanonicalResponse) CanonicalResponse {
 	merged.Stop = hop.Stop
 	merged.IncompleteReason = hop.IncompleteReason
 	merged.ContinuationToken = hop.ContinuationToken
+	merged.Source.GeminiCallSignatures = append(merged.Source.GeminiCallSignatures, hop.Source.GeminiCallSignatures...)
 	merged.Usage.OutputTokens += hop.Usage.OutputTokens
 	merged.Usage.ReasoningTokens += hop.Usage.ReasoningTokens
-	merged.Usage.TotalTokens += hop.Usage.TotalTokens
+	// The prompt is counted once (the first hop); every later hop only
+	// generated.
+	merged.Usage.TotalTokens = merged.Usage.InputTokens + merged.Usage.OutputTokens
 	merged.Usage.OutputKnown = accumulated.Usage.OutputKnown || hop.Usage.OutputKnown
 	merged.Usage.ReasoningKnown = accumulated.Usage.ReasoningKnown || hop.Usage.ReasoningKnown
 	merged.Usage.TotalKnown = accumulated.Usage.TotalKnown || hop.Usage.TotalKnown

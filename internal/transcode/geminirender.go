@@ -206,6 +206,9 @@ func RenderGeminiRequest(
 			return nil, report, fmt.Errorf("turn %d has unsupported role %q", i, turn.Role)
 		}
 		content := geminiRenderContent{Role: role}
+		// consumedInline tracks inline parts already claimed by a restored
+		// signature, so two carriers never attach to one part.
+		consumedInline := make(map[int]bool)
 		isCurrentModel := role == "model" && i >= currentTurn
 		firstCall := true
 		for j, part := range turn.Parts {
@@ -249,18 +252,19 @@ func RenderGeminiRequest(
 					want := inlineDataSHA256(signed.InlineData)
 					matched := false
 					for k := range content.Parts {
-						if content.Parts[k].InlineData == nil {
+						if content.Parts[k].InlineData == nil || consumedInline[k] {
 							continue
 						}
 						if inlineDataSHA256(content.Parts[k].InlineData.Data) == want {
 							content.Parts[k].ThoughtSignature = &signed.Signature
+							consumedInline[k] = true
 							matched = true
 							break
 						}
 					}
 					if !matched {
-						if err := report.Lose(policy, FeatureAuthenticatedThinking, path,
-							"the signed inline part no longer matches the replayed content [cause: anchor_mismatch]"); err != nil {
+						if err := report.loseWithCause(policy, FeatureAuthenticatedThinking, path,
+							"the signed inline part no longer matches the replayed content", "anchor_mismatch"); err != nil {
 							return nil, report, err
 						}
 					}
@@ -269,8 +273,8 @@ func RenderGeminiRequest(
 				if signed.TextInContent {
 					parts, matched := consumeGeminiTextSuffix(content.Parts, derefString(signed.Text))
 					if !matched {
-						if err := report.Lose(policy, FeatureAuthenticatedThinking, path,
-							"the signed part's text no longer matches the replayed content [cause: anchor_mismatch]"); err != nil {
+						if err := report.loseWithCause(policy, FeatureAuthenticatedThinking, path,
+							"the signed part's text no longer matches the replayed content", "anchor_mismatch"); err != nil {
 							return nil, report, err
 						}
 						continue
@@ -280,14 +284,6 @@ func RenderGeminiRequest(
 				rendered := geminiRenderPart{Text: signed.Text, ThoughtSignature: &signed.Signature}
 				if signed.Thought {
 					rendered.Thought = new(true)
-				}
-				if signed.InlineData != "" {
-					// A signed inline part restores as inline data, not text.
-					rendered.Text = nil
-					rendered.InlineData = &geminigeneratecontent.Blob{
-						MimeType: signed.InlineMimeType,
-						Data:     signed.InlineData,
-					}
 				}
 				content.Parts = append(content.Parts, rendered)
 			case CanonicalImage:
