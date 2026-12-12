@@ -10,8 +10,10 @@ import (
 // replay with the pinned Claude Code CLI against the simulator.
 func TestClaudeCodeHeadless(t *testing.T) {
 	simReset(t)
+	// The first reply carries an omitted-display thinking block: empty text
+	// with a populated signature, which the CLI replays on the resumed turn.
 	simScript(t, "anthropic-fable-strict", []map[string]any{
-		{"text": "hello from the simulator"},
+		{"text": "hello from the simulator", "thinking": map[string]any{"text": "hidden reasoning", "display": "omitted"}},
 		{"text": "second simulator answer"},
 	})
 

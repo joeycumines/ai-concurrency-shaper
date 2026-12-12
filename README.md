@@ -552,6 +552,10 @@ first marker to set the server default.
 | `-transcode-auth-source` | provider | _(unset — inherits provider auth, else none)_ | Per-route credential source override (`inbound`, `env:VAR`, `file:PATH`, `provider`) |
 | `-transcode-auth-header` | provider | _(required for custom header mode)_ | Header name when `-transcode-auth` is custom `header` |
 | `-transcode-anthropic-version` | provider | `2023-06-01` | Anthropic-Version header value when target auth mode resolves to `x-api-key` |
+| `-transcode-anthropic-thinking-block-binding` | provider | `off` | `off`, `error`, or `drop_block`: set `thinking.block_binding.prefix_mismatch_behavior` on an enabled/adaptive Messages request (a client-sent value wins), and merge the thinking-binding beta into any existing `Anthropic-Beta` |
+| `-transcode-anthropic-thinking-cascade` | provider | `prune-prefix` | Thinking-run gap repair for a Messages upstream: `prune-prefix` keeps the newest contiguous run, `drop-all` drops every thinking block, `none` leaves the gap |
+| `-transcode-responses-reasoning-id-policy` | provider | `preserve` | `omit` drops the `id` of a replayed Responses reasoning item while keeping its `encrypted_content` |
+| `-transcode-responses-include-encrypted-reasoning` | provider | `true` | Add `include:["reasoning.encrypted_content"]` to a Responses request when envelopes are enabled |
 | `-transcode-anthropic-ping-interval` | provider | `0` | Emit Anthropic `event: ping` keepalives at this interval on converted Messages streams, between `message_start` and the terminal event (`0` disables) |
 | `-transcode-max-request-mb` | provider | `10` | Max unmarshaled request body size (MB) for transcoding |
 | `-transcode-max-response-mb` | provider | `10` | Max unmarshaled non-streaming response body size (MB) for transcoding |
