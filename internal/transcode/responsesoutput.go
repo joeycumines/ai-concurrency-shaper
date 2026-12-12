@@ -90,14 +90,16 @@ func continueWithOutput(context *ExchangeContext, requestTurns []CanonicalTurn, 
 		response.Items = append(response.Items, converted)
 	}
 	var sealReport ConversionReport
+	sealOmitted := 0
 	if sealed, sealErr := sealCompactionItems(response.Items, context, &sealReport); sealErr != nil {
 		// A refused seal keeps the item out of the retained chain; the
 		// omission is counted and reported by the caller, never silent.
-		omitted++
+		sealOmitted++
 	} else {
 		response.Items = sealed
 	}
 	outputTurns, omitted := responseItemsToTurns(response, context)
+	omitted += sealOmitted
 	turns = append(make([]CanonicalTurn, 0, len(requestTurns)+len(outputTurns)), requestTurns...)
 	return append(turns, outputTurns...), omitted
 }

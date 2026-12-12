@@ -107,8 +107,9 @@ services:
       - "http://upstream:18080/p/anthropic-fable-strict"
       - "-prefix"
       - "/claude-code-messages"
-      # The upstream verifies that block_binding arrives with its beta, and
-      # that any beta the CLI sent survives the merge.
+      # The upstream verifies that block_binding arrives with its beta.
+      # Authentication strips the CLI's own Anthropic-Beta first, so this
+      # proves only that the exchange-required beta is present.
       - "-transcode-anthropic-thinking-block-binding"
       - "drop_block"
       - "-concurrency"
