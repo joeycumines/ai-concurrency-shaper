@@ -263,6 +263,12 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	if p.TranscodeContinuityTTL < 0 {
 		return fmt.Errorf("-transcode-continuity-ttl must be nonnegative, got %s", p.TranscodeContinuityTTL)
 	}
+	if p.TranscodeSignatureMaxBytes < 0 {
+		return fmt.Errorf("-transcode-gemini-signature-max-bytes must be nonnegative, got %d", p.TranscodeSignatureMaxBytes)
+	}
+	if p.TranscodeSignatureMaxEntry < 0 {
+		return fmt.Errorf("-transcode-gemini-signature-max-entry-bytes must be nonnegative, got %d", p.TranscodeSignatureMaxEntry)
+	}
 	if p.TranscodeSignatureCap < 0 {
 		return fmt.Errorf("-transcode-gemini-signature-capacity must be nonnegative, got %d", p.TranscodeSignatureCap)
 	}

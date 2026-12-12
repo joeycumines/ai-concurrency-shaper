@@ -16,8 +16,10 @@ func codexBase(direction string) string {
 func TestCodexHeadless(t *testing.T) {
 	t.Run("native_responses", func(t *testing.T) {
 		simReset(t)
+		// The first reply carries a server-side compaction item, which the
+		// resumed turn replays.
 		simScript(t, "responses-openai-gpt62-strict", []map[string]any{
-			{"text": "codex first answer"},
+			{"text": "codex first answer", "compaction": "threshold"},
 			{"text": "codex second answer"},
 		})
 		result := sshRun(t, "codex",
