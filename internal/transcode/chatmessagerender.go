@@ -398,6 +398,9 @@ func canonicalAssistantTurnToChatMessage(
 	var blocks []ChatContentBlock
 	var toolCalls []ChatMessageToolCall
 	var refusal *string
+	// callIdentities remembers each canonical call so a missing signature can
+	// be looked up by the same identity the store wrote it under.
+	callIdentities := make(map[string]chatCallIdentity)
 	// Reasoning restored from sealed chat records, per provider member.
 	var restoredReasoningContent, restoredReasoning *string
 	var restoredDetails json.RawMessage
@@ -539,6 +542,7 @@ func canonicalAssistantTurnToChatMessage(
 					Arguments: arguments,
 				},
 			})
+			callIdentities[callID] = chatCallIdentity{namespace: value.Namespace, name: name, args: value.Arguments}
 
 		default:
 			return ChatMessage{}, fmt.Errorf(
@@ -573,11 +577,42 @@ func canonicalAssistantTurnToChatMessage(
 		message.Content = &content
 	}
 	for i := range toolCalls {
-		if id := toolCalls[i].ID; id != nil {
-			if extra, ok := restoredCallExtra[*id]; ok {
-				toolCalls[i].ExtraContent = extra
+		call := &toolCalls[i]
+		if call.ID == nil {
+			continue
+		}
+		if extra, ok := restoredCallExtra[*call.ID]; ok {
+			call.ExtraContent = extra
+			continue
+		}
+		identity, known := callIdentities[*call.ID]
+		if !known || replay.chatReplayMode != "google_extra_content" {
+			continue
+		}
+		// A missing Gemini-compat signature consults the store, then falls
+		// back to the documented placeholder.
+		signature := ""
+		if replay.signatureStore != nil {
+			key := replay.signatureStore.Key(replay.signatureScope, *call.ID, identity.namespace, identity.name, identity.args)
+			if stored, ok := replay.signatureStore.Get(key); ok {
+				signature = stored
 			}
 		}
+		if signature == "" {
+			signature = replay.signaturePlaceholder
+			if signature == "" {
+				signature = skipThoughtSignatureValidator
+			}
+			if err := replay.report.Lose(replay.policy, FeatureGeminiThoughtSignaturePlaceholder,
+				turnPath+".parts", "no stored thought signature for this call; the documented placeholder is sent"); err != nil {
+				return ChatMessage{}, err
+			}
+		}
+		extra, err := json.Marshal(map[string]any{"google": map[string]string{"thought_signature": signature}})
+		if err != nil {
+			return ChatMessage{}, err
+		}
+		call.ExtraContent = extra
 	}
 	if len(toolCalls) > 0 || refusal != nil || restoredReasoningContent != nil ||
 		restoredReasoning != nil || len(restoredDetails) > 0 || len(restoredMessageExtra) > 0 {

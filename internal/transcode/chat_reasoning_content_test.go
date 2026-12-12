@@ -1219,3 +1219,31 @@ func TestChatStreamReasoningReplay(t *testing.T) {
 		t.Fatalf("no sealed reasoning carrier: %+v", state.items)
 	}
 }
+
+// TestChatExtraContentPlaceholderFallback proves a call with neither a restored
+// signature nor a store entry gets the documented placeholder, with its loss.
+func TestChatExtraContentPlaceholderFallback(t *testing.T) {
+	context := &ExchangeContext{
+		IDs:                 NewExchangeIDs(),
+		LossPolicy:          allLossesPolicy(),
+		ChatReasoningReplay: "google_extra_content",
+	}
+	request := CanonicalRequest{Turns: []CanonicalTurn{{
+		Role:  CanonicalAssistant,
+		Parts: []CanonicalPart{CanonicalFunctionCall{CallID: "call_1", Name: "lookup", Arguments: json.RawMessage(`{}`)}},
+	}}}
+	rendered, report, err := RenderChatRequest(request, context, context.Capabilities)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"thought_signature":"skip_thought_signature_validator"`) {
+		t.Fatalf("the placeholder was not sent: %s", rendered)
+	}
+	recorded := false
+	for _, loss := range report.Losses {
+		recorded = recorded || loss.Feature == FeatureGeminiThoughtSignaturePlaceholder
+	}
+	if !recorded {
+		t.Fatalf("the placeholder was not recorded: %+v", report.Losses)
+	}
+}

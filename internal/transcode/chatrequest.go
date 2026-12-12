@@ -122,6 +122,11 @@ func RenderChatRequest(
 	// history never passes through decode, so the decision cannot live there.
 	replay := newNamespaceReplayResolve(context.toolNames(), request.Tools, context.lossPolicy(), &report)
 	replay.chatReplayMode = context.chatReplayMode()
+	if context != nil {
+		replay.signatureStore = context.GeminiSignatures
+		replay.signatureScope = context.GeminiSignatureScope
+		replay.signaturePlaceholder = context.GeminiSignaturePlaceholder
+	}
 	// retainedChannel marks each rendered message as reconstructed from the
 	// continuity store rather than authored by this request, so a request-side
 	// gate can tell the two apart. The retained turns are a prefix of Turns.
