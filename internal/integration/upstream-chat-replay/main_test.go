@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -79,6 +80,18 @@ func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	u.requests[r.URL.Path] = append(u.requests[r.URL.Path], string(body))
 	u.mu.Unlock()
+	if strings.Contains(string(body), `"stream":true`) {
+		// A streaming exchange reads an SSE chat stream.
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"hidden","reasoning":"hidden"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = io.WriteString(w, `{
 		"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",
@@ -449,5 +462,44 @@ func TestChatBackendSwitchDropsForeignRecord(t *testing.T) {
 	}
 	if sent := scripted.last("/replay-content/v1/chat/completions"); !strings.Contains(sent, "reasoning_content") {
 		t.Fatalf("the record was not restored by its own backend: %.800s", sent)
+	}
+}
+
+// TestMessagesChatReasoningReplayStream proves the stream capture seals the
+// reasoning too: a streamed turn's envelope restores on the next request.
+func TestMessagesChatReasoningReplayStream(t *testing.T) {
+	base := "http://shaper:8080/replay-content"
+	status, body := post(t, base+"/v1/messages",
+		`{"model":"m","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		var names []string
+		for _, line := range strings.Split(body, "\n") {
+			if strings.HasPrefix(line, "event: ") {
+				names = append(names, strings.TrimPrefix(line, "event: "))
+			}
+		}
+		tail := body
+		if i := strings.Index(body, "event: error"); i >= 0 {
+			tail = body[i:]
+		}
+		if len(tail) > 600 {
+			tail = tail[len(tail)-600:]
+		}
+		t.Fatalf("the streamed turn sealed no envelope; events: %v; tail: %s", names, tail)
+	}
+	replay := `{"model":"m","max_tokens":64,"messages":[` +
+		`{"role":"user","content":"hi"},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + envelope + `"}]},` +
+		`{"role":"user","content":"again"}]}`
+	status, body = post(t, base+"/v1/messages", replay)
+	if status != http.StatusOK {
+		t.Fatalf("turn 2: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-content/v1/chat/completions"); !strings.Contains(sent, `"reasoning_content":"hidden"`) {
+		t.Fatalf("the streamed reasoning was not restored: %.800s", sent)
 	}
 }
