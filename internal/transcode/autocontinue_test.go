@@ -128,3 +128,58 @@ func TestAutoContinueHopLimit(t *testing.T) {
 		t.Fatalf("hop observations = %v, want completed then hop_limit", observed)
 	}
 }
+
+// TestAutoContinueStreamMergesHops proves the stream path switches bodies at
+// the hop boundary: the converter sees one continuous stream and the client
+// receives both hops' text.
+func TestAutoContinueStreamMergesHops(t *testing.T) {
+	mapping := Mapping{
+		ClientRoute:      RouteKey{Method: http.MethodPost, Path: "/v1/messages"},
+		ClientProtocol:   ClientMessages,
+		UpstreamProtocol: UpstreamGemini,
+		UpstreamPath:     "/v1beta",
+		ModelMap:         ModelMap{AllowIdentity: true},
+		LossPolicy:       allLossesPolicy(),
+		Auth:             AuthPolicy{Mode: AuthNone},
+		AutoContinue:     true,
+		MaxContinuations: 4,
+	}
+	hop := 0
+	var bodies []string
+	handler := NewTranscodeHandler(
+		HandlerConfig{Mapping: mapping, Upstream: &url.URL{Scheme: "https", Host: "upstream.example"}},
+		func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, string(raw))
+			hop++
+			chunk := `data: ` + geminiHopReply("hop-one ", "next-token") + "\n\n"
+			if hop > 1 {
+				chunk = `data: ` + geminiHopReply("hop-two", "") + "\n\n"
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(chunk)),
+			}, nil
+		},
+		nil,
+	)
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages",
+		strings.NewReader(`{"model":"m","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	request.Header.Set("Accept", "text/event-stream")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, request)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+	}
+	if hop != 2 {
+		t.Fatalf("hops = %d, want 2", hop)
+	}
+	if !strings.Contains(bodies[1], "next-token") {
+		t.Fatalf("the second hop did not carry the token: %s", bodies[1])
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "hop-one") || !strings.Contains(body, "hop-two") {
+		t.Fatalf("the merged stream is missing a hop's text: %s", body)
+	}
+}

@@ -32,10 +32,21 @@ type continuityTurnSource interface {
 // client) or refuses it.
 type continuationHandle struct {
 	deliver func(token string) error
+	// auto takes a token for another upstream hop and reports whether it did.
+	auto func(token string) bool
+	// pending is the token the next hop will be opened with.
+	pending string
 }
+
+// hopPending reports whether another upstream hop is queued.
+func (h *continuationHandle) hopPending() bool { return h != nil && h.pending != "" }
 
 // offer delivers the token when a sink is wired, and refuses it otherwise.
 func (h *continuationHandle) offer(token string) error {
+	if h != nil && h.auto != nil && h.auto(token) {
+		h.pending = token
+		return nil
+	}
 	if h == nil || h.deliver == nil {
 		return &UnrepresentableError{
 			Protocol: "gemini",
@@ -47,12 +58,16 @@ func (h *continuationHandle) offer(token string) error {
 }
 
 type geminiResponsesStreamState struct {
-	// continuation carries an upstream continuation token to the client sink.
+	// continuation carries an upstream continuation token to the client sink
+	// or to the next hop.
 	continuation *continuationHandle
-	ctx          *ExchangeContext
-	policy       LossPolicy
-	capabilities ChatCapabilities
-	builder      ResponsesEventBuilder
+	// firstHopUsage keeps the first hop's prompt usage while later hops sum
+	// their generated usage into the terminal.
+	firstHopUsage *ResponsesUsage
+	ctx           *ExchangeContext
+	policy        LossPolicy
+	capabilities  ChatCapabilities
+	builder       ResponsesEventBuilder
 
 	responseID string
 	model      string
@@ -398,6 +413,16 @@ func (s *geminiResponsesStreamState) convertChunk(chunk geminigeneratecontent.Ge
 	// A chunk carrying finishReason is terminal: hold the item-closing events
 	// and the terminal envelope for release at EOF (or a late [DONE]).
 	if reason != "" {
+		if s.continuation.hopPending() {
+			// Another hop follows: close this hop's items, keep the final
+			// terminal for the last hop, and keep the first prompt usage.
+			if s.firstHopUsage == nil && s.usage != nil {
+				first := *s.usage
+				s.firstHopUsage = &first
+			}
+			events = append(events, s.closeAllAndHold()...)
+			return events, nil
+		}
 		s.sawTerm = true
 		s.finishReason = reason
 		if refusalFinishReasons[reason] {

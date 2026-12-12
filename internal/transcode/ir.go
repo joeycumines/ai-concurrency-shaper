@@ -436,6 +436,9 @@ type ExchangeContext struct {
 	// pendingSignatures holds thought signatures the stream accepted; they
 	// are written to GeminiSignatures only when the whole stream succeeds.
 	pendingSignatures []pendingSignature
+	// streamContinuation shares a continuation handle between a Gemini
+	// upstream stream state and the reader that switches bodies between hops.
+	streamContinuation *continuationHandle
 }
 
 // lossPolicy returns the exchange loss policy, or the strictest policy when

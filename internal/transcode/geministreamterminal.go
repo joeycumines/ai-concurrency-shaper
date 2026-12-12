@@ -27,6 +27,27 @@ func (s *geminiResponsesStreamState) finalOutputItems() []ResponsesOutputItem {
 	return out
 }
 
+// mergedUsage keeps the first hop's prompt usage and sums generated usage
+// across continuation hops.
+func (s *geminiResponsesStreamState) mergedUsage() *ResponsesUsage {
+	if s.firstHopUsage == nil || s.usage == nil {
+		return s.usage
+	}
+	merged := *s.usage
+	merged.InputTokens = s.firstHopUsage.InputTokens
+	if s.firstHopUsage.InputTokensDetails != nil {
+		merged.InputTokensDetails = s.firstHopUsage.InputTokensDetails
+	}
+	merged.OutputTokens += s.firstHopUsage.OutputTokens
+	merged.TotalTokens += s.firstHopUsage.TotalTokens
+	if s.usage.OutputTokensDetails != nil && s.firstHopUsage.OutputTokensDetails != nil {
+		details := *s.usage.OutputTokensDetails
+		details.ReasoningTokens += s.firstHopUsage.OutputTokensDetails.ReasoningTokens
+		merged.OutputTokensDetails = &details
+	}
+	return &merged
+}
+
 // terminalEnvelope builds the terminal envelope with the final usage.
 func (s *geminiResponsesStreamState) terminalEnvelope() ResponsesSSEEvent {
 	// A refusal (blocked prompt or refusal finishReason) is incomplete with
@@ -43,7 +64,7 @@ func (s *geminiResponsesStreamState) terminalEnvelope() ResponsesSSEEvent {
 	if incompleteReason != "" {
 		envelope := s.baseEnvelope("incomplete")
 		envelope.Output = s.finalOutputItems()
-		envelope.Usage = s.usage
+		envelope.Usage = s.mergedUsage()
 		envelope.IncompleteDetails = &ResponsesIncompleteDetails{Reason: incompleteReason}
 		return s.builder.Incomplete(envelope)
 	}
