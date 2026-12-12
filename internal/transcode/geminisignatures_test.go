@@ -402,3 +402,39 @@ func mustRouteKeyForTest(t *testing.T, method, path string) RouteKey {
 	}
 	return key
 }
+
+// TestGeminiSignatureStoreObserver proves one event per operation, including
+// ambiguity and the deferred commit outcomes.
+func TestGeminiSignatureStoreObserver(t *testing.T) {
+	store := NewGeminiSignatureStore(GeminiSignatureConfig{MaxEntryBytes: 8})
+	var events []string
+	store.SetObserver(func(op, outcome string) { events = append(events, op+"/"+outcome) })
+	key := testSigKey("prov", "call")
+	store.Put(key, "sig")
+	if _, ok := store.Get(key); !ok {
+		t.Fatal("the put signature did not hit")
+	}
+	store.Put(key, "other")
+	if _, ok := store.Get(key); ok {
+		t.Fatal("an ambiguous entry hit")
+	}
+	if _, ok := store.Get(testSigKey("prov", "unknown")); ok {
+		t.Fatal("an unknown entry hit")
+	}
+	store.Put(key, "much-too-long")
+	context := &ExchangeContext{GeminiSignatures: store, pendingSignatures: []pendingSignature{{key: key, signature: "queued"}}}
+	flushPendingSignatures(context)
+	context.pendingSignatures = []pendingSignature{{key: key, signature: "queued"}}
+	discardPendingSignatures(context)
+
+	want := []string{
+		"put/ok", "get/hit",
+		"put/ambiguous", "get/ambiguous", "get/miss",
+		"put/oversized",
+		// The queued write meets the same ambiguous entry, then commits.
+		"put/ambiguous", "commit/ok", "commit/rollback",
+	}
+	if strings.Join(events, ",") != strings.Join(want, ",") {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+}

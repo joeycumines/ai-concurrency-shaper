@@ -37,15 +37,22 @@ func flushPendingSignatures(context *ExchangeContext) {
 	for _, pending := range context.pendingSignatures {
 		context.GeminiSignatures.Put(pending.key, pending.signature)
 	}
+	if len(context.pendingSignatures) > 0 {
+		context.GeminiSignatures.report("commit", "ok")
+	}
 	context.pendingSignatures = nil
 }
 
 // discardPendingSignatures drops the signatures of a stream that did not
 // succeed: the client never received the calls they belong to.
 func discardPendingSignatures(context *ExchangeContext) {
-	if context != nil {
-		context.pendingSignatures = nil
+	if context == nil {
+		return
 	}
+	if len(context.pendingSignatures) > 0 && context.GeminiSignatures != nil {
+		context.GeminiSignatures.report("commit", "rollback")
+	}
+	context.pendingSignatures = nil
 }
 
 // beginCall marks the chat state before one converter call.
