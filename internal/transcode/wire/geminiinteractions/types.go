@@ -214,6 +214,9 @@ type Step struct {
 	CallID    string          // function_result
 	Result    json.RawMessage // function_result
 	IsError   bool            // function_result
+	// Raw is the step's original JSON, so a built-in provider step can be
+	// sealed whole and re-inserted unchanged. It is never rendered directly.
+	Raw json.RawMessage
 }
 
 type (
@@ -264,7 +267,7 @@ func (s *Step) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	*s = Step{Type: kind}
+	*s = Step{Type: kind, Raw: append(json.RawMessage(nil), data...)}
 	switch kind {
 	case "user_input", "model_output":
 		var v contentStep
@@ -312,6 +315,19 @@ func (s *Step) UnmarshalJSON(data []byte) error {
 		if !providerSteps[kind] {
 			return fmt.Errorf("step type %q is unknown", kind)
 		}
+		// Built-in steps vary by provider: decode the shared identity members
+		// tolerantly and keep every unknown member in Raw.
+		var probe struct {
+			Signature *string `json:"signature"`
+			ID        string  `json:"id"`
+			CallID    string  `json:"call_id"`
+		}
+		if err := wire.DecodeTolerant(data, &probe); err == nil {
+			if probe.Signature != nil {
+				s.Signature = *probe.Signature
+			}
+			s.ID, s.CallID = probe.ID, probe.CallID
+		}
 	}
 	return nil
 }
@@ -339,6 +355,10 @@ func (s Step) MarshalJSON() ([]byte, error) {
 			v.Signature = &s.Signature
 		}
 		return json.Marshal(v)
+	default:
+		if providerSteps[s.Type] && len(s.Raw) > 0 && json.Valid(s.Raw) {
+			return s.Raw, nil
+		}
 	}
 	return nil, fmt.Errorf("a %q step cannot be rendered", s.Type)
 }

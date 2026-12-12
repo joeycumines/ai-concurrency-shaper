@@ -32,6 +32,9 @@ const (
 	// reasoningInteractionsStepSignature is a Cloud step signature on a call or
 	// result step, anchored by step type and id.
 	reasoningInteractionsStepSignature reasoningFamily = "interaction_step_signature"
+	// reasoningInteractionProviderStep is a built-in provider step sealed whole,
+	// anchored by step type and id.
+	reasoningInteractionProviderStep reasoningFamily = "interaction_provider_step"
 )
 
 // geminiSignature is the artifact of a signed Gemini part or call.
@@ -141,6 +144,23 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			}
 		}
 		unit.setField(1, tag, raw)
+
+	case reasoningInteractionProviderStep:
+		var probe struct {
+			Type   string `json:"type"`
+			ID     string `json:"id"`
+			CallID string `json:"call_id"`
+		}
+		if err := json.Unmarshal(data, &probe); err != nil {
+			return unit, fmt.Errorf("interactions provider step: %w", err)
+		}
+		unit.Kind = ReplayInteractionsProviderStep
+		unit.Anchor.StepType = probe.Type
+		unit.Anchor.StepID = probe.ID
+		if unit.Anchor.StepID == "" {
+			unit.Anchor.StepID = probe.CallID
+		}
+		unit.setField(1, EnvelopeEncodingUTF8, data)
 
 	case reasoningInteractionsStepSignature:
 		var record struct {
@@ -360,6 +380,13 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 			return nil, "", nil, packErr
 		}
 		return nil, "", &geminiCallSignature{CallID: unit.Anchor.CallID, Signature: packed}, nil
+
+	case ReplayInteractionsProviderStep:
+		raw, _ := unit.field(1)
+		if raw == nil {
+			return nil, "", nil, errEnvelopeMalformed
+		}
+		return append([]byte(nil), raw...), reasoningInteractionProviderStep, nil, nil
 
 	case ReplayInteractionsStepSignature:
 		signature, tag := unit.field(1)

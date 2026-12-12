@@ -164,7 +164,37 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 			out.Items = append(out.Items, &CanonicalFunctionCallItem{CallID: step.ID, Name: name, Namespace: namespace, Arguments: arguments})
 			out.Stop.Reason = CanonicalStopToolUse
 		default:
+			// A built-in provider step is sealed whole so an Interactions target
+			// can re-insert it at its position; a visible string result maps to
+			// the client's text under an observability Note.
+			if visible := providerStepText(step); visible != "" {
+				if message == nil {
+					message = &CanonicalMessageItem{Role: CanonicalAssistant}
+					out.Items = append(out.Items, message)
+				}
+				message.Parts = append(message.Parts, CanonicalText{Text: visible})
+				if err := report.Note(FeatureGeminiProviderTools, path,
+					"the provider step's visible result text is mapped to client text"); err != nil {
+					return CanonicalResponse{}, report, err
+				}
+			}
 			message = nil
+			raw := step.Raw
+			if len(raw) == 0 {
+				var err error
+				raw, err = json.Marshal(step)
+				if err != nil {
+					return CanonicalResponse{}, report, err
+				}
+			}
+			if token, ok := context.sealReasoning(reasoningInteractionProviderStep, raw); ok {
+				item, err := canonicalSealedReasoning(context.IDs, token)
+				if err != nil {
+					return CanonicalResponse{}, report, err
+				}
+				out.Items = append(out.Items, item)
+				continue
+			}
 			if err := report.Lose(context.lossPolicy(), FeatureGeminiProviderTools, path,
 				"a step of a provider-executed tool cannot be reproduced for this client"); err != nil {
 				return CanonicalResponse{}, report, err
@@ -359,4 +389,14 @@ func contentSignature(contents []geminiinteractions.Content) *string {
 		}
 	}
 	return nil
+}
+
+// providerStepText returns a provider step's visible result text: a string
+// result, or nothing when the provider's shape is opaque.
+func providerStepText(step geminiinteractions.Step) string {
+	var text string
+	if len(step.Result) > 0 && json.Unmarshal(step.Result, &text) == nil {
+		return text
+	}
+	return ""
 }
