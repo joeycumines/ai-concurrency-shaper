@@ -270,7 +270,7 @@ func RenderGeminiRequest(
 					parts, matched := consumeGeminiTextSuffix(content.Parts, derefString(signed.Text))
 					if !matched {
 						if err := report.Lose(policy, FeatureAuthenticatedThinking, path,
-							"the signed part's text no longer matches the replayed content"); err != nil {
+							"the signed part's text no longer matches the replayed content [cause: anchor_mismatch]"); err != nil {
 							return nil, report, err
 						}
 						continue
