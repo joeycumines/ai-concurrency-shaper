@@ -26,8 +26,11 @@ func (d *geminiDecoder) part(
 	part geminigeneratecontent.Part,
 	idless map[string]int,
 ) ([]CanonicalPart, error) {
+	// A proxy envelope is opaque authenticated state: wherever the proxy put
+	// it on an assistant part, it restores as a reasoning carrier (its sealed
+	// content decides what it is).
 	if part.ThoughtSignature != nil && isReasoningEnvelope(*part.ThoughtSignature) &&
-		part.Thought != nil && *part.Thought && role == CanonicalAssistant {
+		role == CanonicalAssistant {
 		return []CanonicalPart{CanonicalReasoning{Token: *part.ThoughtSignature}}, nil
 	}
 	if part.ThoughtSignature != nil {

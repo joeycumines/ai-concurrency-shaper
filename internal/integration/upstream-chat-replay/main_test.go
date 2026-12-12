@@ -210,3 +210,195 @@ func TestMessagesChatReasoningReplay(t *testing.T) {
 		})
 	}
 }
+
+// responsesEnvelope returns the first sealed envelope in a Responses reply.
+func responsesEnvelope(t *testing.T, body string) string {
+	t.Helper()
+	var doc struct {
+		Output []struct {
+			EncryptedContent string `json:"encrypted_content"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode responses reply: %v: %.400s", err, body)
+	}
+	for _, item := range doc.Output {
+		if strings.HasPrefix(item.EncryptedContent, "YWNzLWVudmVsb3Bl") {
+			return item.EncryptedContent
+		}
+	}
+	return ""
+}
+
+// TestResponsesChatReasoningReplay is the Responses-client mirror of the
+// Messages matrix.
+func TestResponsesChatReasoningReplay(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		want     []string
+	}{
+		{"replay-off", nil},
+		{"replay-content", []string{`"reasoning_content":"hidden"`}},
+		{"replay-reasoning", []string{`"reasoning":"hidden"`}},
+		{"replay-details", []string{`"reasoning_details":[`}},
+		{"replay-extra", []string{`"thought_signature":"opaque-thought"`}},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			base := "http://shaper:8080/" + tc.provider
+			status, body := post(t, base+"/v1/responses", `{"model":"m","input":"hi"}`)
+			if status != http.StatusOK {
+				t.Fatalf("turn 1: %d %s", status, body)
+			}
+			envelope := responsesEnvelope(t, body)
+			if tc.provider == "replay-off" {
+				if envelope != "" {
+					t.Fatalf("off sealed an envelope: %s", envelope)
+				}
+				return
+			}
+			if envelope == "" {
+				t.Fatalf("turn 1 returned no envelope: %s", body)
+			}
+			replay := `{"model":"m","input":[{"type":"message","role":"user","content":"hi"},` +
+				`{"type":"reasoning","summary":[],"encrypted_content":"` + envelope + `"},` +
+				`{"type":"message","role":"user","content":"again"}]}`
+			status, body = post(t, base+"/v1/responses", replay)
+			if status != http.StatusOK {
+				t.Fatalf("turn 2: %d %s", status, body)
+			}
+			sent := scripted.last("/" + tc.provider + "/v1/chat/completions")
+			for _, want := range tc.want {
+				if !strings.Contains(sent, want) {
+					t.Errorf("the replayed upstream request is missing %s: %.800s", want, sent)
+				}
+			}
+		})
+	}
+}
+
+// geminiEnvelope returns the first sealed envelope in a Gemini reply's parts.
+func geminiEnvelope(t *testing.T, body string) string {
+	t.Helper()
+	var doc struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					ThoughtSignature string `json:"thoughtSignature"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode gemini reply: %v: %.400s", err, body)
+	}
+	for _, candidate := range doc.Candidates {
+		for _, part := range candidate.Content.Parts {
+			if strings.HasPrefix(part.ThoughtSignature, "YWNzLWVudmVsb3Bl") {
+				return part.ThoughtSignature
+			}
+		}
+	}
+	return ""
+}
+
+// TestGeminiChatReasoningReplay is the Gemini-client matrix.
+func TestGeminiChatReasoningReplay(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		want     []string
+	}{
+		{"replay-off", nil},
+		{"replay-content", []string{`"reasoning_content":"hidden"`}},
+		{"replay-details", []string{`"reasoning_details":[`}},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			base := "http://shaper:8080/" + tc.provider
+			status, body := post(t, base+"/v1beta/models/m:generateContent",
+				`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+			if status != http.StatusOK {
+				t.Fatalf("turn 1: %d %s", status, body)
+			}
+			envelope := geminiEnvelope(t, body)
+			if tc.provider == "replay-off" {
+				if envelope != "" {
+					t.Fatalf("off sealed an envelope: %s", envelope)
+				}
+				return
+			}
+			if envelope == "" {
+				t.Fatalf("turn 1 returned no envelope: %s", body)
+			}
+			replay := `{"contents":[{"role":"user","parts":[{"text":"hi"}]},` +
+				`{"role":"model","parts":[{"text":"","thoughtSignature":"` + envelope + `"}]},` +
+				`{"role":"user","parts":[{"text":"again"}]}]}`
+			status, body = post(t, base+"/v1beta/models/m:generateContent", replay)
+			if status != http.StatusOK {
+				t.Fatalf("turn 2: %d %s", status, body)
+			}
+			sent := scripted.last("/" + tc.provider + "/v1/chat/completions")
+			for _, want := range tc.want {
+				if !strings.Contains(sent, want) {
+					t.Errorf("the replayed upstream request is missing %s: %.800s", want, sent)
+				}
+			}
+		})
+	}
+}
+
+// TestInteractionsChatReasoningReplay is the Interactions-client matrix.
+func TestInteractionsChatReasoningReplay(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		want     []string
+	}{
+		{"replay-off", nil},
+		{"replay-content", []string{`"reasoning_content":"hidden"`}},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			base := "http://shaper:8080/" + tc.provider
+			status, body := post(t, base+"/v1beta/interactions",
+				`{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]}]}`)
+			if status != http.StatusOK {
+				t.Fatalf("turn 1: %d %s", status, body)
+			}
+			var doc struct {
+				Steps []struct {
+					Type      string `json:"type"`
+					Signature string `json:"signature"`
+				} `json:"steps"`
+			}
+			if err := json.Unmarshal([]byte(body), &doc); err != nil {
+				t.Fatalf("decode interactions reply: %v: %.400s", err, body)
+			}
+			envelope := ""
+			for _, step := range doc.Steps {
+				if strings.HasPrefix(step.Signature, "YWNzLWVudmVsb3Bl") {
+					envelope = step.Signature
+				}
+			}
+			if tc.provider == "replay-off" {
+				if envelope != "" {
+					t.Fatalf("off sealed an envelope: %s", envelope)
+				}
+				return
+			}
+			if envelope == "" {
+				t.Fatalf("turn 1 returned no envelope: %s", body)
+			}
+			replay := `{"model":"m","input":[` +
+				`{"type":"user_input","content":[{"type":"text","text":"hi"}]},` +
+				`{"type":"thought","signature":"` + envelope + `"},` +
+				`{"type":"user_input","content":[{"type":"text","text":"again"}]}]}`
+			status, body = post(t, base+"/v1beta/interactions", replay)
+			if status != http.StatusOK {
+				t.Fatalf("turn 2: %d %s", status, body)
+			}
+			sent := scripted.last("/" + tc.provider + "/v1/chat/completions")
+			for _, want := range tc.want {
+				if !strings.Contains(sent, want) {
+					t.Errorf("the replayed upstream request is missing %s: %.800s", want, sent)
+				}
+			}
+		})
+	}
+}
