@@ -516,6 +516,25 @@ func (s *anthropicResponsesStreamState) reasoningItemDone(item *ResponsesReasoni
 	}, nil
 }
 
+// sealedThinkingBlock emits one thinking block whose signature is a sealed token.
+func (s *anthropicResponsesStreamState) sealedThinkingBlock(token string) ([]AnthropicStreamEvent, error) {
+	if err := s.chargeIdentity(len(token)); err != nil {
+		return nil, err
+	}
+	index := int(s.blockIndex)
+	s.blockIndex++
+	start, signature := AnthropicContentBlock{
+		Type: AnthropicContentBlockTypeThinking, Thinking: new(string), Signature: new(string),
+	}, token
+	return []AnthropicStreamEvent{
+		{Type: AnthropicStreamEventTypeContentBlockStart, Index: &index, ContentBlock: &start},
+		{Type: AnthropicStreamEventTypeContentBlockDelta, Index: &index, Delta: &AnthropicStreamDelta{
+			Type: AnthropicStreamDeltaTypeSignatureDelta, Signature: &signature,
+		}},
+		{Type: AnthropicStreamEventTypeContentBlockStop, Index: &index},
+	}, nil
+}
+
 // compactionItemDone carries a server-side compaction item as a compaction
 // block whose signature is the replay envelope, mirroring the batch path.
 func (s *anthropicResponsesStreamState) compactionItemDone(item *ResponsesCompactionOutputItem) ([]AnthropicStreamEvent, error) {

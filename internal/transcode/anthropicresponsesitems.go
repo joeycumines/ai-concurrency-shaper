@@ -305,6 +305,22 @@ func (s *anthropicResponsesStreamState) outputItemDone(
 				"output item done message content count does not match the observed parts",
 			))
 		}
+		// The per-message phase crosses in its own sealed carrier, anchored by
+		// message ordinal, exactly like the batch path.
+		ordinal := s.messageOrdinal
+		s.messageOrdinal++
+		if item.Phase != "" {
+			artifact, err := json.Marshal(map[string]any{"ordinal": ordinal, "phase": item.Phase})
+			if err != nil {
+				return nil, err
+			}
+			if token, ok := s.ctx.sealReasoning(reasoningResponsesMessagePhase, artifact); ok {
+				s.doneItems[item.ID] = struct{}{}
+				return s.sealedThinkingBlock(token)
+			}
+			// A keyless exchange already gated the phase when the item was
+			// added; recording it twice would double-count one loss.
+		}
 		s.doneItems[item.ID] = struct{}{}
 		return nil, nil
 	case *ResponsesReasoningOutputItem:
