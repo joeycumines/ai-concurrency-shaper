@@ -86,6 +86,7 @@ func (h *TranscodeHandler) convertRequest(
 		GeminiSignatureScope:             h.cfg.GeminiSignatureScope,
 		ReasoningCodec:                   h.pinReasoningCodec(),
 		GeminiSignaturePlaceholder:       mapping.GeminiSignaturePlaceholder,
+		ChatReasoningReplay:              mapping.ChatReasoningReplay,
 		AnthropicBlockBinding:            mapping.AnthropicBlockBinding,
 		ResponsesReasoningIDPolicy:       mapping.ResponsesReasoningIDPolicy,
 		ExcludeEncryptedReasoningInclude: mapping.ExcludeEncryptedReasoningInclude,

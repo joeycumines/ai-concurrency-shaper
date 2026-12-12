@@ -409,6 +409,9 @@ type ExchangeContext struct {
 	ContinuationDialect string
 	// continuationObserved, when set, receives one event per continuation hop.
 	continuationObserved func(dialect, outcome string)
+	// ChatReasoningReplay selects the provider reasoning member captured and
+	// restored on chat exchanges (empty or off means none).
+	ChatReasoningReplay string
 	// GeminiSignaturePlaceholder is the literal sent when a function call has
 	// no stored thought signature (empty selects the documented default).
 	GeminiSignaturePlaceholder string

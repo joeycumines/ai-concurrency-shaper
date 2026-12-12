@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
@@ -144,8 +145,28 @@ type chatUsageShadow struct {
 // reasoning dropped when the policy allows losing provider_reasoning_text, or
 // an UnsupportedFeatureError otherwise — never a silent drop (stream
 // disposition parity).
+// ChatReplayFacts is what a chat decode observed for the replay layer.
+type ChatReplayFacts struct {
+	ReasoningText string
+	SourceField   string
+	NextCallID    string
+}
+
+// DecodeChatResponseWithPolicy converts a chat reply without replay facts.
 func DecodeChatResponseWithPolicy(
 	body []byte,
+	capabilities ChatCapabilities,
+	policy LossPolicy,
+	names *ToolNames,
+) (CanonicalResponse, ConversionReport, error) {
+	return decodeChatResponse(body, nil, capabilities, policy, names)
+}
+
+// decodeChatResponse converts a chat reply and fills the replay facts when
+// the caller asks for them.
+func decodeChatResponse(
+	body []byte,
+	facts *ChatReplayFacts,
 	capabilities ChatCapabilities,
 	policy LossPolicy,
 	names *ToolNames,
@@ -512,6 +533,18 @@ func DecodeChatResponseWithPolicy(
 		items = append(items, call)
 	}
 	response.Items = items
+	if facts != nil && message != nil && message.ChatAssistantMessage != nil {
+		reasoningText, reasoningPath, _ := resolveChatReasoningSpelling(
+			message.ChatAssistantMessage.Reasoning, message.ChatAssistantMessage.ReasoningContent,
+			"choices[].message.reasoning", "choices[].message.reasoning_content",
+		)
+		facts.ReasoningText = reasoningText
+		facts.SourceField = strings.TrimPrefix(reasoningPath, "choices[].message.")
+		for _, call := range calls {
+			facts.NextCallID = call.CallID
+			break
+		}
+	}
 	if err := ValidateCanonicalResponse(response); err != nil {
 		return CanonicalResponse{}, ConversionReport{}, err
 	}

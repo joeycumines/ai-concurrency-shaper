@@ -122,6 +122,14 @@ func (s *chatResponsesStreamState) probeThink(content string, final bool) string
 	}
 }
 
+// chatReplayMode returns the active chat replay mode, or empty for off.
+func (c *ExchangeContext) chatReplayMode() string {
+	if c == nil || c.ChatReasoningReplay == "" || c.ChatReasoningReplay == "off" {
+		return ""
+	}
+	return c.ChatReasoningReplay
+}
+
 func resolveChatReasoningSpelling(
 	reasoning, reasoningContent *string,
 	reasoningPath, reasoningContentPath string,

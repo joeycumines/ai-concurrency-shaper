@@ -58,7 +58,9 @@ type chatResponsesStreamState struct {
 	// span may still be forming; thinkDecided ends the probe, thinkDuplicate
 	// records that the span was stripped, and reasoningSeen is the reasoning
 	// text streamed so far.
-	thinkProbe     strings.Builder
+	thinkProbe strings.Builder
+	// replayNoted gates the batch-only reasoning-replay notice.
+	replayNoted    bool
 	thinkDecided   bool
 	thinkDuplicate bool
 	reasoningSeen  strings.Builder

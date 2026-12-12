@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -397,6 +398,8 @@ func canonicalAssistantTurnToChatMessage(
 	var blocks []ChatContentBlock
 	var toolCalls []ChatMessageToolCall
 	var refusal *string
+	// Reasoning restored from sealed chat records, per provider member.
+	var restoredReasoningContent, restoredReasoning *string
 	for i, part := range turn.Parts {
 		switch value := part.(type) {
 		case CanonicalText:
@@ -429,6 +432,31 @@ func canonicalAssistantTurnToChatMessage(
 			continue
 
 		case CanonicalReasoning:
+			if value.Kind == reasoningChatReasoningText {
+				var record struct {
+					Text        string `json:"text"`
+					SourceField string `json:"source_field"`
+				}
+				if err := json.Unmarshal(value.Data, &record); err != nil {
+					return ChatMessage{}, fmt.Errorf("%s.parts[%d]: %w", turnPath, i, errInvalidReasoning)
+				}
+				if record.SourceField != replay.chatReplayMode {
+					err := replay.report.Lose(replay.policy, FeatureProviderReasoningText,
+						fmt.Sprintf("%s.parts[%d]", turnPath, i),
+						"the replayed reasoning text is dropped because chat reasoning replay is off or in another mode")
+					if err != nil {
+						return ChatMessage{}, err
+					}
+					continue
+				}
+				text := record.Text
+				if record.SourceField == "reasoning_content" {
+					restoredReasoningContent = &text
+				} else {
+					restoredReasoning = &text
+				}
+				continue
+			}
 			if _, ok := restoredMessagePhase(value.Data); ok {
 				if err := loseRestoredMessagePhase(replay.policy, replay.report, fmt.Sprintf("%s.parts[%d]", turnPath, i)); err != nil {
 					return ChatMessage{}, err
@@ -479,7 +507,8 @@ func canonicalAssistantTurnToChatMessage(
 	// and the operator would see a message the client never wrote. Refuse it
 	// locally instead; the Messages decoder synthesizes an empty text part for
 	// exactly this shape, so a decoder-produced request never reaches here.
-	if len(blocks) == 0 && len(toolCalls) == 0 && refusal == nil {
+	if len(blocks) == 0 && len(toolCalls) == 0 && refusal == nil &&
+		restoredReasoningContent == nil && restoredReasoning == nil {
 		return ChatMessage{}, &UnrepresentableError{
 			Protocol: "chat",
 			Path:     turnPath,
@@ -494,10 +523,12 @@ func canonicalAssistantTurnToChatMessage(
 	if len(blocks) > 0 {
 		message.Content = &content
 	}
-	if len(toolCalls) > 0 || refusal != nil {
+	if len(toolCalls) > 0 || refusal != nil || restoredReasoningContent != nil || restoredReasoning != nil {
 		message.ChatAssistantMessage = &ChatAssistantMessage{
-			ToolCalls: toolCalls,
-			Refusal:   refusal,
+			ToolCalls:        toolCalls,
+			Refusal:          refusal,
+			Reasoning:        restoredReasoning,
+			ReasoningContent: restoredReasoningContent,
 		}
 	}
 	return message, nil

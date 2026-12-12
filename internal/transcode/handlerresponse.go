@@ -343,7 +343,15 @@ func (h *TranscodeHandler) convertResponse(
 func (h *TranscodeHandler) decodeUpstreamResponse(body []byte, context *ExchangeContext) (CanonicalResponse, ConversionReport, error) {
 	switch upstream := h.cfg.Mapping.UpstreamProtocol; upstream {
 	case UpstreamChatCompletions:
-		return DecodeChatResponseWithPolicy(body, context.Capabilities, context.LossPolicy, context.ToolNames)
+		var facts ChatReplayFacts
+		response, report, err := decodeChatResponse(body, &facts, context.Capabilities, context.LossPolicy, context.ToolNames)
+		if err != nil {
+			return response, report, err
+		}
+		if err := sealChatReasoning(&response, facts, context, &report); err != nil {
+			return CanonicalResponse{}, report, err
+		}
+		return response, report, nil
 	case UpstreamResponses:
 		response, err := DecodeResponsesResponse(body)
 		var report ConversionReport

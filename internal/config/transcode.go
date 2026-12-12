@@ -235,6 +235,13 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	default:
 		return fmt.Errorf("-transcode-responses-reasoning-id-policy: want preserve or omit, got %q", p.TranscodeResponsesReasoningIDPolicy)
 	}
+	switch p.TranscodeChatReasoningReplay {
+	case "", "off", "reasoning_content", "reasoning":
+	case "reasoning_details", "google_extra_content":
+		return fmt.Errorf("-transcode-chat-reasoning-replay %q is not implemented yet", p.TranscodeChatReasoningReplay)
+	default:
+		return fmt.Errorf("-transcode-chat-reasoning-replay: want off, reasoning_content, reasoning, reasoning_details, or google_extra_content, got %q", p.TranscodeChatReasoningReplay)
+	}
 	if p.TranscodeGeminiMaxContinuations < 0 {
 		return fmt.Errorf("-transcode-gemini-max-continuations must be nonnegative, got %d", p.TranscodeGeminiMaxContinuations)
 	}
@@ -500,6 +507,7 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 			return fmt.Errorf("-transcode-gemini-signature-placeholder: %w", err)
 		}
 		mappings[i].Mapping.GeminiSignaturePlaceholder = resolvedPlaceholder
+		mappings[i].Mapping.ChatReasoningReplay = p.TranscodeChatReasoningReplay
 		mappings[i].Mapping.AutoContinue = p.TranscodeGeminiAutoContinue
 		mappings[i].Mapping.MaxContinuations = p.TranscodeGeminiMaxContinuations
 		mappings[i].Mapping.AnthropicBlockBinding = p.TranscodeAnthropicBlockBinding

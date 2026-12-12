@@ -976,3 +976,85 @@ func TestProbeThinkSplitsAcrossDeltas(t *testing.T) {
 		t.Fatal("a mismatch was recorded as a duplicate")
 	}
 }
+
+// TestChatReasoningReplayMode proves the mode captures the assistant reasoning
+// into a sealed record and restores it as the outbound provider member, while
+// off drops it with a loss.
+func TestChatReasoningReplayMode(t *testing.T) {
+	body := `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",` +
+		`"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_content":"hidden"}}],` +
+		`"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	codec := mustEphemeralCodec(t)
+	context := &ExchangeContext{
+		IDs:                 NewExchangeIDs(),
+		LossPolicy:          allLossesPolicy(),
+		ReasoningCodec:      codec,
+		ChatReasoningReplay: "reasoning_content",
+		Capabilities:        ChatCapabilities{ProviderReasoningText: true},
+	}
+	var facts ChatReplayFacts
+	response, report, err := decodeChatResponse([]byte(body), &facts, context.Capabilities, context.LossPolicy, context.ToolNames)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if err := sealChatReasoning(&response, facts, context, &report); err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	var token string
+	for _, item := range response.Items {
+		reasoning, ok := item.(*CanonicalReasoningItem)
+		if !ok {
+			continue
+		}
+		var carrier struct {
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if err := json.Unmarshal(reasoning.Raw, &carrier); err == nil {
+			token = carrier.EncryptedContent
+		}
+	}
+	if token == "" {
+		t.Fatalf("no sealed carrier in %+v", response.Items)
+	}
+	family, data, err := openArtifact(t, codec, ExchangeScope{}, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if family != reasoningChatReasoningText {
+		t.Fatalf("family = %q, want chat_reasoning_text", family)
+	}
+
+	// The replayed record becomes the outbound provider member.
+	request := CanonicalRequest{Turns: []CanonicalTurn{{
+		Role: CanonicalAssistant,
+		Parts: []CanonicalPart{
+			CanonicalText{Text: "answer"},
+			CanonicalReasoning{Kind: family, Data: data},
+		},
+	}}}
+	rendered, _, err := RenderChatRequest(request, context, context.Capabilities)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"reasoning_content":"hidden"`) {
+		t.Fatalf("the reasoning was not restored: %s", rendered)
+	}
+
+	// Off emits no non-standard member and records the loss.
+	off := *context
+	off.ChatReasoningReplay = "off"
+	rendered, offReport, err := RenderChatRequest(request, &off, off.Capabilities)
+	if err != nil {
+		t.Fatalf("off render: %v", err)
+	}
+	if strings.Contains(string(rendered), "reasoning_content") {
+		t.Fatalf("off emitted a provider reasoning member: %s", rendered)
+	}
+	recorded := false
+	for _, loss := range offReport.Losses {
+		recorded = recorded || loss.Feature == FeatureProviderReasoningText
+	}
+	if !recorded {
+		t.Fatalf("off dropped the record silently: %+v", offReport.Losses)
+	}
+}

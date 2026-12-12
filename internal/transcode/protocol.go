@@ -290,6 +290,9 @@ type Mapping struct {
 	// axis for a dynamic source so the axis tracks the source, not a value.
 	ReasoningAccountSourceSpec string
 
+	// ChatReasoningReplay selects the provider reasoning member captured and
+	// restored on chat exchanges (empty or off means none).
+	ChatReasoningReplay string
 	// AutoContinue follows the upstream's continuation hops automatically and
 	// MaxContinuations bounds them (0 selects DefaultMaxContinuations).
 	AutoContinue     bool

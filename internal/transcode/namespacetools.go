@@ -229,6 +229,8 @@ type namespaceReplayResolve struct {
 	tools  []CanonicalTool
 	policy LossPolicy
 	report *ConversionReport
+	// chatReplayMode is the active chat reasoning replay mode ("" for off).
+	chatReplayMode string
 }
 
 // newNamespaceReplayResolve builds the per-exchange resolver. report is the

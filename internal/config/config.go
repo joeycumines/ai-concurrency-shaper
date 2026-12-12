@@ -293,6 +293,9 @@ type Provider struct {
 	TranscodeAuthHeader        string
 	TranscodeAnthropicVersion  string
 	TranscodeAnthropicPing     time.Duration
+	// TranscodeChatReasoningReplay selects which provider reasoning member is
+	// captured and restored on chat exchanges.
+	TranscodeChatReasoningReplay string
 	// TranscodeGeminiSignaturePlaceholder is the literal sent for a Gemini
 	// function call with no stored thought signature.
 	TranscodeGeminiSignaturePlaceholder string
