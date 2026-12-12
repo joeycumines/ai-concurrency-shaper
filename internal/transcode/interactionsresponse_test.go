@@ -193,3 +193,26 @@ func TestInteractionsInitialSignatureCountsTowardStreamBudget(t *testing.T) {
 		}
 	}
 }
+
+// TestInteractionsContinuationCarried proves a continuation-shaped terminal
+// keeps its opaque handle and maps to incomplete.
+func TestInteractionsContinuationCarried(t *testing.T) {
+	body := `{"id":"int_1","model":"m","status":"requires_continuation","continuation_token":"next-hop",` +
+		`"steps":[{"type":"model_output","content":[{"type":"text","text":"partial"}]}],"usage":{"total_tokens":0}}`
+	response, _, err := decodeInteractionsResponse([]byte(body), testExchangeContext())
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if response.Status != CanonicalResponseIncomplete {
+		t.Fatalf("status = %q, want incomplete", response.Status)
+	}
+	if response.ContinuationToken != "next-hop" {
+		t.Fatalf("continuation = %q, want next-hop", response.ContinuationToken)
+	}
+
+	tooMany := `{"id":"int_2","model":"m","status":"too_many_tool_calls",` +
+		`"steps":[{"type":"model_output","content":[{"type":"text","text":"x"}]}],"usage":{"total_tokens":0}}`
+	if response, _, err := decodeInteractionsResponse([]byte(tooMany), testExchangeContext()); err != nil || response.Status != CanonicalResponseIncomplete {
+		t.Fatalf("too_many_tool_calls = %q, %v; want incomplete", response.Status, err)
+	}
+}

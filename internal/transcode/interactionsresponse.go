@@ -19,7 +19,8 @@ func interactionsTerminal(v geminiinteractions.Interaction) (CanonicalResponseSt
 	switch v.Status {
 	case "completed", "requires_action":
 		return CanonicalResponseCompleted, nil
-	case "incomplete", "budget_exceeded", "requires_continuation":
+	case "incomplete", "budget_exceeded", "requires_continuation", "too_many_tool_calls":
+		// A continuation-shaped terminal: the upstream wants another hop.
 		return CanonicalResponseIncomplete, nil
 	case "failed", "cancelled":
 		return CanonicalResponseFailed, nil
@@ -53,6 +54,12 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	}
 	if out.Status, err = interactionsTerminal(v); err != nil {
 		return CanonicalResponse{}, report, err
+	}
+	// The continuation handle is opaque upstream state, forwarded only to a
+	// client of the family that issued it (the renderers decide).
+	var continuation string
+	if len(v.ContinuationToken) > 0 && json.Unmarshal(v.ContinuationToken, &continuation) == nil {
+		out.ContinuationToken = continuation
 	}
 	var message *CanonicalMessageItem
 	say := func(part CanonicalPart) {
