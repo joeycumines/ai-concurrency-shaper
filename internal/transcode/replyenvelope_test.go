@@ -816,3 +816,53 @@ func TestOmittedDisplayEmptyThinkingRoundTrips(t *testing.T) {
 		}
 	}
 }
+
+// TestPairedReasoningIDsReplayTogether proves a restored reasoning item keeps
+// its recorded sibling ids, so a strict Responses upstream accepts the pair.
+func TestPairedReasoningIDsReplayTogether(t *testing.T) {
+	for _, d := range envelopeDirections() {
+		if d.upstream.protocol != UpstreamResponses || d.client.protocol != ClientMessages {
+			continue
+		}
+		r := modelReply{Blocks: []modelBlock{
+			{Kind: modelReasoning, Text: "kept", Opaque: "opaque-reasoning"},
+			{Kind: modelText, Text: "answer"},
+		}, Stop: "end"}
+		path, body := d.client.request(false)
+		rec, _ := d.envelopeExchange(t, testReasoningCodec(t, "key"), false, path, body, d.upstream.batch(r), nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("turn 1: %d %s", rec.Code, rec.Body)
+		}
+		history := d.history(t, rec, false)
+		nextPath, nextBody := d.continuation(history, r)
+		_, received := d.envelopeExchange(t, testReasoningCodec(t, "key"), false, nextPath, nextBody, d.upstream.batch(r), nil)
+		text := string(received)
+		var replay struct {
+			Input []map[string]json.RawMessage `json:"input"`
+		}
+		if err := json.Unmarshal(received, &replay); err != nil {
+			t.Fatalf("decode replayed request: %v: %.400s", err, text)
+		}
+		var reasoningID string
+		reasoningPos := -1
+		for i, item := range replay.Input {
+			var kind string
+			_ = json.Unmarshal(item["type"], &kind)
+			if kind == "reasoning" {
+				reasoningID = string(item["id"])
+				reasoningPos = i
+			}
+		}
+		if reasoningPos < 0 || reasoningID == "" {
+			t.Fatalf("no reasoning item in the replay: %.400s", text)
+		}
+		if reasoningPos+1 >= len(replay.Input) {
+			t.Fatalf("the reasoning item has no following item: %.400s", text)
+		}
+		var following string
+		_ = json.Unmarshal(replay.Input[reasoningPos+1]["id"], &following)
+		if !strings.HasPrefix(following, "msg_") {
+			t.Fatalf("the paired item id = %q, want the recorded upstream message id: %.400s", following, text)
+		}
+	}
+}

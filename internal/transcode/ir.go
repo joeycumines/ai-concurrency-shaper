@@ -678,6 +678,10 @@ func (*CanonicalCompactionItem) isCanonicalResponseItem() {}
 // unchanged to a Responses target and loss-gated or rejected elsewhere.
 type CanonicalReasoningItem struct {
 	Raw json.RawMessage
+	// PairedItemIDs are the actual upstream ids of the sibling output items
+	// that immediately followed this reasoning item. They are recorded into the
+	// sealed anchor and restored so a replayed pair keeps matching ids.
+	PairedItemIDs []string
 }
 
 func (*CanonicalReasoningItem) isCanonicalResponseItem() {}

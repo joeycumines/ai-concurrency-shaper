@@ -256,6 +256,16 @@ func RenderResponsesRequest(
 		}
 	}
 	messageOrdinal := 0
+	// Sibling upstream ids restored with a reasoning item are applied to the
+	// items that follow it, in order.
+	var pendingPaired []string
+	takePairedID := func(target *string) {
+		if len(pendingPaired) == 0 {
+			return
+		}
+		*target = pendingPaired[0]
+		pendingPaired = pendingPaired[1:]
+	}
 	for _, entry := range conversationTurns {
 		turn := entry.turn
 		// turnPath names the canonical turn the operator sent, matching the
@@ -352,6 +362,9 @@ func RenderResponsesRequest(
 			if item.Content.Text == nil && len(item.Content.Parts) == 0 {
 				return nil
 			}
+			if len(item.Content.Parts) > 0 {
+				takePairedID(&item.ID)
+			}
 			input = append(input, item)
 			produced++
 			return nil
@@ -366,13 +379,15 @@ func RenderResponsesRequest(
 				if arguments == "" {
 					arguments = "{}"
 				}
-				input = append(input, &ResponsesFunctionCallInput{
+				call := &ResponsesFunctionCallInput{
 					Type:      "function_call",
 					CallID:    value.CallID,
 					Name:      value.Name,
 					Namespace: value.Namespace,
 					Arguments: arguments,
-				})
+				}
+				takePairedID(&call.ID)
+				input = append(input, call)
 				produced++
 
 			case CanonicalFunctionResult:
@@ -432,6 +447,19 @@ func RenderResponsesRequest(
 					input = append(input, &item)
 					produced++
 					continue
+				}
+				var pairedProbe struct {
+					PairedItemIDs []string `json:"paired_item_ids"`
+				}
+				if json.Unmarshal(value.Data, &pairedProbe) == nil && len(pairedProbe.PairedItemIDs) > 0 {
+					pendingPaired = append(pendingPaired, pairedProbe.PairedItemIDs...)
+					var members map[string]json.RawMessage
+					if err := json.Unmarshal(value.Data, &members); err == nil {
+						delete(members, "paired_item_ids")
+						if stripped, err := json.Marshal(members); err == nil {
+							value.Data = stripped
+						}
+					}
 				}
 				var item ResponsesReasoningInput
 				if err := json.Unmarshal(value.Data, &item); err != nil {

@@ -153,6 +153,20 @@ func decodeResponsesReply(
 			return CanonicalResponse{}, fmt.Errorf("output item %d: %w", i, err)
 		}
 		response.Items = append(response.Items, converted)
+		if reasoning, ok := converted.(*CanonicalReasoningItem); ok {
+			// Only actual upstream ids of the immediately following sibling
+			// items are recorded: never a speculative universal graph.
+			for _, sibling := range envelope.Output[i+1:] {
+				if _, again := sibling.(*ResponsesReasoningOutputItem); again {
+					break
+				}
+				id := responsesOutputItemID(sibling)
+				if id == "" {
+					break
+				}
+				reasoning.PairedItemIDs = append(reasoning.PairedItemIDs, id)
+			}
+		}
 		if _, ok := converted.(*CanonicalFunctionCallItem); ok {
 			sawToolUse = true
 		}

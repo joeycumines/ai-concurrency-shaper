@@ -64,10 +64,16 @@ type geminiCallSignature struct {
 
 // sealReasoning packs one artifact into a v2 replay unit and seals it.
 func (c *ExchangeContext) sealReasoning(family reasoningFamily, data []byte) (token string, ok bool) {
+	return c.sealReasoningPaired(family, data, nil)
+}
+
+// sealReasoningPaired seals one artifact with explicit anchor metadata.
+func (c *ExchangeContext) sealReasoningPaired(family reasoningFamily, data []byte, pairedItemIDs []string) (token string, ok bool) {
 	unit, err := replayUnitFromArtifact(family, data)
 	if err != nil {
 		return "", false
 	}
+	unit.Anchor.PairedItemIDs = pairedItemIDs
 	return c.sealReasoningUnits(nil, unit)
 }
 
@@ -303,6 +309,15 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 			return nil, "", nil, err
 		}
 		item["encrypted_content"] = encoded
+		if len(unit.Anchor.PairedItemIDs) > 0 {
+			// The renderer applies these to the following replayed items and
+			// strips the member before emitting the reasoning input.
+			paired, pairedErr := json.Marshal(unit.Anchor.PairedItemIDs)
+			if pairedErr != nil {
+				return nil, "", nil, pairedErr
+			}
+			item["paired_item_ids"] = paired
+		}
 		full, err := json.Marshal(item)
 		return full, reasoningResponsesItem, nil, err
 
@@ -491,6 +506,20 @@ func (c *ExchangeContext) reasoningItemToken(item *ResponsesReasoningOutputItem)
 		return "", false
 	}
 	return c.sealReasoning(reasoningResponsesItem, raw)
+}
+
+// reasoningItemTokenPaired seals a reasoning item with its recorded sibling ids.
+func (c *ExchangeContext) reasoningItemTokenPaired(item *ResponsesReasoningOutputItem, pairedItemIDs []string) (string, bool) {
+	if encrypted := string(item.EncryptedContent); isReasoningEnvelope(encrypted) {
+		return encrypted, true
+	} else if encrypted == "" {
+		return "", false
+	}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return "", false
+	}
+	return c.sealReasoningPaired(reasoningResponsesItem, raw, pairedItemIDs)
 }
 
 // sealedReasoningItem is a reasoning item that holds only an envelope.
