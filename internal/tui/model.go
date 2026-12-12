@@ -235,7 +235,6 @@ type ProviderUpdate struct {
 // model: its display name, concurrency limit, journal and latest snapshot.
 // server holds the latest server-scope counters, merged into the model from
 // the provider update that carries them.
-type serverState = metrics.ServerSnapshot
 
 type providerState struct {
 	name    string

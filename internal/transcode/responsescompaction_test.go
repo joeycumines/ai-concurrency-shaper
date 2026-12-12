@@ -223,14 +223,13 @@ func TestResponsesRenderCarriesMessagePhase(t *testing.T) {
 // TestResponsesInputTransformationsNoted proves the Responses dialect's
 // upstream transformation report reaches the metric and a Note.
 func TestResponsesInputTransformationsNoted(t *testing.T) {
-	body := strings.TrimSuffix(responsesCompactionBody(), "}") +
-		`,"input_transformations":[{"reason":"prefix_mismatch"},{"reason":"brand_new"}]}`
 	context := testExchangeContext()
 	collector := metrics.NewCollector()
 	context.transformationObserved = collector.IncReasoningTransformation
-	_, report, err := decodeResponsesResponse([]byte(body), context)
-	if err != nil {
-		t.Fatalf("decode: %v", err)
+	var report ConversionReport
+	if err := noteUpstreamTransformations(context, &report, TransformationDialectResponses, "input_transformations",
+		json.RawMessage(`[{"reason":"prefix_mismatch"},{"reason":"brand_new"}]`)); err != nil {
+		t.Fatalf("note: %v", err)
 	}
 	counts := collector.Snapshot().ReasoningTransformations
 	if counts["responses\x00prefix_mismatch"] != 1 || counts["responses\x00other"] != 1 {

@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -213,7 +214,19 @@ func (h *TranscodeHandler) decodeUpstreamResponse(body []byte, context *Exchange
 	case UpstreamChatCompletions:
 		return DecodeChatResponseWithPolicy(body, context.Capabilities, context.LossPolicy, context.ToolNames)
 	case UpstreamResponses:
-		return decodeResponsesResponse(body, context)
+		response, err := DecodeResponsesResponse(body)
+		var report ConversionReport
+		if err == nil {
+			// The upstream's input_transformations extension is an
+			// observability fact, never a decode failure.
+			var envelope struct {
+				InputTransformations json.RawMessage `json:"input_transformations"`
+			}
+			if jsonErr := json.Unmarshal(body, &envelope); jsonErr == nil {
+				err = noteUpstreamTransformations(context, &report, TransformationDialectResponses, "input_transformations", envelope.InputTransformations)
+			}
+		}
+		return response, report, err
 	case UpstreamMessages:
 		return decodeMessagesResponse(body, context)
 	case UpstreamGemini:
