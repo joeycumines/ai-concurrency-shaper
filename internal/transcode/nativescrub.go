@@ -37,15 +37,20 @@ func ScrubNativeReasoning(protocol NativeProtocol, body []byte, onScrub func(kin
 	case NativeMessages:
 		return editMember(body, "messages", func(message []byte) ([]byte, bool) {
 			return editNested(message, "content", func(block []byte) ([]byte, bool) {
-				kind := stringMember(block, "type")
-				thinking := kind == string(AnthropicContentBlockTypeThinking) || kind == string(AnthropicContentBlockTypeRedactedThinking)
-				if !thinking {
-					return block, true
-				}
-				for _, name := range []string{"signature", "data"} {
-					if scrubKind, owned := ownedSignatureKind(stringMember(block, name)); owned {
+				switch stringMember(block, "type") {
+				case string(AnthropicContentBlockTypeThinking), string(AnthropicContentBlockTypeRedactedThinking):
+					for _, name := range []string{"signature", "data"} {
+						if scrubKind, owned := ownedSignatureKind(stringMember(block, name)); owned {
+							report(scrubKind)
+							return block, false
+						}
+					}
+				case string(AnthropicContentBlockTypeCompaction):
+					// A compaction block's encrypted content is the provider's
+					// own state: strip only the proxy-owned signature.
+					if scrubKind, owned := ownedSignatureKind(stringMember(block, "signature")); owned {
 						report(scrubKind)
-						return block, false
+						return dropMember(block, "signature"), true
 					}
 				}
 				return block, true

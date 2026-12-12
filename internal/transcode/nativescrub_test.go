@@ -79,6 +79,11 @@ func TestScrubNativeEnvelopes(t *testing.T) {
 			`{"contents":[{"parts":[ { "thoughtSignature" : "` + env + `" , "functionCall":{"args":{"b":1,"a":2}} }, {"functionCall":{},"thoughtSignature":"` + env + `"},{"thoughtSignature":"` + env + `"}]}]}`,
 			`{"contents":[{"parts":[ { "functionCall":{"args":{"b":1,"a":2}} }, {"functionCall":{}}]}]}`,
 		},
+		"compaction keeps its content but loses the proxy signature": {
+			NativeMessages,
+			`{"messages":[{"content":[{"type":"compaction","content":"summary","encrypted_content":"provider-state","signature":"` + env + `"}]}]}`,
+			`{"messages":[{"content":[{"type":"compaction","content":"summary","encrypted_content":"provider-state"}]}]}`,
+		},
 		"another spelling of a name does not hide one": {
 			NativeMessages,
 			`{"messages":[{"content":[{"type":"thinking","signature":"` + env + `","Signature":"x"},{"type":"thinking","Type":7,"signature":"` + env + `"},{"type":"redacted_thinking","data":"` + env + `"},1]}]}`,
