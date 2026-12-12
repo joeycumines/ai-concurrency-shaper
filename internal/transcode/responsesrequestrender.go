@@ -480,6 +480,7 @@ func RenderResponsesRequest(
 		effective.Schema = schema
 		strict, err := resolveOpenAIStructuredOutputStrict(
 			&effective,
+			context != nil && context.Capabilities.ExtendedStructuredOutputs,
 			context.lossPolicy(),
 			&report,
 		)

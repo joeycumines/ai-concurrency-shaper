@@ -9,11 +9,6 @@ import (
 	"strings"
 )
 
-// nativeEnumTruncateDetail is the loss detail recorded when a natively
-// served request's tool-schema enum is truncated. It mirrors the transcoded
-// Chat renderer's spelling so the two paths read identically in the log.
-const nativeEnumTruncateDetail = "an enum over the upstream's size limit (more than 250 values and a combined string length over 15000 characters) is truncated to the longest prefix that does not breach either arm (the first value is always kept whole); dropped values become unselectable"
-
 // NativeEnumRefusedError reports that a natively served request carries an
 // oversized tool-schema enum at Path and the route's loss policy does not
 // approve truncating it under FeatureToolSchemaEnumSize. The caller refuses
@@ -38,7 +33,9 @@ func (e *NativeEnumRefusedError) Error() string {
 // tools[].function.parameters, Messages tools[].input_schema, Responses
 // tools[].parameters (namespace children recursively at tools[].tools[]),
 // Interactions tools[].parameters, and Gemini
-// tools[].functionDeclarations[].parametersJsonSchema. The Gemini OpenAPI
+// tools[].functionDeclarations[].parametersJsonSchema, including the
+// original ProtoJSON field names function_declarations and
+// parameters_json_schema. The Gemini OpenAPI
 // parameters member, structured-output schemas, and every non-schema
 // payload are deliberately untouched: those surfaces are owned by their
 // own paths, and a member that merely mentions "enum" is never scanned.
@@ -46,11 +43,13 @@ func (e *NativeEnumRefusedError) Error() string {
 // Truncation narrows the client's schema, so it is gated by the route's
 // loss policy: when policy denies FeatureToolSchemaEnumSize and any enum
 // is oversized, the returned *NativeEnumRefusedError names the first
-// offending path and the body is returned unchanged. A truncator failure
-// is returned as a plain error for the caller to refuse locally. On a
-// successful truncation exactly one LossRecord is entered in report (when
-// non-nil) under FeatureToolSchemaEnumSize at the first truncated path,
-// mirroring the transcoded renderer's single aggregated loss.
+// offending path and the body is returned unchanged. A schema whose enum
+// rewrite cannot preserve narrowing returns an UnsafeEnumTruncationError.
+// Every error returns the original body, including when an earlier tool's
+// schema could have been rewritten. On successful truncation exactly one
+// LossRecord is entered in report (when non-nil) under
+// FeatureToolSchemaEnumSize at the first truncated path, mirroring the
+// transcoded renderer's single aggregated loss.
 func TruncateNativeRequestEnums(protocol NativeProtocol, body []byte, policy LossPolicy, report *ConversionReport) ([]byte, error) {
 	// Fast path mirrors truncateOversizedEnums: no enum spelling anywhere
 	// means nothing to scan. The \u arm catches escaped key spellings.
@@ -68,7 +67,7 @@ func TruncateNativeRequestEnums(protocol NativeProtocol, body []byte, policy Los
 		return body, &NativeEnumRefusedError{Path: changedPath}
 	}
 	if report != nil {
-		if err := report.Lose(policy, FeatureToolSchemaEnumSize, changedPath, nativeEnumTruncateDetail); err != nil {
+		if err := report.Lose(policy, FeatureToolSchemaEnumSize, changedPath, toolSchemaEnumTruncateDetail); err != nil {
 			return body, err
 		}
 	}
@@ -88,7 +87,7 @@ func truncateNativeToolSchemas(protocol NativeProtocol, body []byte) ([]byte, st
 			// element so the walk stays total and the error is the
 			// truncator's own.
 			if truncErr == nil {
-				truncErr = err
+				truncErr = fmt.Errorf("%s: %w", path, err)
 			}
 			return schema
 		}
@@ -130,12 +129,20 @@ func truncateNativeToolSchemas(protocol NativeProtocol, body []byte) ([]byte, st
 		})
 	case NativeGemini:
 		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
-			edited, _ := editNested(tool, "functionDeclarations", func(decl []byte) ([]byte, bool) {
-				return spliceSchemaMember(decl, "parametersJsonSchema", func(schema []byte) []byte {
-					return truncate(schema, "tools[].functionDeclarations[].parametersJsonSchema.enum")
-				}), true
-			})
-			return edited, true
+			// Native Gemini forwards the entire ProtoJSON surface. Both
+			// the JSON name and the original protobuf field name are
+			// accepted; preserve whichever spelling the client used.
+			for _, declarationsKey := range []string{"functionDeclarations", "function_declarations"} {
+				tool = editMember(tool, declarationsKey, func(decl []byte) ([]byte, bool) {
+					for _, parametersKey := range []string{"parametersJsonSchema", "parameters_json_schema"} {
+						decl = spliceSchemaMember(decl, parametersKey, func(schema []byte) []byte {
+							return truncate(schema, fmt.Sprintf("tools[].%s[].%s.enum", declarationsKey, parametersKey))
+						})
+					}
+					return decl, true
+				})
+			}
+			return tool, true
 		})
 	}
 	if truncErr != nil {
@@ -227,8 +234,7 @@ func LogNativeConversionReport(report ConversionReport, r *http.Request) {
 
 // IsNativeEnumRefused reports whether err is a NativeEnumRefusedError.
 func IsNativeEnumRefused(err error) (*NativeEnumRefusedError, bool) {
-	var refused *NativeEnumRefusedError
-	if errors.As(err, &refused) {
+	if refused, ok := errors.AsType[*NativeEnumRefusedError](err); ok {
 		return refused, true
 	}
 	return nil, false

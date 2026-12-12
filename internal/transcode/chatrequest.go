@@ -426,33 +426,33 @@ func RenderChatRequest(
 					if err := report.Note(
 						FeatureVacuousSchemaBounds,
 						"tools[].function.parameters",
-						"numeric bounds at ±float64 max (which admit every finite number) are removed from tool schemas",
+						"numeric bounds admitting every finite float64 are removed from tool schemas",
 					); err != nil {
 						return nil, report, err
 					}
 				}
 			}
 		}
-		// Some chat providers reject an enum over BOTH size arms (more
-		// than 250 values and a combined string length over 15000 characters).
-		// Truncating deletes allowed values — it narrows, never widens,
-		// the schema the client declared — so the rewrite is a
-		// policy-gated loss the operator can refuse, not a note.
-		if rewritten, changed, err := truncateOversizedEnums(parameters); err != nil {
-			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
-		} else if changed {
-			if !enumNoted {
-				enumNoted = true
-				if err := report.Lose(
-					context.lossPolicy(),
-					FeatureToolSchemaEnumSize,
-					"tools[].function.parameters.enum",
-					"an enum over the upstream's size limit (more than 250 values and a combined string length over 15000 characters) is truncated to the longest prefix that does not breach either arm (the first value is always kept whole); dropped values become unselectable",
-				); err != nil {
-					return nil, report, err
+		// Upstreams with larger enum support receive the original schema.
+		// Otherwise truncation must preserve whole-schema narrowing and
+		// the loss policy must approve the removed choices.
+		if !capabilities.LargeToolEnums {
+			if rewritten, changed, err := truncateOversizedEnums(parameters); err != nil {
+				return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
+			} else if changed {
+				if !enumNoted {
+					enumNoted = true
+					if err := report.Lose(
+						context.lossPolicy(),
+						FeatureToolSchemaEnumSize,
+						"tools[].function.parameters.enum",
+						toolSchemaEnumTruncateDetail,
+					); err != nil {
+						return nil, report, err
+					}
 				}
+				parameters = rewritten
 			}
-			parameters = rewritten
 		}
 		out.Tools = append(out.Tools, ChatTool{
 			Type: ChatToolTypeFunction,
@@ -541,6 +541,7 @@ func RenderChatRequest(
 		} else {
 			strict, err := resolveOpenAIStructuredOutputStrict(
 				request.StructuredOutput,
+				capabilities.ExtendedStructuredOutputs,
 				context.lossPolicy(),
 				&report,
 			)

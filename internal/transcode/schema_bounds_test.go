@@ -5,6 +5,68 @@ import (
 	"testing"
 )
 
+func TestDropVacuousNumericBoundsRespectsDirectionAndExclusion(t *testing.T) {
+	for _, tc := range []struct {
+		name, schema string
+		vacuous      bool
+	}{
+		{"inclusive upper endpoint", `{"maximum":1.7976931348623157e308}`, true},
+		{"inclusive lower endpoint", `{"minimum":-1.7976931348623157e308}`, true},
+		{"restrictive positive minimum", `{"minimum":1.7976931348623157e308}`, false},
+		{"restrictive negative maximum", `{"maximum":-1.7976931348623157e308}`, false},
+		{"exclusive upper endpoint", `{"exclusiveMaximum":1.7976931348623157e308}`, false},
+		{"exclusive lower endpoint", `{"exclusiveMinimum":-1.7976931348623157e308}`, false},
+		{"restrictive positive exclusive minimum", `{"exclusiveMinimum":1.7976931348623157e308}`, false},
+		{"restrictive negative exclusive maximum", `{"exclusiveMaximum":-1.7976931348623157e308}`, false},
+		{"inclusive upper overflow", `{"maximum":1e400}`, true},
+		{"inclusive lower overflow", `{"minimum":-1e400}`, true},
+		{"exclusive upper overflow", `{"exclusiveMaximum":1e400}`, true},
+		{"exclusive lower overflow", `{"exclusiveMinimum":-1e400}`, true},
+		{"restrictive minimum overflow", `{"minimum":1e400}`, false},
+		{"restrictive maximum overflow", `{"maximum":-1e400}`, false},
+		{"restrictive exclusive minimum overflow", `{"exclusiveMinimum":1e400}`, false},
+		{"restrictive exclusive maximum overflow", `{"exclusiveMaximum":-1e400}`, false},
+		{"quoted upper bound", `{"maximum":"1e400"}`, false},
+		{"draft4 exclusive lower endpoint", `{"minimum":-1.7976931348623157e308,"exclusiveMinimum":true}`, false},
+		{"draft4 exclusive upper endpoint", `{"maximum":1.7976931348623157e308,"exclusiveMaximum":true}`, false},
+		{"draft4 inclusive lower endpoint", `{"minimum":-1.7976931348623157e308,"exclusiveMinimum":false}`, true},
+		{"draft4 inclusive upper endpoint", `{"maximum":1.7976931348623157e308,"exclusiveMaximum":false}`, true},
+		{"draft4 exclusive lower overflow", `{"exclusiveMinimum":true,"minimum":-1e400}`, true},
+		{"draft4 exclusive upper overflow", `{"exclusiveMaximum":true,"maximum":1e400}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, changed, err := dropVacuousNumericBounds(json.RawMessage(tc.schema))
+			want := tc.schema
+			if tc.vacuous {
+				want = `{}`
+			}
+			if err != nil || changed != tc.vacuous || string(out) != want {
+				t.Fatalf("got %s changed=%v error=%v; want %s changed=%v", out, changed, err, want, tc.vacuous)
+			}
+		})
+	}
+}
+
+func TestDropVacuousNumericBoundsSplicesOnlyBoundMembers(t *testing.T) {
+	for _, tc := range []struct{ name, schema, want string }{
+		{"first", `{ "maximum" : 1e400, "type" : "number" }`, `{ "type" : "number" }`},
+		{"middle", `{ "type" : "number", "maximum" : 1e400, "multipleOf" : 0.50 }`, `{ "type" : "number", "multipleOf" : 0.50 }`},
+		{"last", `{ "type" : "number", "maximum" : 1e400 }`, `{ "type" : "number" }`},
+		{"consecutive", `{ "maximum":1e400, "minimum":-1e400, "type":"number" }`, `{ "type":"number" }`},
+		{"all", `{ "maximum":1e400, "minimum":-1e400 }`, `{  }`},
+		{"separated", `{ "maximum":1e400, "type":"number", "minimum":-1e400 }`, `{ "type":"number" }`},
+		{"nested", `{ "maximum":1e400, "properties":{"n": {"maximum":1e400, "description":"<>& \\u0041", "multipleOf":0.50}}, "minimum":-1e400 }`, `{ "properties":{"n": {"description":"<>& \\u0041", "multipleOf":0.50}} }`},
+		{"annotation and extension", `{ "maximum":1e400, "default":{ "maximum":1e400 }, "x-metadata":{"minimum":-1e400}, "examples":[{"exclusiveMaximum":1e400}] }`, `{ "default":{ "maximum":1e400 }, "x-metadata":{"minimum":-1e400}, "examples":[{"exclusiveMaximum":1e400}] }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, changed, err := dropVacuousNumericBounds(json.RawMessage(tc.schema))
+			if err != nil || !changed || string(out) != tc.want || !json.Valid(out) {
+				t.Fatalf("got %s changed=%v error=%v; want %s", out, changed, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDropVacuousNumericBounds(t *testing.T) {
 	clean := json.RawMessage(`{"type":"object","properties":{"n":{"type":"number","minimum":0,"maximum":1e3}}}`)
 	got, changed, err := dropVacuousNumericBounds(clean)

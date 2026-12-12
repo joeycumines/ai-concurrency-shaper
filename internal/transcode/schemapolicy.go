@@ -34,6 +34,9 @@ const (
 // OpenAI structured-output target (Chat Completions response_format or
 // Responses text.format).
 //
+//   - An upstream configured to support extended schemas receives the source
+//     strictness unchanged. Its schema support is independent of permission to
+//     lose enforcement, so OpenAI's subset does not cause a loss or refusal.
 //   - An explicit OpenAI strictness (StrictExplicit, from a Responses client)
 //     is forwarded verbatim (the client's declared intent); when its schema
 //     is outside the strict subset that forwarding is noted observably so
@@ -46,11 +49,12 @@ const (
 //     preserving the schema bytes untouched.
 func resolveOpenAIStructuredOutputStrict(
 	output *CanonicalStructuredOutput,
+	extendedSchema bool,
 	policy LossPolicy,
 	report *ConversionReport,
 ) (bool, error) {
-	if !output.Strict {
-		return false, nil
+	if !output.Strict || extendedSchema {
+		return output.Strict, nil
 	}
 	if output.StrictExplicit {
 		if compatible, reason := openAIStrictSchemaCompatible(output.Schema); !compatible {

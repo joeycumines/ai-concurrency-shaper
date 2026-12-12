@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -778,19 +779,21 @@ func (b *nativePrefixBody) Close() error {
 }
 
 // truncateNativeEnumsOrRefuse applies the route's opt-in enum truncation
-// to a natively served request body. A policy refusal is answered locally
-// with the dialect's 400 naming the feature and path (the upstream is
-// never contacted, so the exchange classifies as a local failure); a
-// truncator failure is a local 500. A successful truncation is logged as
+// to a natively served request body. A denied or unsafe rewrite is answered
+// locally with the dialect's 400 naming the feature and path (the upstream
+// is never contacted, so the exchange classifies as a local failure); an
+// unexpected truncator failure is a local 500. Successful truncation is logged as
 // one native request loss line. refused reports that an error was already
 // written and the caller must stop.
 func truncateNativeEnumsOrRefuse(w http.ResponseWriter, r *http.Request, nr *NativeRoute, limits transcode.BodyLimits, body []byte) ([]byte, bool) {
 	var report transcode.ConversionReport
 	out, err := transcode.TruncateNativeRequestEnums(nr.Protocol, body, nr.LossPolicy, &report)
 	if err != nil {
-		if refused, ok := transcode.IsNativeEnumRefused(err); ok {
+		_, refused := transcode.IsNativeEnumRefused(err)
+		var unsafe *transcode.UnsafeEnumTruncationError
+		if refused || errors.As(err, &unsafe) {
 			writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest,
-				transcode.BoundErrorMessage("natively served request: "+refused.Error(), limits.ErrorMessageBytes))
+				transcode.BoundErrorMessage("natively served request: "+err.Error(), limits.ErrorMessageBytes))
 			return body, true
 		}
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")

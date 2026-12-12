@@ -2,10 +2,177 @@ package transcode
 
 import (
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestEnumTruncationUsesWholeSchemaPolarity(t *testing.T) {
+	values := longEnumVals(300, 100)
+	large := `{"enum":[` + strings.Join(values, ",") + `]}`
+	for _, tc := range []struct {
+		name, schema string
+		unsafe       bool
+	}{
+		{"not", `{"not":` + large + `}`, true},
+		{"oneOf", `{"oneOf":[` + large + `,{"const":` + values[299] + `}]}`, true},
+		{"if predicate", `{"if":` + large + `,"then":false,"else":true}`, true},
+		{"contains upper count", `{"type":"array","contains":` + large + `,"minContains":0,"maxContains":0}`, true},
+		{"negative definition", `{"not":{"$ref":"#/$defs/E"},"$defs":{"E":` + large + `}}`, true},
+		{"shared definition", `{"anyOf":[{"$ref":"#/$defs/E"},{"not":{"$ref":"#/$defs/E"}}],"$defs":{"E":` + large + `}}`, true},
+		{"indirect negative reference", `{"not":{"$ref":"#/$defs/A"},"$defs":{"A":{"$ref":"#/$defs/E"},"E":` + large + `}}`, true},
+		{"double negation", `{"not":{"not":` + large + `}}`, false},
+		{"positive reference", `{"$ref":"#/$defs/E","$defs":{"E":` + large + `}}`, false},
+		{"percent-escaped reference", `{"not":{"$ref":"#%2F%24defs%2FE"},"$defs":{"E":` + large + `}}`, true},
+		{"pointer-escaped reference", `{"not":{"$ref":"#/$defs/a~1b~0c"},"$defs":{"a/b~c":` + large + `}}`, true},
+		{"anchor reference", `{"not":{"$ref":"#E"},"$defs":{"E":{"$anchor":"E","allOf":[` + large + `]}}}`, true},
+		{"static reference to dynamic anchor", `{"not":{"$ref":"#E"},"$defs":{"E":{"$dynamicAnchor":"E","allOf":[` + large + `]}}}`, true},
+		{"unrelated not", `{"properties":{"choice":` + large + `,"other":{"not":{"const":"forbidden"}}}}`, false},
+		{"unrelated oneOf", `{"properties":{"choice":` + large + `,"other":{"oneOf":[{"type":"string"},{"type":"number"}]}}}`, false},
+		{"then branch", `{"if":{"type":"string"},"then":` + large + `}`, false},
+		{"else branch", `{"if":{"type":"number"},"else":` + large + `}`, false},
+		{"contains minimum only", `{"type":"array","contains":` + large + `}`, false},
+		{"anyOf", `{"anyOf":[` + large + `,{"type":"number"}]}`, false},
+		{"unrelated resource id", `{"$ref":"#/$defs/E","$defs":{"E":` + large + `,"unused":{"$id":"other.json","type":"number"}}}`, false},
+		{"unreferenced external definition", `{"properties":{"choice":` + large + `},"$defs":{"unused":{"$ref":"external.json"}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := json.RawMessage(tc.schema)
+			out, changed, err := truncateOversizedEnums(raw)
+			if tc.unsafe {
+				var unsafe *UnsafeEnumTruncationError
+				if !errors.As(err, &unsafe) || changed || string(out) != tc.schema {
+					t.Fatalf("unsafe narrowing must refuse atomically: changed=%v error=%v", changed, err)
+				}
+				if unsafe.Path == "" || unsafe.Reason == "" {
+					t.Fatalf("refusal must identify the schema location and reason: %+v", unsafe)
+				}
+				return
+			}
+			if err != nil || !changed {
+				t.Fatalf("safe narrowing refused: changed=%v error=%v", changed, err)
+			}
+			want := strings.ReplaceAll(tc.schema, large, `{"enum":[`+strings.Join(values[:250], ",")+`]}`)
+			if string(out) != want {
+				t.Fatal("safe rewrite changed bytes beyond the enum suffix")
+			}
+		})
+	}
+}
+
+func TestEnumTruncationHonorsDeclaredSchemaDialect(t *testing.T) {
+	large := `{"enum":[` + strings.Join(longEnumVals(300, 100), ",") + `]}`
+	for _, dialect := range []string{
+		"http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-06/schema#",
+		"http://json-schema.org/draft-07/schema#", "https://json-schema.org/draft/2019-09/schema",
+		"https://json-schema.org/draft/2020-12/schema",
+	} {
+		t.Run(dialect, func(t *testing.T) {
+			schema := `{"$schema":"` + dialect + `","properties":{"choice":` + large + `}}`
+			_, changed, err := truncateOversizedEnums(json.RawMessage(schema))
+			if err != nil || !changed {
+				t.Fatalf("supported declared dialect: changed=%v error=%v", changed, err)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, schema string }{
+		{"draft3 disallow", `{"$schema":"http://json-schema.org/draft-03/schema#","properties":{"choice":{"disallow":[{"$ref":"#/definitions/E"}]}},"definitions":{"E":` + large + `}}`},
+		{"custom dialect", `{"$schema":"https://example.com/my-schema","properties":{"choice":` + large + `}}`},
+		{"relative dialect", `{"$schema":"json-schema.org/draft-04/schema","properties":{"choice":` + large + `}}`},
+		{"nested dialect", `{"properties":{"choice":{"$id":"other.json","$schema":"http://json-schema.org/draft-03/schema#","properties":{"v":{"disallow":[{"$ref":"#/definitions/E"}]}},"definitions":{"E":` + large + `}}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, changed, err := truncateOversizedEnums(json.RawMessage(tc.schema))
+			var unsafe *UnsafeEnumTruncationError
+			if !errors.As(err, &unsafe) || changed || string(out) != tc.schema {
+				t.Fatalf("unsupported dialect must refuse atomically: changed=%v error=%v", changed, err)
+			}
+			small := strings.ReplaceAll(tc.schema, large, `{"enum":["small"]}`)
+			out, changed, err = truncateOversizedEnums(json.RawMessage(small))
+			if err != nil || changed || string(out) != small {
+				t.Fatalf("no rewrite must pass unchanged: changed=%v error=%v", changed, err)
+			}
+		})
+	}
+}
+
+func TestEnumTruncationReferenceBoundariesAndCycles(t *testing.T) {
+	large := `{"enum":[` + strings.Join(longEnumVals(300, 100), ",") + `]}`
+	for _, tc := range []struct {
+		name, schema string
+		unsafe       bool
+	}{
+		{"external", `{"$ref":"external.json","allOf":[` + large + `]}`, true},
+		{"dynamic", `{"$dynamicRef":"#E","$defs":{"E":{"$dynamicAnchor":"E","allOf":[` + large + `]}}}`, true},
+		{"recursive", `{"$recursiveRef":"#","allOf":[` + large + `]}`, true},
+		{"nested resource", `{"$ref":"#/$defs/E","$defs":{"E":{"$id":"other.json","$ref":"#","allOf":[` + large + `]}}}`, true},
+		{"reference into annotation", `{"$ref":"#/default","default":{},"allOf":[` + large + `]}`, true},
+		{"positive cycle", `{"anyOf":[` + large + `,{"$ref":"#"}]}`, false},
+		{"empty reference cycle", `{"anyOf":[` + large + `,{"$ref":""}]}`, false},
+		{"negative cycle", `{"anyOf":[` + large + `,{"not":{"$ref":"#"}}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, changed, err := truncateOversizedEnums(json.RawMessage(tc.schema))
+			var unsafe *UnsafeEnumTruncationError
+			if tc.unsafe {
+				if !errors.As(err, &unsafe) || changed || string(out) != tc.schema {
+					t.Fatalf("want atomic reference refusal, got changed=%v error=%v", changed, err)
+				}
+			} else if err != nil || !changed {
+				t.Fatalf("positive recursion must terminate and truncate: changed=%v error=%v", changed, err)
+			}
+			withoutEdit := strings.ReplaceAll(tc.schema, large, `{"enum":["small"]}`)
+			out, changed, err = truncateOversizedEnums(json.RawMessage(withoutEdit))
+			if err != nil || changed || string(out) != withoutEdit {
+				t.Fatalf("a schema needing no rewrite must pass unchanged: changed=%v error=%v", changed, err)
+			}
+		})
+	}
+}
+
+func TestEnumTruncationPreservesDataAndUntouchedBytes(t *testing.T) {
+	values := longEnumVals(300, 100)
+	array := `[` + strings.Join(values, ",") + `]`
+	for _, key := range []string{"default", "const", "examples", "example", "x-metadata"} {
+		t.Run(key, func(t *testing.T) {
+			payload := `{ "enum" : ` + array + `, "not" : {"$ref":"external.json"} }`
+			if key == "examples" {
+				payload = "[" + payload + "]"
+			}
+			schema := `{ "type" : "object", "` + key + `" : ` + payload + `, "properties" : { "choice" : {"en\u0075m": ` + array + `, "description": "keep <>& \\u0041", "maximum": 1.00e+10} } }`
+			out, changed, err := truncateOversizedEnums(json.RawMessage(schema))
+			if err != nil || !changed {
+				t.Fatalf("changed=%v error=%v", changed, err)
+			}
+			want := strings.Replace(schema, `"en\u0075m": `+array, `"en\u0075m": [`+strings.Join(values[:250], ",")+`]`, 1)
+			if string(out) != want {
+				t.Fatal("literal data, extension data or untouched schema bytes changed")
+			}
+		})
+	}
+}
+
+func TestEnumTruncationKeepsLongestValidPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values []string
+		kept   int
+	}{
+		{"count condition", longEnumVals(300, 100), 250},
+		{"length condition", longEnumVals(400, 40), 375},
+		{"large first value", append([]string{`"` + strings.Repeat("z", 16000) + `"`}, longEnumVals(250, 100)...), 250},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := `{"enum":[` + strings.Join(tc.values, ",") + `]}`
+			out, changed, err := truncateOversizedEnums(json.RawMessage(schema))
+			want := `{"enum":[` + strings.Join(tc.values[:tc.kept], ",") + `]}`
+			if err != nil || !changed || string(out) != want {
+				t.Fatalf("expected longest valid prefix of %d values: changed=%v error=%v", tc.kept, changed, err)
+			}
+		})
+	}
+}
 
 // longEnumVals builds n string enum literals of contentLen characters each
 // (plus quotes), the shape that trips BOTH arms of the upstream limit.
@@ -49,15 +216,15 @@ func TestTruncateOversizedEnums(t *testing.T) {
 	}
 
 	// 300 values of 100 characters each: trips BOTH arms (300 > 250 and
-	// 30000 > 15000). Truncation keeps the longest prefix within BOTH
-	// limits: 150 values (15000 characters), not merely the first 250.
+	// 30000 > 15000). Truncation keeps the longest prefix satisfying the conjunction: 250 values. The
+	// character condition applies only above that count.
 	longVals := longEnumVals(300, 100)
 	both := json.RawMessage(`{"type":"object","properties":{"c":{"type":"string","enum":[` + strings.Join(longVals, ",") + `]},"description":"keep me"}}`)
 	got, changed, err := truncateOversizedEnums(both)
 	if err != nil || !changed {
 		t.Fatalf("both arms exceeded: changed=%v err=%v", changed, err)
 	}
-	want := `{"type":"object","properties":{"c":{"type":"string","enum":[` + strings.Join(longVals[:150], ",") + `]},"description":"keep me"}}`
+	want := `{"type":"object","properties":{"c":{"type":"string","enum":[` + strings.Join(longVals[:250], ",") + `]},"description":"keep me"}}`
 	if string(got) != want {
 		t.Fatalf("both arms exceeded:\n got %s\nwant %s", got, want)
 	}
@@ -101,7 +268,7 @@ func TestTruncateOversizedEnums(t *testing.T) {
 		t.Fatalf("15000-rune enum: changed=%v err=%v, want byte-identical", changed, err)
 	}
 	// 300 values of 100 runes (30000 characters) trip both arms: cut to
-	// the longest prefix within both (150 values / 15000 characters).
+	// the longest valid prefix (250 values; the count condition is false).
 	for i := range runeVals {
 		runeVals[i] = `"` + strings.Repeat("é", 100) + `"`
 	}
@@ -110,21 +277,20 @@ func TestTruncateOversizedEnums(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("30000-rune enum: changed=%v err=%v", changed, err)
 	}
-	if want := `{"enum":[` + strings.Join(runeVals[:150], ",") + `]}`; string(got) != want {
+	if want := `{"enum":[` + strings.Join(runeVals[:250], ",") + `]}`; string(got) != want {
 		t.Fatalf("30000-rune enum truncation:\n got %s\nwant %s", got, want)
 	}
 
 	// A triggering enum whose first value alone exceeds the character
-	// limit keeps that value whole and drops the rest: the result holds
-	// one value, so the count arm is false and the conjunction the
-	// upstream enforces cannot trip.
+	// limit still retains the first 250 values whole: the count arm
+	// is false, so the conjunction the upstream enforces cannot trip.
 	firstHuge := json.RawMessage(`{"enum":[` + huge + `,` + strings.Join(longEnumVals(299, 100), ",") + `]}`)
 	got, changed, err = truncateOversizedEnums(firstHuge)
 	if err != nil || !changed {
 		t.Fatalf("first-huge triggering enum: changed=%v err=%v", changed, err)
 	}
-	if want := `{"enum":[` + huge + `]}`; string(got) != want {
-		t.Fatalf("first-huge triggering enum: got %s…, want only the first value kept whole", string(got)[:80])
+	if want := `{"enum":[` + huge + `,` + strings.Join(longEnumVals(299, 100)[:249], ",") + `]}`; string(got) != want {
+		t.Fatalf("first-huge triggering enum: got %s…, want the first 250 values kept whole", string(got)[:80])
 	}
 
 	// A float-overflow element (1e400) counts as a value without
@@ -135,7 +301,7 @@ func TestTruncateOversizedEnums(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("overflow-element enum: changed=%v err=%v, want truncation", changed, err)
 	}
-	if want := `{"enum":[` + strings.Join(longEnumVals(300, 100)[:150], ",") + `]}`; string(got) != want {
+	if want := `{"enum":[` + strings.Join(longEnumVals(300, 100)[:250], ",") + `]}`; string(got) != want {
 		t.Fatalf("overflow-element enum truncation mismatch")
 	}
 
@@ -145,8 +311,8 @@ func TestTruncateOversizedEnums(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("escaped enum key: changed=%v err=%v, want truncation", changed, err)
 	}
-	if strings.Contains(string(got), `\u0065num`) {
-		t.Fatalf("escaped enum key must be rewritten with the plain spelling: %s", got)
+	if !strings.Contains(string(got), `\u0065num`) {
+		t.Fatalf("escaped enum key spelling must be preserved: %s", got)
 	}
 
 	// Non-string enum values count toward the count arm but contribute
@@ -194,7 +360,7 @@ func TestTruncateOversizedEnums(t *testing.T) {
 	if strings.Contains(string(got), longVals[299]) {
 		t.Fatalf("nested: dropped value must be gone: %s", got)
 	}
-	if strings.Count(string(got), `"enum":[`+strings.Join(longVals[:150], ",")) != 2 {
+	if strings.Count(string(got), `"enum":[`+strings.Join(longVals[:250], ",")) != 2 {
 		t.Fatalf("nested: both oversized enums must keep exactly the in-limit prefix: %s", got)
 	}
 	if !strings.Contains(string(got), `"items":{"enum":["x","y"]}`) {
@@ -247,14 +413,14 @@ func TestRenderChatRequestTruncatesOversizedToolEnum(t *testing.T) {
 	}
 
 	// Under a policy allowing the loss, the enum is cut to the longest
-	// in-limit prefix (150 values / 15000 characters) and recorded as a loss.
+	// valid prefix (250 values; the count condition is false) and recorded as a loss.
 	context := testExchangeContext()
 	context.LossPolicy = LossPolicy{Allowed: map[Feature]struct{}{FeatureToolSchemaEnumSize: {}}}
 	rendered, report, err := RenderChatRequest(request, context, ChatCapabilities{StructuredOutputs: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(rendered), `"enum":[`+strings.Join(vals[:150], ",")+`]`) {
+	if !strings.Contains(string(rendered), `"enum":[`+strings.Join(vals[:250], ",")+`]`) {
 		t.Fatalf("rendered request must carry the truncated enum")
 	}
 	if strings.Contains(string(rendered), vals[299]) {

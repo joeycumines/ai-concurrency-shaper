@@ -163,11 +163,21 @@ type ChatCapabilities struct {
 
 	// Float64Bounds forwards tool schemas byte-exact even when they carry a
 	// numeric bound at ±math.MaxFloat64 (zod-generated MCP schemas put one on
-	// every plain number). On by default. Withdrawing it removes exactly those
-	// vacuous bounds, which admit every finite number, so the schema accepts
-	// the same values; the rewrite is recorded as a note. Amazon Bedrock's
+	// every plain number). On by default. Withdrawing it removes bounds that
+	// admit every finite float64; restrictive signs and exclusive finite
+	// endpoints remain. The rewrite is recorded as a note. Amazon Bedrock's
 	// OpenAI-compatible endpoint rejects any request carrying such a bound.
 	Float64Bounds bool
+
+	// LargeToolEnums forwards Chat tool enums without applying the OpenAI
+	// single-enum size restriction. Enable it for an upstream that accepts
+	// the original schema; the loss policy only gates an actual rewrite.
+	LargeToolEnums bool
+
+	// ExtendedStructuredOutputs preserves structured-output enforcement on
+	// Chat and Responses upstreams that support schemas beyond OpenAI's
+	// strict subset. Chat still requires StructuredOutputs to send a format.
+	ExtendedStructuredOutputs bool
 
 	DeveloperRole     bool
 	ImageInput        bool

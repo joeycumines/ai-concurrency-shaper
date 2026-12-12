@@ -232,17 +232,18 @@ const (
 	// schema (from Messages, Gemini, or Interactions) whose JSON Schema uses
 	// constructs outside OpenAI's strict:true subset (such as optional
 	// properties omitted from required or omitted additionalProperties:false).
-	// OpenAI targets emit strict:false with the schema bytes untouched under
-	// this loss decision, and reject under strict policy.
+	// OpenAI targets without ExtendedStructuredOutputs emit strict:false
+	// with the schema bytes untouched under this loss decision, and reject
+	// under strict policy.
 	FeatureStructuredOutputStrictness Feature = "structured_output_strictness"
-	// VacuousSchemaBounds records the removal of ±math.MaxFloat64 numeric
-	// bounds from tool schemas (a lossless rewrite; a note, never a loss).
+	// VacuousSchemaBounds records removal of tool-schema bounds admitting
+	// every finite float64 (a note within that numeric domain, never a loss).
 	FeatureVacuousSchemaBounds Feature = "vacuous_schema_bounds"
 	// ToolSchemaEnumSize covers the truncation of an oversized tool-schema
 	// enum (more than 250 values AND a combined string length over 15000
 	// characters, the OpenAI-side limit some chat providers enforce) to
-	// the longest prefix that does not breach either arm. Truncation deletes allowed values, so it
-	// narrows the client's schema: a policy-gated loss (default-approved
+	// the longest prefix within that conditional limit. Truncation is applied
+	// only when it narrows the complete schema: a policy-gated loss (default-approved
 	// for the providers that reject the oversized form), rejected under
 	// strict policy.
 	FeatureToolSchemaEnumSize Feature = "tool_schema_enum_size"
@@ -434,6 +435,8 @@ const (
 	FeatureProviderAudioData Feature = "provider_audio_data"
 )
 
+const toolSchemaEnumTruncateDetail = "an enum over the upstream's size limit (more than 250 values and a combined string length over 15000 characters) is truncated to the longest prefix satisfying that rule; dropped values become unselectable"
+
 // lossEntry pairs a loss key with the description used by the per-request log
 // and the startup summary. The registry order is canonical.
 type lossEntry struct {
@@ -478,9 +481,9 @@ var lossRegistry = []lossEntry{
 	{FeatureToolResultJSONEnvelope, "multimodal tool results are encoded as the deterministic transcode JSON text envelope (transcode_version 1) inside a Chat tool message"},
 	{FeatureDeveloperRole, "the developer-role distinction cannot be reproduced in the target"},
 	{FeatureStructuredOutput, "the structured-output format cannot be reproduced in the target"},
-	{FeatureStructuredOutputStrictness, "the structured-output schema uses constructs outside OpenAI strict mode (such as optional properties or open objects); OpenAI targets emit strict:false with the schema unchanged under this permission; an explicit client strict:true forwards verbatim and is noted when its schema is outside the subset"},
-	{FeatureVacuousSchemaBounds, "tool schema numeric bounds at ±float64 max admit every finite number and are removed for a chat provider that rejects them"},
-	{FeatureToolSchemaEnumSize, "a tool schema enum over the OpenAI-side size limit (more than 250 values and a combined string length over 15000 characters) is truncated to the longest prefix that does not breach either arm (the first value is always kept whole); the dropped values become unselectable, so the schema is narrowed under this permission"},
+	{FeatureStructuredOutputStrictness, "the structured-output schema uses constructs outside OpenAI strict mode (such as optional properties or open objects); targets without extended_structured_outputs emit strict:false with the schema unchanged under this permission; an explicit client strict:true forwards verbatim and is noted when its schema is outside the subset"},
+	{FeatureVacuousSchemaBounds, "tool schema numeric bounds admitting every finite float64 are removed for a chat provider that rejects them"},
+	{FeatureToolSchemaEnumSize, toolSchemaEnumTruncateDetail},
 	{FeatureMetadata, "request metadata is not forwarded because the target provider does not accept it"},
 	{FeatureParallelToolCalls, "the parallel-tool-calls setting cannot be reproduced in the target"},
 	{FeatureStopSequences, "stop sequences cannot be reproduced in the target"},

@@ -1,6 +1,8 @@
 package transcode
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -24,9 +26,8 @@ func TestTruncateNativeRequestEnumsChat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TruncateNativeRequestEnums: %v", err)
 	}
-	// 300x100 chars trips both arms; the longest in-limit prefix holds
-	// exactly 150 values (15000 combined chars). longEnumVals pads each
-	// value to 100 chars total, so count them exactly.
+	// 300x100 chars trips both arms. The longest valid prefix holds 250
+	// values: it exceeds the character arm, but not the count arm.
 	vals := longEnumVals(300, 100)
 	kept := 0
 	for _, v := range vals {
@@ -35,8 +36,8 @@ func TestTruncateNativeRequestEnumsChat(t *testing.T) {
 		}
 		kept++
 	}
-	if kept != 150 {
-		t.Fatalf("truncated enum holds %d values, want exactly 150 (longest in-limit prefix)", kept)
+	if kept != 250 {
+		t.Fatalf("truncated enum holds %d values, want exactly 250 (longest valid prefix)", kept)
 	}
 	if !strings.Contains(string(out), `"content":"hi"`) {
 		t.Fatalf("message content mutated: %s", out)
@@ -53,10 +54,7 @@ func TestTruncateNativeRequestEnumsChat(t *testing.T) {
 // only the count arm (300 short values, 3000 combined chars) is valid
 // under the conjunction rule and passes through byte-identical.
 func TestTruncateNativeRequestEnumsCountOnlyUntouched(t *testing.T) {
-	vals := make([]string, 300)
-	for i := range vals {
-		vals[i] = `"v` + strings.Repeat("x", 9) + `"`
-	}
+	vals := longEnumVals(300, 10)
 	schema := `{"type":"object","properties":{"c":{"type":"string","enum":[` + strings.Join(vals, ",") + `]}}}`
 	body := oversizedEnumBody(schema)
 	var report ConversionReport
@@ -77,13 +75,87 @@ func TestTruncateNativeRequestEnumsCountOnlyUntouched(t *testing.T) {
 func TestTruncateNativeRequestEnumsDeniedRefuses(t *testing.T) {
 	schema := `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(longEnumVals(300, 100), ",") + `]}}}`
 	body := oversizedEnumBody(schema)
-	_, err := TruncateNativeRequestEnums(NativeChat, []byte(body), StrictLossPolicy(), nil)
+	out, err := TruncateNativeRequestEnums(NativeChat, []byte(body), StrictLossPolicy(), nil)
 	refused, ok := IsNativeEnumRefused(err)
 	if !ok {
 		t.Fatalf("err = %v, want NativeEnumRefusedError", err)
 	}
 	if refused.Path != "tools[].function.parameters.enum" {
 		t.Fatalf("refused path = %q, want tools[].function.parameters.enum", refused.Path)
+	}
+	if string(out) != body {
+		t.Fatal("refused request body changed")
+	}
+}
+
+// Native Gemini admits both the JSON and original protobuf field names.
+// Each combination must take the same enum decision without normalizing
+// field spellings, whitespace, or bytes outside the schema value.
+func TestTruncateNativeGeminiEnumsFieldNames(t *testing.T) {
+	schema := func(values []string) string {
+		return `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(values, ",") + `]}},"required":["choice"],"additionalProperties":false}`
+	}
+	values := longEnumVals(300, 100)
+	oversized := schema(values)
+	prefix := schema(values[:250])
+	for _, declarationsKey := range []string{"functionDeclarations", "function_declarations"} {
+		for _, parametersKey := range []string{"parametersJsonSchema", "parameters_json_schema"} {
+			t.Run(declarationsKey+"/"+parametersKey, func(t *testing.T) {
+				body := fmt.Sprintf("{\n  \"contents\" : [{\"role\":\"user\",\"parts\":[{\"text\":\"keep <&>\"}]}],\n  \"tools\" : [{%q : [{\"name\":\"pick\",\"description\":\"Choose a value.\",%q : %s}]}]\n}", declarationsKey, parametersKey, oversized)
+				path := fmt.Sprintf("tools[].%s[].%s.enum", declarationsKey, parametersKey)
+				t.Run("denied", func(t *testing.T) {
+					var report ConversionReport
+					out, err := TruncateNativeRequestEnums(NativeGemini, []byte(body), StrictLossPolicy(), &report)
+					refused, ok := IsNativeEnumRefused(err)
+					if !ok || refused.Path != path {
+						t.Fatalf("error = %v, want NativeEnumRefusedError at %s", err, path)
+					}
+					if string(out) != body || len(report.Losses) != 0 {
+						t.Fatalf("denial changed the body or recorded an approved loss: %+v", report.Losses)
+					}
+				})
+				t.Run("approved", func(t *testing.T) {
+					var report ConversionReport
+					out, err := TruncateNativeRequestEnums(NativeGemini, []byte(body), nativeEnumPolicy(), &report)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(out) != strings.Replace(body, oversized, prefix, 1) {
+						t.Fatal("forwarded body differs from the longest valid enum prefix or changes bytes outside the schema")
+					}
+					if len(report.Losses) != 1 || report.Losses[0].Feature != FeatureToolSchemaEnumSize || report.Losses[0].Kind != LossRecord || report.Losses[0].Path != path {
+						t.Fatalf("report = %+v, want one enum loss at %s", report.Losses, path)
+					}
+				})
+				t.Run("within_limit", func(t *testing.T) {
+					body := strings.Replace(body, oversized, schema(longEnumVals(300, 10)), 1)
+					var report ConversionReport
+					out, err := TruncateNativeRequestEnums(NativeGemini, []byte(body), StrictLossPolicy(), &report)
+					if err != nil || string(out) != body || len(report.Losses) != 0 {
+						t.Fatalf("in-limit enum: error = %v, changed = %v, report = %+v", err, string(out) != body, report.Losses)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestTruncateNativeRequestEnumsUnsafeRewriteIsAtomic(t *testing.T) {
+	schema := `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(longEnumVals(300, 100), ",") + `]}},"required":["choice"],"additionalProperties":false}`
+	body := `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"first","parameters":` + schema + `}},{"type":"function","function":{"name":"second","parameters":{"type":"object","not":` + schema + `}}}]}`
+	var report ConversionReport
+	out, err := TruncateNativeRequestEnums(NativeChat, []byte(body), nativeEnumPolicy(), &report)
+	if _, ok := errors.AsType[*UnsafeEnumTruncationError](err); !ok {
+		t.Fatalf("error = %v, want UnsafeEnumTruncationError", err)
+	}
+	if !strings.Contains(err.Error(), "tools[].function.parameters") || !strings.Contains(err.Error(), string(FeatureToolSchemaEnumSize)) {
+		t.Fatalf("error must name the native schema location and feature: %v", err)
+	}
+	if string(out) != body {
+		t.Fatal("a later unsafe schema left an earlier tool partially truncated")
+	}
+	if len(report.Losses) != 0 {
+		t.Fatalf("rejected exchange recorded an approved loss: %+v", report.Losses)
 	}
 }
 
@@ -92,13 +164,15 @@ func TestTruncateNativeRequestEnumsDeniedRefuses(t *testing.T) {
 // member (parametersJsonSchema) truncates.
 func TestTruncateNativeRequestEnumsGeminiSkipsOpenAPIParameters(t *testing.T) {
 	schema := `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(longEnumVals(300, 100), ",") + `]}}}`
-	body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":` + schema + `}]}]}`
-	out, err := TruncateNativeRequestEnums(NativeGemini, []byte(body), nativeEnumPolicy(), nil)
-	if err != nil {
-		t.Fatalf("TruncateNativeRequestEnums: %v", err)
-	}
-	if string(out) != body {
-		t.Fatal("Gemini OpenAPI parameters mutated, want byte-identical (only parametersJsonSchema is JSON Schema)")
+	for _, declarationsKey := range []string{"functionDeclarations", "function_declarations"} {
+		body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"` + declarationsKey + `":[{"name":"f","parameters":` + schema + `}]}]}`
+		out, err := TruncateNativeRequestEnums(NativeGemini, []byte(body), StrictLossPolicy(), nil)
+		if err != nil {
+			t.Fatalf("TruncateNativeRequestEnums: %v", err)
+		}
+		if string(out) != body {
+			t.Fatal("Gemini OpenAPI parameters mutated, want byte-identical (only parametersJsonSchema is JSON Schema)")
+		}
 	}
 }
 
