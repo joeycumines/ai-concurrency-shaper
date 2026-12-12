@@ -198,3 +198,22 @@ func TestReasoningItemWithoutEncryptedContentIsNotSealed(t *testing.T) {
 		t.Fatalf("a summary-only reasoning item was sealed: %q", token)
 	}
 }
+
+// TestResponsesRenderCarriesMessagePhase proves a turn's phase renders on a
+// previous-output message, so a mixed commentary/final_answer history keeps
+// both values.
+func TestResponsesRenderCarriesMessagePhase(t *testing.T) {
+	request := CanonicalRequest{Turns: []CanonicalTurn{
+		{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "go"}}},
+		{Role: CanonicalAssistant, Phase: Optional[string]{Value: "commentary", Set: true}, Parts: []CanonicalPart{CanonicalText{Text: "first"}}},
+		{Role: CanonicalAssistant, Phase: Optional[string]{Value: "final_answer", Set: true}, Parts: []CanonicalPart{CanonicalText{Text: "second"}}},
+	}}
+	rendered, _, err := RenderResponsesRequest(request, testExchangeContext())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(rendered)
+	if !strings.Contains(body, `"phase":"commentary"`) || !strings.Contains(body, `"phase":"final_answer"`) {
+		t.Fatalf("phases missing from the input: %s", body)
+	}
+}

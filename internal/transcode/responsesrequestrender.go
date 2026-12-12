@@ -286,6 +286,33 @@ func RenderResponsesRequest(
 			if len(contentParts) == 0 {
 				return nil
 			}
+			// A phased assistant message is a previous-output message: the
+			// phase travels only on that item shape.
+			if turn.Phase.Set && turn.Role == CanonicalAssistant {
+				item := &ResponsesPreviousOutputMessage{
+					ID:      context.IDs.New("msg_"),
+					Type:    "message",
+					Role:    "assistant",
+					Phase:   turn.Phase.Value,
+					Content: ResponsesOutputContentParts{},
+				}
+				for _, part := range contentParts {
+					text, ok := part.(CanonicalText)
+					if !ok {
+						return fmt.Errorf("%s: a phased message carries only text", turnPath)
+					}
+					item.Content = append(item.Content, &ResponsesOutputText{
+						Type: "output_text", Text: text.Text, Annotations: []ResponsesAnnotation{},
+					})
+				}
+				contentParts = nil
+				if len(item.Content) == 0 {
+					return nil
+				}
+				input = append(input, item)
+				produced++
+				return nil
+			}
 			item, err := canonicalTurnPartsToEasyMessage(turn.Role, contentParts)
 			if err != nil {
 				return err
