@@ -75,6 +75,34 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 				return CanonicalResponse{}, report, err
 			}
 		}
+		// A signature on a call or result step is carried as its own replay
+		// unit anchored by step type and id; a thought step is sealed whole.
+		if step.Type != "thought" && step.Signature != "" {
+			identity := step.ID
+			if identity == "" {
+				identity = step.CallID
+			}
+			artifact, err := json.Marshal(map[string]any{
+				"step_type": step.Type, "step_id": identity, "signature": step.Signature,
+			})
+			if err != nil {
+				return CanonicalResponse{}, report, err
+			}
+			token, ok := context.sealReasoning(reasoningInteractionsStepSignature, artifact)
+			if !ok {
+				if err := report.Lose(context.lossPolicy(), FeatureGeminiThoughtSignature, path,
+					"a step signature cannot be reproduced for this client"); err != nil {
+					return CanonicalResponse{}, report, err
+				}
+			} else {
+				item, err := canonicalSealedReasoning(context.IDs, token)
+				if err != nil {
+					return CanonicalResponse{}, report, err
+				}
+				message = nil
+				out.Items = append(out.Items, item)
+			}
+		}
 		switch step.Type {
 		case "user_input":
 			// A stored interaction repeats its input; it is not the reply.

@@ -29,6 +29,9 @@ const (
 	reasoningResponsesCompaction reasoningFamily = "responses_compaction"
 	// reasoningResponsesMessagePhase is the per-message Responses output phase.
 	reasoningResponsesMessagePhase reasoningFamily = "responses_message_phase"
+	// reasoningInteractionsStepSignature is a Cloud step signature on a call or
+	// result step, anchored by step type and id.
+	reasoningInteractionsStepSignature reasoningFamily = "interaction_step_signature"
 )
 
 // geminiSignature is the artifact of a signed Gemini part or call.
@@ -137,6 +140,21 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 				unit.setField(2, EnvelopeEncodingUTF8, []byte(*signed.Text))
 			}
 		}
+		unit.setField(1, tag, raw)
+
+	case reasoningInteractionsStepSignature:
+		var record struct {
+			StepType  string `json:"step_type"`
+			StepID    string `json:"step_id"`
+			Signature string `json:"signature"`
+		}
+		if err := json.Unmarshal(data, &record); err != nil {
+			return unit, fmt.Errorf("interactions step signature: %w", err)
+		}
+		unit.Kind = ReplayInteractionsStepSignature
+		unit.Anchor.StepType = record.StepType
+		unit.Anchor.StepID = record.StepID
+		tag, raw := UnpackOpaqueString(record.Signature)
 		unit.setField(1, tag, raw)
 
 	case reasoningResponsesMessagePhase:
@@ -342,6 +360,19 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 			return nil, "", nil, packErr
 		}
 		return nil, "", &geminiCallSignature{CallID: unit.Anchor.CallID, Signature: packed}, nil
+
+	case ReplayInteractionsStepSignature:
+		signature, tag := unit.field(1)
+		packed, packErr := PackOpaqueString(tag, signature)
+		if packErr != nil {
+			return nil, "", nil, packErr
+		}
+		encoded, err := json.Marshal(map[string]any{
+			"step_type": unit.Anchor.StepType,
+			"step_id":   unit.Anchor.StepID,
+			"signature": packed,
+		})
+		return encoded, reasoningInteractionsStepSignature, nil, err
 
 	case ReplayResponsesMessagePhase:
 		phase, _ := unit.field(1)

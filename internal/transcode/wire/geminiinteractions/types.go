@@ -232,6 +232,9 @@ type (
 		ID        string          `json:"id"`
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
+		// Signature is the Cloud step signature. Strictly validated here and
+		// omitted on marshal when empty, so Developer payloads stay clean.
+		Signature *string `json:"signature,omitempty"`
 	}
 	resultStep struct {
 		Type    string          `json:"type"`
@@ -239,6 +242,8 @@ type (
 		Name    string          `json:"name,omitempty"`
 		IsError bool            `json:"is_error,omitempty"`
 		Result  json.RawMessage `json:"result"`
+		// Signature is the Cloud step signature, as on a call step.
+		Signature *string `json:"signature,omitempty"`
 	}
 )
 
@@ -288,6 +293,9 @@ func (s *Step) UnmarshalJSON(data []byte) error {
 			return errors.New("a function_call step needs id and name")
 		}
 		s.ID, s.Name, s.Arguments = v.ID, v.Name, v.Arguments
+		if v.Signature != nil {
+			s.Signature = *v.Signature
+		}
 	case "function_result":
 		var v resultStep
 		if err := wire.Decode(data, &v); err != nil {
@@ -297,6 +305,9 @@ func (s *Step) UnmarshalJSON(data []byte) error {
 			return errors.New("a function_result step needs call_id and result")
 		}
 		s.CallID, s.Name, s.IsError, s.Result = v.CallID, v.Name, v.IsError, v.Result
+		if v.Signature != nil {
+			s.Signature = *v.Signature
+		}
 	default:
 		if !providerSteps[kind] {
 			return fmt.Errorf("step type %q is unknown", kind)
@@ -317,9 +328,17 @@ func (s Step) MarshalJSON() ([]byte, error) {
 		}
 		return json.Marshal(v)
 	case "function_call":
-		return json.Marshal(callStep{s.Type, s.ID, s.Name, s.Arguments})
+		v := callStep{Type: s.Type, ID: s.ID, Name: s.Name, Arguments: s.Arguments}
+		if s.Signature != "" {
+			v.Signature = &s.Signature
+		}
+		return json.Marshal(v)
 	case "function_result":
-		return json.Marshal(resultStep{s.Type, s.CallID, s.Name, s.IsError, s.Result})
+		v := resultStep{Type: s.Type, CallID: s.CallID, Name: s.Name, IsError: s.IsError, Result: s.Result}
+		if s.Signature != "" {
+			v.Signature = &s.Signature
+		}
+		return json.Marshal(v)
 	}
 	return nil, fmt.Errorf("a %q step cannot be rendered", s.Type)
 }

@@ -152,6 +152,26 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 				continue // the proxy's own; a real one was refused by validation
 			case CanonicalReasoning:
 				flush()
+				if p.Kind == reasoningInteractionsStepSignature {
+					var record struct {
+						StepType  string `json:"step_type"`
+						StepID    string `json:"step_id"`
+						Signature string `json:"signature"`
+					}
+					if err := json.Unmarshal(p.Data, &record); err != nil {
+						return nil, fmt.Errorf("%s: %w", path, errInvalidReasoning)
+					}
+					for i := range steps {
+						if steps[i].Type != record.StepType {
+							continue
+						}
+						if steps[i].ID == record.StepID || (steps[i].CallID != "" && steps[i].CallID == record.StepID) {
+							steps[i].Signature = record.Signature
+							break
+						}
+					}
+					continue
+				}
 				if _, ok := restoredMessagePhase(p.Data); ok {
 					// A sealed message phase is Responses metadata, never a
 					// thought step.
