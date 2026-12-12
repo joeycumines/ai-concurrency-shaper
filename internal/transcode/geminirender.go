@@ -16,6 +16,7 @@
 package transcode
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,28 @@ import (
 // skipThoughtSignatureValidator is the documented placeholder thought
 // signature Google accepts for history the model did not produce.
 const skipThoughtSignatureValidator = "skip_thought_signature_validator"
+
+// ResolveGeminiSignaturePlaceholder parses -transcode-gemini-signature-placeholder:
+// a documented literal, raw:<literal>, or base64:<value>. Empty selects the
+// documented default.
+func ResolveGeminiSignaturePlaceholder(raw string) (string, error) {
+	switch {
+	case raw == "" || raw == skipThoughtSignatureValidator:
+		return skipThoughtSignatureValidator, nil
+	case raw == "context_engineering_is_the_way_to_go":
+		return raw, nil
+	case len(raw) > len("raw:") && raw[:4] == "raw:":
+		return raw[4:], nil
+	case len(raw) > len("base64:") && raw[:7] == "base64:":
+		decoded, err := base64.StdEncoding.DecodeString(raw[7:])
+		if err != nil {
+			return "", fmt.Errorf("gemini signature placeholder: invalid base64: %w", err)
+		}
+		return string(decoded), nil
+	default:
+		return "", fmt.Errorf("gemini signature placeholder %q: want skip_thought_signature_validator, context_engineering_is_the_way_to_go, raw:<literal>, or base64:<value>", raw)
+	}
+}
 
 // gcallPrefix marks proxy-minted function-call ids; they are never rendered
 // as Gemini ids (the upstream must see only its own or client-issued ids).
@@ -316,7 +339,11 @@ func RenderGeminiRequest(
 					); err != nil {
 						return nil, report, err
 					}
-					part.ThoughtSignature = new(skipThoughtSignatureValidator)
+					placeholder := skipThoughtSignatureValidator
+					if context != nil && context.GeminiSignaturePlaceholder != "" {
+						placeholder = context.GeminiSignaturePlaceholder
+					}
+					part.ThoughtSignature = new(placeholder)
 				}
 				content.Parts = append(content.Parts, part)
 			case CanonicalFunctionResult:

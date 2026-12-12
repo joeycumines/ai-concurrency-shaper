@@ -401,6 +401,9 @@ type ExchangeContext struct {
 	// transformationObserved, when set, receives one event per upstream
 	// reasoning transformation.
 	transformationObserved func(dialect, reason string)
+	// GeminiSignaturePlaceholder is the literal sent when a function call has
+	// no stored thought signature (empty selects the documented default).
+	GeminiSignaturePlaceholder string
 	// AnthropicThinkingCascade is the provider's -transcode-anthropic-thinking-cascade
 	// policy (prune-prefix, drop-all, or none) applied to a Messages target.
 	AnthropicThinkingCascade string

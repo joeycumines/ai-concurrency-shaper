@@ -235,6 +235,9 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	default:
 		return fmt.Errorf("-transcode-responses-reasoning-id-policy: want preserve or omit, got %q", p.TranscodeResponsesReasoningIDPolicy)
 	}
+	if _, err := transcode.ResolveGeminiSignaturePlaceholder(p.TranscodeGeminiSignaturePlaceholder); err != nil {
+		return fmt.Errorf("-transcode-gemini-signature-placeholder: %w", err)
+	}
 	switch p.TranscodeAnthropicThinkingCascade {
 	case "", "prune-prefix", "drop-all", "none":
 	default:
@@ -489,6 +492,11 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		}
 		mappings[i].FlowLogDir = p.TranscodeFlowLogDir
 		mappings[i].Mapping.ReasoningGroup = p.TranscodeReasoningGroup
+		resolvedPlaceholder, err := transcode.ResolveGeminiSignaturePlaceholder(p.TranscodeGeminiSignaturePlaceholder)
+		if err != nil {
+			return fmt.Errorf("-transcode-gemini-signature-placeholder: %w", err)
+		}
+		mappings[i].Mapping.GeminiSignaturePlaceholder = resolvedPlaceholder
 		mappings[i].Mapping.AnthropicBlockBinding = p.TranscodeAnthropicBlockBinding
 		mappings[i].Mapping.AnthropicThinkingCascade = p.TranscodeAnthropicThinkingCascade
 		mappings[i].Mapping.ResponsesReasoningIDPolicy = p.TranscodeResponsesReasoningIDPolicy

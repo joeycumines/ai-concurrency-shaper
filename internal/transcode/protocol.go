@@ -278,6 +278,10 @@ type Mapping struct {
 	// axis for a dynamic source so the axis tracks the source, not a value.
 	ReasoningAccountSourceSpec string
 
+	// GeminiSignaturePlaceholder is the -transcode-gemini-signature-placeholder
+	// value (empty selects the documented default).
+	GeminiSignaturePlaceholder string
+
 	// AnthropicBlockBinding is the provider's thinking block_binding behavior
 	// for a Messages upstream (off, error, or drop_block).
 	AnthropicBlockBinding string

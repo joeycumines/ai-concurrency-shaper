@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -255,6 +256,28 @@ func TestGeminiSignedThoughtRespectsPartBoundaries(t *testing.T) {
 					})
 				}
 			}
+		}
+	}
+}
+
+// TestResolveGeminiSignaturePlaceholder proves the flag grammar: documented
+// literals, raw:, base64:, and the malformed forms.
+func TestResolveGeminiSignaturePlaceholder(t *testing.T) {
+	for raw, want := range map[string]string{
+		"":                                     skipThoughtSignatureValidator,
+		"skip_thought_signature_validator":     skipThoughtSignatureValidator,
+		"context_engineering_is_the_way_to_go": "context_engineering_is_the_way_to_go",
+		"raw:custom-literal":                   "custom-literal",
+		"base64:" + base64.StdEncoding.EncodeToString([]byte("decoded")): "decoded",
+	} {
+		got, err := ResolveGeminiSignaturePlaceholder(raw)
+		if err != nil || got != want {
+			t.Errorf("resolve(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"raw:", "base64:!!", "bogus"} {
+		if _, err := ResolveGeminiSignaturePlaceholder(raw); err == nil {
+			t.Errorf("resolve(%q) accepted a malformed value", raw)
 		}
 	}
 }

@@ -293,6 +293,9 @@ type Provider struct {
 	TranscodeAuthHeader        string
 	TranscodeAnthropicVersion  string
 	TranscodeAnthropicPing     time.Duration
+	// TranscodeGeminiSignaturePlaceholder is the literal sent for a Gemini
+	// function call with no stored thought signature.
+	TranscodeGeminiSignaturePlaceholder string
 	// TranscodeAnthropicBlockBinding is the provider's thinking block_binding
 	// prefix-mismatch behavior for a Messages upstream: off, error, or
 	// drop_block.
