@@ -411,6 +411,29 @@ func WritePrometheusFleet(w io.Writer, providers []ProviderSnapshot) error {
 	if len(transformationLines) > 0 {
 		families = append(families, transformationLines)
 	}
+	// Gemini signature-store operations by op and outcome.
+	var signatureLines []string
+	for i, p := range providers {
+		snap := &p.Snapshot
+		keys := make([]string, 0, len(snap.GeminiSignatureOperations))
+		for key := range snap.GeminiSignatureOperations {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			op, outcome, ok := strings.Cut(key, "\x00")
+			if !ok || !validLabelValues(labels[i], op, outcome) {
+				continue
+			}
+			signatureLines = append(signatureLines, fmt.Sprintf(
+				"shaper_gemini_signature_store_operations_total{%s,op=\"%s\",outcome=\"%s\"} %d\n",
+				labels[i], escapeLabelValue(op), escapeLabelValue(outcome), snap.GeminiSignatureOperations[key],
+			))
+		}
+	}
+	if len(signatureLines) > 0 {
+		families = append(families, signatureLines)
+	}
 	// Principal-gate refusals by mode and reason.
 	var principalLines []string
 	for i, p := range providers {

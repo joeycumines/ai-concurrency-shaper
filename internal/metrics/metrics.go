@@ -117,6 +117,8 @@ type Collector struct {
 	// transformations counts upstream reasoning transformations by
 	// dialect and reason.
 	transformations map[string]int64
+	// signatureOps counts Gemini signature-store operations.
+	signatureOps map[string]int64
 
 	// Envelope operations by {op,outcome}, rejections by reason, native
 	// scrubs by kind, and one bytes histogram per op. envelopeMu guards all
@@ -296,6 +298,20 @@ func (c *Collector) IncReasoningTransformation(dialect, reason string) {
 		c.transformations = make(map[string]int64)
 	}
 	c.transformations[dialect+"\x00"+reason]++
+	c.envelopeMu.Unlock()
+}
+
+// IncGeminiSignatureStoreOperation records one signature-store operation
+// outcome (op put|get|commit, outcome ok|hit|miss|ambiguous|oversized|evicted|rollback).
+func (c *Collector) IncGeminiSignatureStoreOperation(op, outcome string) {
+	if op == "" || outcome == "" {
+		return
+	}
+	c.envelopeMu.Lock()
+	if c.signatureOps == nil {
+		c.signatureOps = make(map[string]int64)
+	}
+	c.signatureOps[op+"\x00"+outcome]++
 	c.envelopeMu.Unlock()
 }
 
@@ -670,6 +686,7 @@ func (c *Collector) Reset() {
 	c.nativeScrubbed = nil
 	c.envelopeBytes = nil
 	c.transformations = nil
+	c.signatureOps = nil
 	c.envelopeMu.Unlock()
 	c.principalMu.Lock()
 	c.principalAuthRejections = nil
@@ -749,6 +766,10 @@ func (c *Collector) Snapshot() Snapshot {
 	if len(c.transformations) > 0 {
 		s.ReasoningTransformations = make(map[string]int64, len(c.transformations))
 		maps.Copy(s.ReasoningTransformations, c.transformations)
+	}
+	if len(c.signatureOps) > 0 {
+		s.GeminiSignatureOperations = make(map[string]int64, len(c.signatureOps))
+		maps.Copy(s.GeminiSignatureOperations, c.signatureOps)
 	}
 	if len(c.envelopeBytes) > 0 {
 		s.EnvelopeBytes = make(map[string]*EnvelopeByteHistogram, len(c.envelopeBytes))
@@ -850,6 +871,9 @@ type Snapshot struct {
 	// ReasoningTransformations counts upstream reasoning transformations,
 	// keyed as "dialect\x00reason".
 	ReasoningTransformations map[string]int64
+	// GeminiSignatureOperations counts signature-store operations, keyed as
+	// "op\x00outcome".
+	GeminiSignatureOperations map[string]int64
 }
 
 // CBStats is a snapshot of circuit breaker state for the TUI.

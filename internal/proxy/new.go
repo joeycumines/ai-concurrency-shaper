@@ -213,6 +213,10 @@ func New(opts ...Option) (*Proxy, error) {
 		if err := mapping.Validate(); err != nil {
 			return nil, fmt.Errorf("proxy: invalid transcode mapping: %w", err)
 		}
+		if m.GeminiSignatures != nil {
+			// The provider's signature-store operations feed its metrics.
+			m.GeminiSignatures.SetObserver(p.m.IncGeminiSignatureStoreOperation)
+		}
 		h := transcode.NewTranscodeHandler(
 			transcode.HandlerConfig{
 				Mapping:                mapping,

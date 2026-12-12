@@ -584,3 +584,24 @@ func TestWritePrometheusReferenceStoreFamilies(t *testing.T) {
 		}
 	}
 }
+
+// TestWritePrometheusSignatureStoreFamily proves the Gemini signature-store
+// operation family is exported with its closed labels.
+func TestWritePrometheusSignatureStoreFamily(t *testing.T) {
+	c := NewCollector()
+	c.IncGeminiSignatureStoreOperation("put", "ok")
+	c.IncGeminiSignatureStoreOperation("get", "ambiguous")
+	var buf bytes.Buffer
+	if err := WritePrometheusFleet(&buf, []ProviderSnapshot{{Name: "p", Snapshot: c.Snapshot()}}); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		`shaper_gemini_signature_store_operations_total{provider="p",op="put",outcome="ok"} 1`,
+		`shaper_gemini_signature_store_operations_total{provider="p",op="get",outcome="ambiguous"} 1`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+}

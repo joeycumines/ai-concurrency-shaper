@@ -50,6 +50,8 @@ type GeminiSignatureStore struct {
 	// derives protects an isolated cache-key disclosure, not a full process
 	// memory dump.
 	scopeKey [32]byte
+	// observe, when set, receives one event per store operation for metrics.
+	observe func(op, outcome string)
 }
 
 // GeminiSignatureKey identifies one retained signature: the exchange scope
@@ -168,13 +170,42 @@ func canonicalArgsSHA256(arguments json.RawMessage) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// SetObserver installs the operation observer (the first one wins, so a
+// shared store reports to one provider collector).
+func (s *GeminiSignatureStore) SetObserver(observe func(op, outcome string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.observe == nil {
+		s.observe = observe
+	}
+	s.mu.Unlock()
+}
+
+// report publishes one operation outcome.
+func (s *GeminiSignatureStore) report(op, outcome string) {
+	s.mu.Lock()
+	observe := s.observe
+	s.mu.Unlock()
+	if observe != nil {
+		observe(op, outcome)
+	}
+}
+
 // Put stores signature for key. An empty signature, or one longer than the
 // entry bound, is not stored. A second, distinct signature for the same key
 // marks it ambiguous so a later Get reports a safe miss.
 func (s *GeminiSignatureStore) Put(key GeminiSignatureKey, signature string) {
 	if s == nil || key.CallID == "" || signature == "" || len(signature) > s.maxEntryBytes {
+		if s != nil && key.CallID != "" && len(signature) > s.maxEntryBytes {
+			s.report("put", "oversized")
+		}
 		return
 	}
+	outcome := "ok"
+	// Registered before the unlock, so it runs after it.
+	defer func() { s.report("put", outcome) }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -182,6 +213,7 @@ func (s *GeminiSignatureStore) Put(key GeminiSignatureKey, signature string) {
 		if now.Sub(existing.issued) <= s.ttl {
 			if existing.signature != signature {
 				existing.ambiguous = true
+				outcome = "ambiguous"
 			}
 			return
 		}
@@ -200,6 +232,8 @@ func (s *GeminiSignatureStore) Get(key GeminiSignatureKey) (string, bool) {
 	if s == nil || key.CallID == "" {
 		return "", false
 	}
+	outcome := "miss"
+	defer func() { s.report("get", outcome) }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, found := s.entries[key]
@@ -211,8 +245,10 @@ func (s *GeminiSignatureStore) Get(key GeminiSignatureKey) (string, bool) {
 		return "", false
 	}
 	if entry.ambiguous {
+		outcome = "ambiguous"
 		return "", false
 	}
+	outcome = "hit"
 	return entry.signature, true
 }
 
