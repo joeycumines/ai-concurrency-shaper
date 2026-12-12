@@ -219,29 +219,7 @@ func (h *TranscodeHandler) convertRequest(
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
 			return nil, nil, err
 		}
-		var rendered []byte
-		var report ConversionReport
-		switch mapping.UpstreamProtocol {
-		case UpstreamChatCompletions:
-			rendered, report, err = RenderChatRequest(
-				result.Request,
-				context,
-				h.cfg.Mapping.ChatCapabilities,
-			)
-		case UpstreamResponses:
-			rendered, report, err = RenderResponsesRequest(result.Request, context)
-		case UpstreamMessages:
-			rendered, report, err = RenderMessagesRequest(result.Request, context)
-		case UpstreamGemini:
-			rendered, report, err = RenderGeminiRequest(result.Request, context)
-		case UpstreamInteractions:
-			rendered, report, err = RenderInteractionsRequest(result.Request, context)
-		default:
-			return nil, nil, fmt.Errorf(
-				"unsupported upstream protocol %q for responses client",
-				mapping.UpstreamProtocol,
-			)
-		}
+		rendered, report, err := h.renderUpstream(result.Request, context)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -281,27 +259,7 @@ func (h *TranscodeHandler) convertRequest(
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
 			return nil, nil, err
 		}
-		var rendered []byte
-		var report ConversionReport
-		switch mapping.UpstreamProtocol {
-		case UpstreamResponses:
-			rendered, report, err = RenderResponsesRequest(result.Request, context)
-		case UpstreamChatCompletions:
-			rendered, report, err = RenderChatRequest(
-				result.Request,
-				context,
-				h.cfg.Mapping.ChatCapabilities,
-			)
-		case UpstreamGemini:
-			rendered, report, err = RenderGeminiRequest(result.Request, context)
-		case UpstreamInteractions:
-			rendered, report, err = RenderInteractionsRequest(result.Request, context)
-		default:
-			return nil, nil, fmt.Errorf(
-				"unsupported upstream protocol %q for messages client",
-				mapping.UpstreamProtocol,
-			)
-		}
+		rendered, report, err := h.renderUpstream(result.Request, context)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -344,27 +302,7 @@ func (h *TranscodeHandler) convertRequest(
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
 			return nil, nil, err
 		}
-		var rendered []byte
-		var report ConversionReport
-		switch mapping.UpstreamProtocol {
-		case UpstreamChatCompletions:
-			rendered, report, err = RenderChatRequest(
-				result.Request,
-				context,
-				h.cfg.Mapping.ChatCapabilities,
-			)
-		case UpstreamResponses:
-			rendered, report, err = RenderResponsesRequest(result.Request, context)
-		case UpstreamMessages:
-			rendered, report, err = RenderMessagesRequest(result.Request, context)
-		case UpstreamInteractions:
-			rendered, report, err = RenderInteractionsRequest(result.Request, context)
-		default:
-			return nil, nil, fmt.Errorf(
-				"unsupported upstream protocol %q for gemini client",
-				mapping.UpstreamProtocol,
-			)
-		}
+		rendered, report, err := h.renderUpstream(result.Request, context)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -408,20 +346,7 @@ func (h *TranscodeHandler) convertRequest(
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
 			return nil, nil, err
 		}
-		var rendered []byte
-		var report ConversionReport
-		switch mapping.UpstreamProtocol {
-		case UpstreamChatCompletions:
-			rendered, report, err = RenderChatRequest(result.Request, context, h.cfg.Mapping.ChatCapabilities)
-		case UpstreamResponses:
-			rendered, report, err = RenderResponsesRequest(result.Request, context)
-		case UpstreamMessages:
-			rendered, report, err = RenderMessagesRequest(result.Request, context)
-		case UpstreamGemini:
-			rendered, report, err = RenderGeminiRequest(result.Request, context)
-		default:
-			return nil, nil, fmt.Errorf("unsupported upstream protocol %q for interactions client", mapping.UpstreamProtocol)
-		}
+		rendered, report, err := h.renderUpstream(result.Request, context)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -607,6 +532,26 @@ func (h *TranscodeHandler) continuityMappingKey(principal string) string {
 		return h.cfg.ContinuityKey
 	}
 	return h.cfg.ContinuityKey + "\x00" + h.cfg.Continuity.ScopeDigest(principal, h.accountDomain)
+}
+
+// renderUpstream renders the canonical request for the configured upstream
+// dialect. It is the one renderer switch, so a continuation hop re-renders
+// exactly what the first hop rendered.
+func (h *TranscodeHandler) renderUpstream(request CanonicalRequest, context *ExchangeContext) ([]byte, ConversionReport, error) {
+	switch h.cfg.Mapping.UpstreamProtocol {
+	case UpstreamChatCompletions:
+		return RenderChatRequest(request, context, h.cfg.Mapping.ChatCapabilities)
+	case UpstreamResponses:
+		return RenderResponsesRequest(request, context)
+	case UpstreamMessages:
+		return RenderMessagesRequest(request, context)
+	case UpstreamGemini:
+		return RenderGeminiRequest(request, context)
+	case UpstreamInteractions:
+		return RenderInteractionsRequest(request, context)
+	default:
+		return nil, ConversionReport{}, fmt.Errorf("unknown upstream protocol %q", h.cfg.Mapping.UpstreamProtocol)
+	}
 }
 
 // resolveExchangeScope fills the single canonical scope every scoped store
