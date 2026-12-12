@@ -346,6 +346,22 @@ func RenderResponsesRequest(
 				if err := flushContent(); err != nil {
 					return nil, report, err
 				}
+				// A restored server-side compaction item is not a reasoning
+				// item: it goes back as the compaction input the upstream
+				// issued.
+				var probe struct {
+					Type string `json:"type"`
+				}
+				_ = json.Unmarshal(value.Data, &probe)
+				if probe.Type == "compaction" {
+					var item ResponsesCompactionInput
+					if err := json.Unmarshal(value.Data, &item); err != nil {
+						return nil, report, fmt.Errorf("%s: %w", turnPath, errInvalidReasoning)
+					}
+					input = append(input, &item)
+					produced++
+					continue
+				}
 				var item ResponsesReasoningInput
 				if err := json.Unmarshal(value.Data, &item); err != nil {
 					return nil, report, fmt.Errorf("%s: %w", turnPath, errInvalidReasoning)

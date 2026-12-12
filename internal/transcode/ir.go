@@ -207,8 +207,9 @@ type CanonicalStructuredOutput struct {
 // values may only be passed through unchanged to the same protocol or handled
 // through an explicit loss/rejection path.
 type SourceArtifacts struct {
-	ResponsesReasoningItems []json.RawMessage
-	AnthropicThinkingBlocks []json.RawMessage
+	ResponsesReasoningItems  []json.RawMessage
+	ResponsesCompactionItems []json.RawMessage
+	AnthropicThinkingBlocks  []json.RawMessage
 }
 
 // CanonicalThinking is the decoded Anthropic Messages thinking
@@ -477,6 +478,17 @@ func RequirePortableArtifacts(
 		}
 	}
 
+	if len(request.Artifacts.ResponsesCompactionItems) != 0 {
+		if err := report.Lose(
+			policy,
+			FeatureAuthenticatedThinking,
+			"input[]",
+			"Responses compaction items cannot be reproduced in a target request",
+		); err != nil {
+			return err
+		}
+	}
+
 	if len(request.Artifacts.ResponsesReasoningItems) != 0 {
 		if err := report.Lose(
 			policy,
@@ -641,6 +653,16 @@ type CanonicalFunctionResultItem struct {
 }
 
 func (*CanonicalFunctionResultItem) isCanonicalResponseItem() {}
+
+// CanonicalCompactionItem is a server-side compaction artifact: an opaque
+// sealed payload only the upstream that issued it can read back. The exchange
+// seals it into its carrier before the client sees it.
+type CanonicalCompactionItem struct {
+	ID               string
+	EncryptedContent string
+}
+
+func (*CanonicalCompactionItem) isCanonicalResponseItem() {}
 
 // CanonicalReasoningItem is an output reasoning item, passed through
 // unchanged to a Responses target and loss-gated or rejected elsewhere.
@@ -831,6 +853,11 @@ func ValidateCanonicalResponse(response CanonicalResponse) error {
 		case *CanonicalReasoningItem:
 			if len(value.Raw) == 0 || !json.Valid(value.Raw) {
 				return fmt.Errorf("response item %d: reasoning item is not valid JSON", itemIndex)
+			}
+
+		case *CanonicalCompactionItem:
+			if value.EncryptedContent == "" {
+				return fmt.Errorf("response item %d: compaction item has empty encrypted content", itemIndex)
 			}
 
 		default:

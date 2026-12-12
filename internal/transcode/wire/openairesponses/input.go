@@ -637,6 +637,27 @@ func (r *ReasoningInput) Validate() error {
 	return nil
 }
 
+// CompactionInput is a server-side compaction item in the input list: an
+// opaque sealed payload a previous turn produced. The proxy never interprets
+// it; only the upstream that issued it can.
+type CompactionInput struct {
+	ID               string `json:"id,omitempty"`
+	Type             string `json:"type"`
+	EncryptedContent string `json:"encrypted_content"`
+}
+
+func (*CompactionInput) isInputItem() {}
+
+func (c *CompactionInput) Validate() error {
+	if c.Type != "compaction" {
+		return fmt.Errorf("compaction input type = %q", c.Type)
+	}
+	if c.EncryptedContent == "" {
+		return errors.New("compaction input encrypted_content is empty")
+	}
+	return nil
+}
+
 // ItemReferenceInput is an item_reference input item.
 type ItemReferenceInput struct {
 	Type string `json:"type"`
@@ -736,6 +757,9 @@ func DecodeInputItem(data []byte) (InputItem, error) {
 
 	case "function_call_output":
 		item = &FunctionCallOutputInput{}
+
+	case "compaction":
+		item = &CompactionInput{}
 
 	case "reasoning":
 		item = &ReasoningInput{}

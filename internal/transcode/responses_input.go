@@ -84,6 +84,9 @@ type ResponsesReasoningText = openairesponses.ReasoningText
 // ResponsesReasoningInput is a reasoning input item.
 type ResponsesReasoningInput = openairesponses.ReasoningInput
 
+// ResponsesCompactionInput is a server-side compaction input item.
+type ResponsesCompactionInput = openairesponses.CompactionInput
+
 // ResponsesItemReferenceInput is an item_reference input item.
 type ResponsesItemReferenceInput = openairesponses.ItemReferenceInput
 

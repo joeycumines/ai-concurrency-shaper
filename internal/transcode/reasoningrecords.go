@@ -24,6 +24,9 @@ const (
 	// reasoningAnthropicCompaction is a server-side compaction block: an
 	// Anthropic artifact a later turn replays.
 	reasoningAnthropicCompaction reasoningFamily = "anthropic_compaction"
+	// reasoningResponsesCompaction is a server-side compaction item of a
+	// Responses upstream.
+	reasoningResponsesCompaction reasoningFamily = "responses_compaction"
 )
 
 // geminiSignature is the artifact of a signed Gemini part or call.
@@ -127,6 +130,22 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			}
 		}
 		unit.setField(1, tag, raw)
+
+	case reasoningResponsesCompaction:
+		var item struct {
+			ID               string `json:"id"`
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if err := json.Unmarshal(data, &item); err != nil {
+			return unit, fmt.Errorf("responses compaction item: %w", err)
+		}
+		unit.Kind = ReplayResponsesCompaction
+		unit.Anchor.CompactionMode = "server"
+		if item.ID != "" {
+			unit.setField(1, EnvelopeEncodingUTF8, []byte(item.ID))
+		}
+		tag, raw := UnpackOpaqueString(item.EncryptedContent)
+		unit.setField(2, tag, raw)
 
 	case reasoningAnthropicCompaction:
 		var block anthropicmessages.ContentBlock
@@ -294,6 +313,23 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 		}
 		return nil, "", &geminiCallSignature{CallID: unit.Anchor.CallID, Signature: packed}, nil
 
+	case ReplayResponsesCompaction:
+		item := map[string]any{"type": "compaction"}
+		if id, _ := unit.field(1); id != nil {
+			item["id"] = string(id)
+		}
+		encrypted, tag := unit.field(2)
+		if encrypted == nil {
+			return nil, "", nil, errEnvelopeMalformed
+		}
+		packed, packErr := PackOpaqueString(tag, encrypted)
+		if packErr != nil {
+			return nil, "", nil, packErr
+		}
+		item["encrypted_content"] = packed
+		encoded, err := json.Marshal(item)
+		return encoded, reasoningResponsesCompaction, nil, err
+
 	case ReplayAnthropicCompaction:
 		block := map[string]any{"type": "compaction"}
 		if content, _ := unit.field(1); content != nil {
@@ -338,6 +374,43 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 	default:
 		return nil, "", nil, fmt.Errorf("unregistered reasoning record kind %d", unit.Kind)
 	}
+}
+
+// sealCompactionItems replaces every server-side compaction item with this
+// exchange's sealed reasoning carrier, so the client only ever holds the
+// envelope. A seal failure is the authenticated_thinking loss.
+func sealCompactionItems(items []CanonicalResponseItem, context *ExchangeContext, report *ConversionReport) ([]CanonicalResponseItem, error) {
+	out := make([]CanonicalResponseItem, 0, len(items))
+	for _, item := range items {
+		compaction, ok := item.(*CanonicalCompactionItem)
+		if !ok {
+			out = append(out, item)
+			continue
+		}
+		raw, err := json.Marshal(map[string]any{
+			"id":                compaction.ID,
+			"type":              "compaction",
+			"encrypted_content": compaction.EncryptedContent,
+		})
+		if err != nil {
+			return nil, err
+		}
+		token, sealed := context.sealReasoning(reasoningResponsesCompaction, raw)
+		if !sealed {
+			if err := report.Lose(context.lossPolicy(), FeatureAuthenticatedThinking, "output[].compaction",
+				"the provider's compaction item cannot be reproduced for this client"); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		item := sealedReasoningItem(context.IDs.New("rs_"), token)
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &CanonicalReasoningItem{Raw: encoded})
+	}
+	return out, nil
 }
 
 // reasoningItemToken returns the envelope for a Responses reasoning item. An

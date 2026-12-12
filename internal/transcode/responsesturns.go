@@ -170,6 +170,19 @@ func responsesInputToTurns(
 				raw,
 			)
 
+		case *ResponsesCompactionInput:
+			if token := value.EncryptedContent; isReasoningEnvelope(token) {
+				turns = appendAssistantPart(turns, CanonicalReasoning{Token: token})
+				continue
+			}
+			// Compaction state is a source-specific artifact: it may pass
+			// through only to a Responses target.
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return nil, fmt.Errorf("input item %d: %w", i, err)
+			}
+			artifacts.ResponsesCompactionItems = append(artifacts.ResponsesCompactionItems, raw)
+
 		case *ResponsesItemReferenceInput:
 			if err := report.Lose(
 				policy,
