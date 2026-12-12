@@ -200,6 +200,24 @@ func lossScenariosRequestFidelity(t *testing.T) []lossScenario {
 			},
 		},
 		{
+			key:  FeatureResponsesCompactionTrigger,
+			perm: []Feature{FeatureResponsesCompactionTrigger},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				result, _, err := DecodeResponsesRequest(
+					[]byte(`{"model":"m","input":[{"type":"compaction_trigger"}],"stream":false}`), policy)
+				return result.Report, err
+			},
+		},
+		{
+			key:  FeatureResponsesConfigurationUpdate,
+			perm: []Feature{FeatureResponsesConfigurationUpdate},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				result, _, err := DecodeResponsesRequest(
+					[]byte(`{"model":"m","input":[{"type":"configuration_update","reasoning":{"effort":"high"}}],"stream":false}`), policy)
+				return result.Report, err
+			},
+		},
+		{
 			key:  FeatureTopK,
 			perm: []Feature{FeatureTopK},
 			run: func(policy LossPolicy) (ConversionReport, error) {

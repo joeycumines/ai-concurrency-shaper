@@ -260,6 +260,13 @@ const (
 	// with -transcode-allow-loss '!reasoning_principal_mismatch' for
 	// fail-closed cross-tenant rejection.
 	FeatureReasoningPrincipalMismatch Feature = "reasoning_principal_mismatch"
+	// ResponsesCompactionTrigger covers a client's remote-compaction trigger
+	// item, which no other dialect can express. Default-approved so Codex
+	// keeps working against other upstreams.
+	FeatureResponsesCompactionTrigger Feature = "responses_compaction_trigger"
+	// ResponsesConfigurationUpdate covers a mid-conversation reasoning/text
+	// configuration change. Default-approved.
+	FeatureResponsesConfigurationUpdate Feature = "responses_configuration_update"
 	// ProfileRouting is the Note-only key recorded when a profile name
 	// resolves through the profile map: a collapse onto a different tier
 	// than the profile requested, or a fallback to the provider default
@@ -479,6 +486,8 @@ var lossRegistry = []lossEntry{
 	{FeatureAuthenticatedThinking, "provider-authenticated thinking (Anthropic thinking blocks, Responses reasoning items) cannot be reproduced in any target request: the canonical IR records no position for them, so no renderer can put them back, and an approved loss drops them observably while the strict policy refuses"},
 	{FeatureUnsupportedEnvelopeVersion, "a reasoning envelope carries an envelope version this proxy does not know; it is dropped observably (the strict policy refuses, which is the default)"},
 	{FeatureReasoningPrincipalMismatch, "an authentic reasoning envelope was sealed for a different caller; it is dropped for this request only (approved by default, deniable for fail-closed cross-tenant rejection)"},
+	{FeatureResponsesCompactionTrigger, "a Responses compaction trigger has no representation in the target request; the target compacts on its own policy (approved by default so Codex keeps working)"},
+	{FeatureResponsesConfigurationUpdate, "a mid-conversation reasoning/text configuration update cannot be applied by the target request (approved by default)"},
 	{FeatureTopK, "the top_k setting cannot be reproduced in the target"},
 	{FeatureLogprobs, "token log-probabilities in an upstream RESPONSE cannot be reproduced in the target response (the response-side key; replayed log-probabilities on a request are relayed provider metadata and are noted under request_logprobs_replay instead)"},
 	{FeatureResponsesControls, "the Responses envelope controls that are tolerated observably: include and client_metadata are noted, prompt_cache_key is dropped, and user and store are dropped on a target that models neither (Chat renders both), all under this permission, and Responses envelope controls echoed on an upstream response are dropped under this permission; the request-side conversation-state controls (background, max_tool_calls, prompt, safety_identifier, status) remain typed unsupported-feature errors under every policy"},

@@ -535,12 +535,14 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	// A reasoning envelope sealed for another caller is dropped by default so
 	// a zero-config deployment keeps working; deny it for fail-closed
 	// cross-tenant rejection. An unknown envelope version stays strict.
-	transcode.FeatureReasoningPrincipalMismatch: {},
-	transcode.FeatureMidConversationSystem:      {},
-	transcode.FeatureMultipleSystemTurns:        {},
-	transcode.FeatureResponsesControls:          {},
-	transcode.FeatureAnthropicControls:          {},
-	transcode.FeatureRequestCitations:           {},
+	transcode.FeatureReasoningPrincipalMismatch:   {},
+	transcode.FeatureResponsesCompactionTrigger:   {},
+	transcode.FeatureResponsesConfigurationUpdate: {},
+	transcode.FeatureMidConversationSystem:        {},
+	transcode.FeatureMultipleSystemTurns:          {},
+	transcode.FeatureResponsesControls:            {},
+	transcode.FeatureAnthropicControls:            {},
+	transcode.FeatureRequestCitations:             {},
 	// Mid-conversation tool changes are ordinary claude-cli 2.x agentic
 	// traffic (tool_addition / tool_removal inside a role:"system" message
 	// under the inline-tools beta). A chat target cannot reproduce availability

@@ -154,3 +154,29 @@ func TestResponsesContextManagementRejected(t *testing.T) {
 		t.Fatalf("err = %v, want a typed unsupported-feature error naming context_management", err)
 	}
 }
+
+// TestResponsesControlItemsDecodeAsLosses proves a compaction trigger and a
+// configuration update are policy-gated losses under an approving policy and
+// hard refusals under strict, never opaque parse failures.
+func TestResponsesControlItemsDecodeAsLosses(t *testing.T) {
+	body := `{"model":"m","input":[{"type":"compaction_trigger"},` +
+		`{"type":"configuration_update","reasoning":{"effort":"high"}}],"stream":false}`
+	policy := LossPolicy{Allowed: map[Feature]struct{}{
+		FeatureResponsesCompactionTrigger:   {},
+		FeatureResponsesConfigurationUpdate: {},
+	}}
+	result, _, err := DecodeResponsesRequest([]byte(body), policy)
+	if err != nil {
+		t.Fatalf("approved decode: %v", err)
+	}
+	seen := map[Feature]bool{}
+	for _, loss := range result.Report.Losses {
+		seen[loss.Feature] = true
+	}
+	if !seen[FeatureResponsesCompactionTrigger] || !seen[FeatureResponsesConfigurationUpdate] {
+		t.Fatalf("losses = %+v, want both control losses", result.Report.Losses)
+	}
+	if _, _, err := DecodeResponsesRequest([]byte(body), StrictLossPolicy()); err == nil {
+		t.Fatal("the strict policy accepted the control items")
+	}
+}

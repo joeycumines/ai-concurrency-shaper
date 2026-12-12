@@ -84,6 +84,13 @@ type ResponsesReasoningText = openairesponses.ReasoningText
 // ResponsesReasoningInput is a reasoning input item.
 type ResponsesReasoningInput = openairesponses.ReasoningInput
 
+// ResponsesCompactionTriggerInput is the remote-compaction trigger item.
+type ResponsesCompactionTriggerInput = openairesponses.CompactionTriggerInput
+
+// ResponsesConfigurationUpdateInput is a mid-conversation configuration
+// change item.
+type ResponsesConfigurationUpdateInput = openairesponses.ConfigurationUpdateInput
+
 // ResponsesCompactionInput is a server-side compaction input item.
 type ResponsesCompactionInput = openairesponses.CompactionInput
 
