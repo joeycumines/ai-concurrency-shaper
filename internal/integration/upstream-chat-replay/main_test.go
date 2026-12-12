@@ -402,3 +402,52 @@ func TestInteractionsChatReasoningReplay(t *testing.T) {
 		})
 	}
 }
+
+// messagesEnvelope returns the first sealed envelope signature in a Messages
+// reply.
+func messagesEnvelope(t *testing.T, body string) string {
+	t.Helper()
+	for _, signature := range thinkingSignatures(t, body) {
+		if strings.HasPrefix(signature, "YWNzLWVudmVsb3Bl") {
+			return signature
+		}
+	}
+	return ""
+}
+
+// TestChatBackendSwitchDropsForeignRecord proves a record sealed by one
+// upstream account is not replayed to another mount with the same mode, while
+// its own backend still restores it.
+func TestChatBackendSwitchDropsForeignRecord(t *testing.T) {
+	status, body := post(t, "http://shaper:8080/replay-content/v1/messages",
+		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelope := messagesEnvelope(t, body)
+	if envelope == "" {
+		t.Fatalf("turn 1 returned no envelope: %s", body)
+	}
+	replay := `{"model":"m","max_tokens":64,"messages":[` +
+		`{"role":"user","content":"hi"},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + envelope + `"}]},` +
+		`{"role":"user","content":"again"}]}`
+
+	// The same mode on another upstream account drops the record.
+	status, body = post(t, "http://shaper:8080/replay-content-b/v1/messages", replay)
+	if status != http.StatusOK {
+		t.Fatalf("cross-backend turn: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-content-b/v1/chat/completions"); strings.Contains(sent, "reasoning_content") {
+		t.Fatalf("a foreign record reached the second backend: %.800s", sent)
+	}
+
+	// Its own backend still restores it.
+	status, body = post(t, "http://shaper:8080/replay-content/v1/messages", replay)
+	if status != http.StatusOK {
+		t.Fatalf("own-backend turn: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-content/v1/chat/completions"); !strings.Contains(sent, "reasoning_content") {
+		t.Fatalf("the record was not restored by its own backend: %.800s", sent)
+	}
+}
