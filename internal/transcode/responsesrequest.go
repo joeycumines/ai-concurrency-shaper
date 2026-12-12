@@ -450,6 +450,20 @@ func phaseOf(phase string) Optional[string] {
 	return Optional[string]{Value: phase, Set: phase != ""}
 }
 
+// restoredMessagePhase recognizes a sealed message-phase record restored from
+// a client carrier: it is metadata for the Responses target, never a reasoning
+// block another target may emit.
+func restoredMessagePhase(data []byte) (string, bool) {
+	var record struct {
+		Ordinal *int   `json:"ordinal"`
+		Phase   string `json:"phase"`
+	}
+	if json.Unmarshal(data, &record) != nil || record.Ordinal == nil {
+		return "", false
+	}
+	return record.Phase, true
+}
+
 // loseTurnPhase records the message phase a target cannot reproduce. The
 // Responses target reproduces it and never calls this.
 func loseTurnPhase(

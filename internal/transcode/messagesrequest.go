@@ -424,6 +424,14 @@ func messagesTurn(turn CanonicalTurn, path string, replay namespaceReplayResolve
 			continue
 
 		case CanonicalReasoning:
+			if _, ok := restoredMessagePhase(value.Data); ok {
+				// A sealed message phase is Responses metadata: it is never
+				// emitted as a thinking block (which would break the run).
+				if err := loseTurnPhase(replay.policy, replay.report, turn, partPath); err != nil {
+					return anthropicmessages.Message{}, err
+				}
+				continue
+			}
 			var block anthropicmessages.ContentBlock
 			if err := json.Unmarshal(value.Data, &block); err != nil {
 				return anthropicmessages.Message{}, fmt.Errorf("%s: %w", partPath, errInvalidReasoning)

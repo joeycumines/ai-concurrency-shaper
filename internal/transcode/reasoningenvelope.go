@@ -733,9 +733,20 @@ func applyThinkingCascade(
 				lastRetained = i
 			}
 		}
+		// The upstream requires ONE unbroken thinking run. A gap exists
+		// whenever a later thinking run is retained after an assistant message
+		// that carried no thinking (or after a dropped block): either shape
+		// makes the strict upstream reject the whole request.
 		cut := -1
 		for i, run := range runs {
-			if run.dropped && i < lastRetained {
+			if i >= lastRetained {
+				continue
+			}
+			if run.dropped {
+				cut = i
+				continue
+			}
+			if run.outputIndex >= 0 && !run.carrier && turns[run.outputIndex].Role == CanonicalAssistant {
 				cut = i
 			}
 		}

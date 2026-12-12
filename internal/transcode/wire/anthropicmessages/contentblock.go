@@ -464,8 +464,11 @@ func (b ContentBlock) Validate() error {
 			return errors.New("tool_result block has no content")
 		}
 	case ContentBlockTypeThinking:
-		if b.Thinking == nil || b.Signature == nil {
-			return errors.New("thinking block requires thinking and signature")
+		// The signature is optional: open-weights gateways running an
+		// Anthropic-compatible API emit thinking without one. The exchange
+		// decides what an unsigned artifact can be replayed to.
+		if b.Thinking == nil {
+			return errors.New("thinking block requires thinking")
 		}
 	case ContentBlockTypeRedactedThinking:
 		if b.Data == nil {

@@ -201,6 +201,14 @@ func RenderGeminiRequest(
 				// request.Artifacts).
 				continue
 			case CanonicalReasoning:
+				if _, ok := restoredMessagePhase(p.Data); ok {
+					// A sealed message phase is Responses metadata, never a
+					// signed Gemini part.
+					if err := loseTurnPhase(policy, &report, turn, path); err != nil {
+						return nil, report, err
+					}
+					continue
+				}
 				var signed geminiSignature
 				if err := json.Unmarshal(p.Data, &signed); err != nil {
 					return nil, report, fmt.Errorf("%s: %w", path, errInvalidReasoning)

@@ -152,6 +152,14 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 				continue // the proxy's own; a real one was refused by validation
 			case CanonicalReasoning:
 				flush()
+				if _, ok := restoredMessagePhase(p.Data); ok {
+					// A sealed message phase is Responses metadata, never a
+					// thought step.
+					if err := loseTurnPhase(policy, report, turn, path); err != nil {
+						return nil, err
+					}
+					continue
+				}
 				var step geminiinteractions.Step
 				if err := json.Unmarshal(p.Data, &step); err != nil {
 					return nil, fmt.Errorf("%s: %w", path, errInvalidReasoning)

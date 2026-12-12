@@ -91,14 +91,18 @@ func TestContentBlockValidateArms(t *testing.T) {
 	if err := (ContentBlock{Type: ContentBlockTypeToolResult, ToolUseID: &toolUseID}).Validate(); err == nil {
 		t.Fatal("content-less tool_result accepted")
 	}
-	// thinking requires thinking and signature; redacted_thinking requires
-	// data — both preserved byte-exact, never synthesized.
+	// thinking requires the thinking text; its signature is optional (the
+	// open-weights gateway shape). redacted_thinking requires data. Both are
+	// preserved byte-exact, never synthesized.
 	thinking, signature := "t", "sig"
 	if err := (ContentBlock{Type: ContentBlockTypeThinking, Thinking: &thinking, Signature: &signature}).Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if err := (ContentBlock{Type: ContentBlockTypeThinking, Thinking: &thinking}).Validate(); err == nil {
-		t.Fatal("signature-less thinking accepted")
+	if err := (ContentBlock{Type: ContentBlockTypeThinking, Thinking: &thinking}).Validate(); err != nil {
+		t.Fatalf("unsigned thinking refused: %v", err)
+	}
+	if err := (ContentBlock{Type: ContentBlockTypeThinking, Signature: &signature}).Validate(); err == nil {
+		t.Fatal("text-less thinking accepted")
 	}
 	data := "redacted"
 	if err := (ContentBlock{Type: ContentBlockTypeRedactedThinking, Data: &data}).Validate(); err != nil {

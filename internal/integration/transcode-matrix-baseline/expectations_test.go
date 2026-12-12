@@ -82,11 +82,11 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S5, cell: "messages->chat", profile: "chat-openrouter-details@main", stream: false}:               {status: 200},
 	{scenario: S5, cell: "messages->chat", profile: "chat-openrouter-details@main", stream: true}:                {status: 200},
 	{scenario: S3, cell: "responses->messages", profile: "anthropic-fable-strict@t3", stream: false}:             {status: 400},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-fable-strict@t1", stream: true}:              {status: 200, errorEvent: true},
+	{scenario: S3, cell: "responses->messages", profile: "anthropic-fable-strict@t1", stream: true}:              {status: 200, errorEvent: false, identityLost: false},
 	{scenario: S3, cell: "responses->messages", profile: "anthropic-cohort-warn@t3", stream: false}:              {status: 400},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-cohort-warn@t1", stream: true}:               {status: 200, errorEvent: true},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: false}:             {status: 502},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: true}:              {status: 200, errorEvent: true},
+	{scenario: S3, cell: "responses->messages", profile: "anthropic-cohort-warn@t1", stream: true}:               {status: 200, errorEvent: false, identityLost: false},
+	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: false}:             {status: 200, errorEvent: false, identityLost: false},
+	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: true}:              {status: 200, errorEvent: false, identityLost: false},
 	{scenario: S5, cell: "responses->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:    {status: 400},
 	{scenario: S5, cell: "responses->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                 {status: 400},
 	{scenario: S2, cell: "responses->interactions", profile: "gemini-interactions-cloud@t1", stream: false}:      {status: 502},
@@ -98,7 +98,7 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S2, cell: "responses->chat", profile: "chat-gemini-openai-compat@t2", stream: true}:               {status: 400},
 	{scenario: S2, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: false}:                {status: 400},
 	{scenario: S2, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: true}:                 {status: 400},
-	{scenario: S3, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: true}:                 {status: 200, errorEvent: true},
+	{scenario: S3, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: true}:                 {status: 200, errorEvent: false, identityLost: false},
 	{scenario: S2, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t1", stream: false}:        {status: 400},
 	{scenario: S3, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t2", stream: false}:        {status: 400},
 	{scenario: S2, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t1", stream: true}:         {status: 400},
@@ -172,6 +172,19 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S5, cell: "interactions->chat", profile: "chat-llamacpp-quirks@carrier", stream: true}:                {carrierStatus: 200, carrierErrorEvent: true},
 	{scenario: S5, cell: "interactions->chat", profile: "chat-openrouter-details@carrier", stream: false}:            {carrierStatus: 502},
 	{scenario: S5, cell: "interactions->chat", profile: "chat-openrouter-details@carrier", stream: true}:             {carrierStatus: 200, carrierErrorEvent: true},
+	// The strict Messages upstream rejects a replayed history with two thinking
+	// runs (one unbroken run required), and pruning the older run invalidates the
+	// newer signature because it binds the whole preceding prefix. The upstream's
+	// own 400 is relayed; the cascade options are prune-prefix (default),
+	// drop-all, and none.
+	{scenario: S5, cell: "responses->messages", profile: "anthropic-fable-strict@main", stream: true}: {status: 400},
+	{scenario: S5, cell: "responses->messages", profile: "anthropic-cohort-warn@main", stream: true}:  {status: 400},
+	{scenario: S5, cell: "responses->messages", profile: "anthropic-oss-unsigned@main", stream: true}: {status: 400},
+	{scenario: S3, cell: "responses->messages", profile: "anthropic-fable-strict@t3", stream: true}:   {status: 400},
+	{scenario: S3, cell: "responses->messages", profile: "anthropic-cohort-warn@t3", stream: true}:    {status: 400},
+	// The unsigned thinking block now crosses, so this carrier stream completes
+	// cleanly instead of ending in a dialect error event.
+	{scenario: S5, cell: "gemini->messages", profile: "anthropic-fable-strict@main", stream: true}: {status: 200},
 }
 
 // scenarioDefaults is each scenario's default expected outcome.

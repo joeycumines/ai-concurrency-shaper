@@ -205,6 +205,9 @@ services:
       - "http://upstream:18080/p/responses-azure-stateless"
       - "-prefix"
       - "/responses-azure-stateless"
+      # This profile rejects a replayed reasoning id, so the id policy omits it.
+      - "-transcode-responses-reasoning-id-policy"
+      - "omit"
       - "-concurrency"
       - "1"
       - "-cb-threshold"

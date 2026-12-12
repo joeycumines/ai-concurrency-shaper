@@ -428,6 +428,20 @@ func canonicalAssistantTurnToChatMessage(
 			// request.Artifacts).
 			continue
 
+		case CanonicalReasoning:
+			if _, ok := restoredMessagePhase(value.Data); ok {
+				if err := replay.report.Lose(replay.policy, FeatureOutputPhase, fmt.Sprintf("%s.parts[%d]", turnPath, i),
+					"the message phase cannot be reproduced in this target dialect"); err != nil {
+					return ChatMessage{}, err
+				}
+				continue
+			}
+			return ChatMessage{}, &UnrepresentableError{
+				Protocol: "chat",
+				Path:     fmt.Sprintf("%s.parts[%d]", turnPath, i),
+				Detail:   "reasoning artifacts cannot be rendered to a chat target",
+			}
+
 		case CanonicalFunctionCall:
 			callID := value.CallID
 			name, err := replay.wireName(value, fmt.Sprintf("%s.parts[%d]", turnPath, i))
