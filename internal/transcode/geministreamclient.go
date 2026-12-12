@@ -311,6 +311,9 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 		}
 		return nil, nil
 	case ResponseCompletedEvent:
+		if err := noteUpstreamTransformations(s.ctx, &s.report, TransformationDialectResponses, "response.completed.input_transformations", value.Response.InputTransformations); err != nil {
+			return nil, err
+		}
 		return s.terminalChunk(value.Response, "completed")
 	case ResponseIncompleteEvent:
 		return s.terminalChunk(value.Response, "incomplete")

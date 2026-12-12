@@ -385,6 +385,9 @@ func (s *anthropicResponsesStreamState) convertEvent(
 		return nil, nil
 
 	case ResponseCompletedEvent:
+		if err := noteUpstreamTransformations(s.ctx, &s.report, TransformationDialectResponses, "response.completed.input_transformations", value.Response.InputTransformations); err != nil {
+			return nil, err
+		}
 		return s.completed(value.Response)
 
 	case ResponseIncompleteEvent:
