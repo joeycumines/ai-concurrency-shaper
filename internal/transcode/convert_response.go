@@ -180,6 +180,9 @@ func RenderResponsesResponse(
 	if err := ValidateCanonicalResponse(response); err != nil {
 		return nil, ConversionReport{}, err
 	}
+	if err := refuseContinuation("responses", response.ContinuationToken); err != nil {
+		return nil, ConversionReport{}, err
+	}
 	if context == nil || context.IDs == nil {
 		return nil, ConversionReport{}, errors.New("render responses response requires an exchange context")
 	}

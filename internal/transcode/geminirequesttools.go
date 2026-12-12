@@ -402,7 +402,9 @@ func (d *geminiDecoder) requestControls(req geminigeneratecontent.GenerateConten
 		return fmt.Errorf("cachedContent is not supported")
 	}
 	if req.ContinuationToken != nil {
-		return fmt.Errorf("continuationToken is not supported")
+		// A continuation handle is opaque state of the upstream that issued
+		// it; it is carried and only forwarded to a matching upstream.
+		out.ContinuationToken = *req.ContinuationToken
 	}
 	for _, control := range []struct {
 		name    string

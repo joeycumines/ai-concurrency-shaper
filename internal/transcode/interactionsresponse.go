@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminiinteractions"
 )
@@ -321,6 +322,9 @@ func RenderInteractionsResponse(response CanonicalResponse, context *ExchangeCon
 	}
 	out.Status = interactionsStatus(finish, out.Steps)
 	out.Usage = renderInteractionsUsage(usage)
+	if response.ContinuationToken != "" {
+		out.ContinuationToken = geminiinteractions.Raw(strconv.Quote(response.ContinuationToken))
+	}
 	body, err := json.Marshal(out)
 	return body, report, err
 }

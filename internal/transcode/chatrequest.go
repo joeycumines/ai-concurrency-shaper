@@ -6,6 +6,7 @@ import (
 	"fmt"
 )
 
+// RenderChatRequest renders a canonical request for a chat upstream.
 func RenderChatRequest(
 	request CanonicalRequest,
 	context *ExchangeContext,

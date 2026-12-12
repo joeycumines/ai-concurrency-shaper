@@ -19,6 +19,11 @@ func RenderResponsesRequest(
 	request CanonicalRequest,
 	context *ExchangeContext,
 ) ([]byte, ConversionReport, error) {
+	if request.ContinuationToken != "" {
+		return nil, ConversionReport{}, &UnsupportedFeatureError{
+			Protocol: "responses", Path: "continuation_token", Feature: "continuation_token",
+		}
+	}
 	var report ConversionReport
 	if err := ValidateCanonicalRequest(request); err != nil {
 		return nil, report, err

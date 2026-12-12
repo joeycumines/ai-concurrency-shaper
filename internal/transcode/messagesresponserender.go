@@ -12,11 +12,27 @@ import (
 // stop reason; function calls become tool_use blocks. Responses reasoning
 // items cannot cross into Messages and are an approved loss or a rejection
 // per the exchange loss policy.
+// refuseContinuation refuses a carried continuation handle for a client that
+// cannot represent it.
+func refuseContinuation(protocol, token string) error {
+	if token == "" {
+		return nil
+	}
+	return &UnrepresentableError{
+		Protocol: protocol,
+		Path:     "continuation_token",
+		Detail:   "a continuation token cannot be represented in the target dialect",
+	}
+}
+
 func RenderMessagesResponse(
 	response CanonicalResponse,
 	context *ExchangeContext,
 ) ([]byte, ConversionReport, error) {
 	var report ConversionReport
+	if err := refuseContinuation("messages", response.ContinuationToken); err != nil {
+		return nil, report, err
+	}
 	if err := ValidateCanonicalResponse(response); err != nil {
 		return nil, report, err
 	}

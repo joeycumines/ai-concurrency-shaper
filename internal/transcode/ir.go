@@ -241,6 +241,9 @@ type CanonicalThinking struct {
 // CanonicalRequest is the decoded request in canonical form.
 type CanonicalRequest struct {
 	ClientModel string
+	// ContinuationToken is the upstream's conversation-continuation handle,
+	// meaningful only to the upstream that issued it.
+	ContinuationToken string
 
 	Turns []CanonicalTurn
 	Tools []CanonicalTool
@@ -729,8 +732,11 @@ type ResponseSourceArtifacts struct {
 // reasoning) whose boundaries and identities are preserved until the target
 // renderer.
 type CanonicalResponse struct {
-	ID    string
-	Model string
+	// ContinuationToken is the upstream's continuation handle, forwarded only
+	// to a client of the same family that issued it.
+	ContinuationToken string
+	ID                string
+	Model             string
 	// CreatedAt is float64 end-to-end: the Responses contract's created_at
 	// is a float64 and fractional timestamps must survive decoding, stream
 	// identity pinning, and rendering without truncation. Chat's integer

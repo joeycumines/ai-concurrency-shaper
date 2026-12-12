@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminiinteractions"
@@ -48,6 +49,10 @@ func RenderInteractionsRequest(request CanonicalRequest, context *ExchangeContex
 		Input:  input,
 		Store:  new(false),
 		Stream: new(request.Stream),
+	}
+	if request.ContinuationToken != "" {
+		// Opaque upstream state, forwarded unchanged as the wire's raw member.
+		out.ContinuationToken = geminiinteractions.Raw(strconv.Quote(request.ContinuationToken))
 	}
 	if context != nil && context.UpstreamModel != "" {
 		out.Model = context.UpstreamModel

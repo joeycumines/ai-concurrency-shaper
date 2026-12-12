@@ -229,11 +229,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 			}
 		}
 		if candidate.ContinuationToken != nil && *candidate.ContinuationToken != "" {
-			return CanonicalResponse{}, report, &UnrepresentableError{
-				Protocol: string(UpstreamGemini),
-				Path:     "candidates[].continuationToken",
-				Detail:   "a continuation token cannot be represented in the target dialect",
-			}
+			// Opaque upstream state: carried, and forwarded only to a client of
+			// the family that issued it (the renderers decide).
+			response.ContinuationToken = *candidate.ContinuationToken
 		}
 	}
 	if resp.ModelStatus != nil {

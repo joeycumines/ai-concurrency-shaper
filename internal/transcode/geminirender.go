@@ -97,6 +97,8 @@ type geminiRenderGenerationConfig struct {
 
 // geminiRenderRequest is the rendered GenerateContent request body.
 type geminiRenderRequest struct {
+	// ContinuationToken is opaque upstream state, forwarded unchanged.
+	ContinuationToken *string                       `json:"continuationToken,omitempty"`
 	SystemInstruction *geminiRenderContent          `json:"systemInstruction,omitempty"`
 	Contents          []geminiRenderContent         `json:"contents"`
 	Tools             []geminiRenderTool            `json:"tools,omitempty"`
@@ -131,6 +133,10 @@ func RenderGeminiRequest(
 	}
 
 	out := geminiRenderRequest{}
+	if request.ContinuationToken != "" {
+		token := request.ContinuationToken
+		out.ContinuationToken = &token
+	}
 
 	systemParts, err := geminiSystemParts(request, policy, &report)
 	if err != nil {

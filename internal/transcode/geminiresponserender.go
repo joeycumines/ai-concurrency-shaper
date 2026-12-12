@@ -19,6 +19,8 @@ type geminiCandidate struct {
 	Content      geminiContent `json:"content"`
 	FinishReason string        `json:"finishReason,omitempty"`
 	Index        int           `json:"index"`
+	// ContinuationToken is opaque upstream state forwarded to this client.
+	ContinuationToken *string `json:"continuationToken,omitempty"`
 }
 
 type geminiContent struct {
@@ -91,12 +93,17 @@ func RenderGeminiResponse(
 		return nil, report, err
 	}
 
+	candidate := geminiCandidate{
+		Content:      geminiContent{Role: "model", Parts: parts},
+		FinishReason: finishReason,
+		Index:        0,
+	}
+	if response.ContinuationToken != "" {
+		token := response.ContinuationToken
+		candidate.ContinuationToken = &token
+	}
 	out := geminiResponse{
-		Candidates: []geminiCandidate{{
-			Content:      geminiContent{Role: "model", Parts: parts},
-			FinishReason: finishReason,
-			Index:        0,
-		}},
+		Candidates:    []geminiCandidate{candidate},
 		UsageMetadata: usage,
 		ModelVersion:  requestedClientModelAlias(response, context),
 		ResponseID:    context.IDs.New("resp_"),
