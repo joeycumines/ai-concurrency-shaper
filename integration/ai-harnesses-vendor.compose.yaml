@@ -107,6 +107,10 @@ services:
       - "http://upstream:18080/p/anthropic-fable-strict"
       - "-prefix"
       - "/claude-code-messages"
+      # The upstream verifies that block_binding arrives with its beta, and
+      # that any beta the CLI sent survives the merge.
+      - "-transcode-anthropic-thinking-block-binding"
+      - "drop_block"
       - "-concurrency"
       - "1"
       - "-queue-timeout"
