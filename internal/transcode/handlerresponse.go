@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // jsonResponse converts a non-streaming upstream response back to the client
@@ -50,7 +51,14 @@ func (h *TranscodeHandler) jsonResponse(
 		return
 	}
 
-	converted, provenance, err := h.convertResponse(r, body, context)
+	// The body is fully read: close it before a continuation hop dials again.
+	resp.Body.Close()
+	converted, provenance, err := h.convertResponseFollowing(r, body, context, func(token string) ([]byte, error) {
+		return h.fetchContinuation(w, r, context, token, limit)
+	})
+	if errors.Is(err, errContinuationHopReported) {
+		return
+	}
 	if err != nil {
 		apiErr := CanonicalAPIError{
 			Status:  http.StatusBadGateway,
@@ -139,6 +147,154 @@ func (h *TranscodeHandler) jsonResponse(
 	}
 }
 
+// errContinuationHopReported marks a hop whose own upstream error was already
+// rendered to the client.
+var errContinuationHopReported = errors.New("continuation hop error reported")
+
+// continuationFetcher fetches the next hop's body for a continuation token.
+type continuationFetcher func(token string) ([]byte, error)
+
+// noteContinuationHop publishes one hop outcome.
+func (c *ExchangeContext) noteContinuationHop(outcome string) {
+	if c == nil || c.continuationObserved == nil {
+		return
+	}
+	c.continuationObserved(c.ContinuationDialect, outcome)
+}
+
+// mergeContinuation folds one hop into the accumulated reply: items append in
+// order, the prompt usage stays from the first hop, and generated usage sums.
+func mergeContinuation(accumulated, hop CanonicalResponse) CanonicalResponse {
+	merged := accumulated
+	merged.Items = append(append([]CanonicalResponseItem(nil), accumulated.Items...), hop.Items...)
+	merged.Status = hop.Status
+	merged.Stop = hop.Stop
+	merged.IncompleteReason = hop.IncompleteReason
+	merged.ContinuationToken = hop.ContinuationToken
+	merged.Usage.OutputTokens += hop.Usage.OutputTokens
+	merged.Usage.ReasoningTokens += hop.Usage.ReasoningTokens
+	merged.Usage.TotalTokens += hop.Usage.TotalTokens
+	merged.Usage.OutputKnown = accumulated.Usage.OutputKnown || hop.Usage.OutputKnown
+	merged.Usage.ReasoningKnown = accumulated.Usage.ReasoningKnown || hop.Usage.ReasoningKnown
+	merged.Usage.TotalKnown = accumulated.Usage.TotalKnown || hop.Usage.TotalKnown
+	return merged
+}
+
+// convertResponseFollowing decodes the reply, follows the continuation hops the
+// operator allowed, and renders the merged response once.
+func (h *TranscodeHandler) convertResponseFollowing(
+	r *http.Request,
+	body []byte,
+	context *ExchangeContext,
+	fetch continuationFetcher,
+) ([]byte, ExchangeProvenance, error) {
+	response, decodeReport, err := h.decodeUpstreamResponse(body, context)
+	if err != nil {
+		return nil, conversionProvenance(err), err
+	}
+	for hops := 0; response.ContinuationToken != ""; hops++ {
+		if !h.cfg.Mapping.AutoContinue || fetch == nil || context == nil || context.CanonicalRequest == nil {
+			break
+		}
+		if hops >= h.cfg.Mapping.MaxContinuations {
+			context.noteContinuationHop("hop_limit")
+			break
+		}
+		if r.Context().Err() != nil {
+			context.noteContinuationHop("client_canceled")
+			break
+		}
+		hopBody, fetchErr := fetch(response.ContinuationToken)
+		if fetchErr != nil {
+			if errors.Is(fetchErr, errContinuationHopReported) {
+				return nil, ProvenanceUpstreamHTTP, fetchErr
+			}
+			context.noteContinuationHop("upstream_error")
+			return nil, ProvenanceUpstreamTransportError, fetchErr
+		}
+		hopResponse, hopReport, decodeErr := h.decodeUpstreamResponse(hopBody, context)
+		if decodeErr != nil {
+			return nil, conversionProvenance(decodeErr), decodeErr
+		}
+		decodeReport.Losses = append(decodeReport.Losses, hopReport.Losses...)
+		response = mergeContinuation(response, hopResponse)
+		context.noteContinuationHop("completed")
+	}
+	response.Items, err = sealCompactionItems(response.Items, context, &decodeReport)
+	if err != nil {
+		return nil, conversionProvenance(err), err
+	}
+	response.Items, err = sealMessagePhases(response.Items, context, &decodeReport)
+	if err != nil {
+		return nil, conversionProvenance(err), err
+	}
+	converted, report, err := h.renderClientResponse(response, context)
+	if err != nil {
+		return nil, conversionProvenance(err), err
+	}
+	// Retain the thought signatures a Gemini upstream attached to its function
+	// calls, so a later turn replays them.
+	h.storeGeminiCallSignatures(context, response)
+	if h.cfg.Mapping.ClientProtocol == ClientResponses || h.cfg.Mapping.ClientProtocol == ClientInteractions {
+		h.recordContinuityFromEnvelope(r, context, response, converted)
+	}
+	report.Losses = append(report.Losses, decodeReport.Losses...)
+	h.logConversionReport(report, r, "response")
+	return converted, ProvenanceLocalResponseConversionError, nil
+}
+
+// fetchContinuation performs one continuation hop: re-render with the token,
+// re-authenticate, and read the next body. A non-2xx hop renders its own error
+// and reports errContinuationHopReported.
+func (h *TranscodeHandler) fetchContinuation(
+	w http.ResponseWriter,
+	r *http.Request,
+	context *ExchangeContext,
+	token string,
+	limit int64,
+) ([]byte, error) {
+	request := *context.CanonicalRequest
+	request.ContinuationToken = token
+	body, _, err := h.renderUpstream(request, context)
+	if err != nil {
+		return nil, err
+	}
+	outReq, err := h.buildUpstreamRequest(r, body, context)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := h.roundTrip(outReq)
+	receivedAt := time.Now()
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		apiErr, readErr := ReadCanonicalUpstreamError(resp, h.cfg.Mapping.UpstreamProtocol, h.cfg.BodyLimits.ErrorResponseBytes)
+		if readErr != nil {
+			apiErr = CanonicalAPIError{
+				Status:  resp.StatusCode,
+				Type:    "api_error",
+				Code:    codeForStatus(resp.StatusCode),
+				Message: "read upstream error body: " + readErr.Error(),
+			}
+		}
+		h.writeUpstreamHTTPError(r, w, resp, receivedAt, apiErr)
+		return nil, errContinuationHopReported
+	}
+	hopBody, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(hopBody)) > limit {
+		return nil, errors.New("continuation hop body exceeds the configured limit")
+	}
+	return hopBody, nil
+}
+
 // conversionProvenance classifies a response-conversion error: corrupt
 // upstream wire data (UpstreamWireError) is an upstream body failure; valid
 // source features the transcoder does not support (UnsupportedFeatureError),
@@ -177,35 +333,7 @@ func (h *TranscodeHandler) convertResponse(
 	body []byte,
 	context *ExchangeContext,
 ) ([]byte, ExchangeProvenance, error) {
-	response, decodeReport, err := h.decodeUpstreamResponse(body, context)
-	if err != nil {
-		return nil, conversionProvenance(err), err
-	}
-	response.Items, err = sealCompactionItems(response.Items, context, &decodeReport)
-	if err != nil {
-		return nil, conversionProvenance(err), err
-	}
-	response.Items, err = sealMessagePhases(response.Items, context, &decodeReport)
-	if err != nil {
-		return nil, conversionProvenance(err), err
-	}
-	converted, report, err := h.renderClientResponse(response, context)
-	if err != nil {
-		return nil, conversionProvenance(err), err
-	}
-	// Retain the thought signatures a Gemini upstream attached to its function
-	// calls, so a later turn replays them.
-	h.storeGeminiCallSignatures(context, response)
-	if h.cfg.Mapping.ClientProtocol == ClientResponses || h.cfg.Mapping.ClientProtocol == ClientInteractions {
-		// Opt-in continuity: retain the conversation that produced the emitted
-		// id, which is minted inside the render and read back from its bytes.
-		h.recordContinuityFromEnvelope(r, context, response, converted)
-	}
-	// What the decode lost is part of the same exchange log as what the render
-	// lost.
-	report.Losses = append(report.Losses, decodeReport.Losses...)
-	h.logConversionReport(report, r, "response")
-	return converted, ProvenanceLocalResponseConversionError, nil
+	return h.convertResponseFollowing(r, body, context, nil)
 }
 
 // decodeUpstreamResponse decodes a reply of the mapping's upstream dialect.

@@ -401,6 +401,13 @@ type ExchangeContext struct {
 	// transformationObserved, when set, receives one event per upstream
 	// reasoning transformation.
 	transformationObserved func(dialect, reason string)
+	// CanonicalRequest is the decoded request of this exchange, retained so a
+	// continuation hop re-renders the same request with the next token.
+	CanonicalRequest *CanonicalRequest
+	// ContinuationDialect labels the hop metric with the upstream dialect.
+	ContinuationDialect string
+	// continuationObserved, when set, receives one event per continuation hop.
+	continuationObserved func(dialect, outcome string)
 	// GeminiSignaturePlaceholder is the literal sent when a function call has
 	// no stored thought signature (empty selects the documented default).
 	GeminiSignaturePlaceholder string

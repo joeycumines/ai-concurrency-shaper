@@ -119,6 +119,8 @@ type Collector struct {
 	transformations map[string]int64
 	// signatureOps counts Gemini signature-store operations.
 	signatureOps map[string]int64
+	// continuationHops counts auto-continuation hops.
+	continuationHops map[string]int64
 
 	// Envelope operations by {op,outcome}, rejections by reason, native
 	// scrubs by kind, and one bytes histogram per op. envelopeMu guards all
@@ -312,6 +314,20 @@ func (c *Collector) IncGeminiSignatureStoreOperation(op, outcome string) {
 		c.signatureOps = make(map[string]int64)
 	}
 	c.signatureOps[op+"\x00"+outcome]++
+	c.envelopeMu.Unlock()
+}
+
+// IncContinuationHop records one continuation hop outcome (completed,
+// hop_limit, upstream_error, client_canceled) by upstream dialect.
+func (c *Collector) IncContinuationHop(dialect, outcome string) {
+	if dialect == "" || outcome == "" {
+		return
+	}
+	c.envelopeMu.Lock()
+	if c.continuationHops == nil {
+		c.continuationHops = make(map[string]int64)
+	}
+	c.continuationHops[dialect+"\x00"+outcome]++
 	c.envelopeMu.Unlock()
 }
 
@@ -687,6 +703,7 @@ func (c *Collector) Reset() {
 	c.envelopeBytes = nil
 	c.transformations = nil
 	c.signatureOps = nil
+	c.continuationHops = nil
 	c.envelopeMu.Unlock()
 	c.principalMu.Lock()
 	c.principalAuthRejections = nil
@@ -770,6 +787,10 @@ func (c *Collector) Snapshot() Snapshot {
 	if len(c.signatureOps) > 0 {
 		s.GeminiSignatureOperations = make(map[string]int64, len(c.signatureOps))
 		maps.Copy(s.GeminiSignatureOperations, c.signatureOps)
+	}
+	if len(c.continuationHops) > 0 {
+		s.ContinuationHops = make(map[string]int64, len(c.continuationHops))
+		maps.Copy(s.ContinuationHops, c.continuationHops)
 	}
 	if len(c.envelopeBytes) > 0 {
 		s.EnvelopeBytes = make(map[string]*EnvelopeByteHistogram, len(c.envelopeBytes))
@@ -874,6 +895,8 @@ type Snapshot struct {
 	// GeminiSignatureOperations counts signature-store operations, keyed as
 	// "op\x00outcome".
 	GeminiSignatureOperations map[string]int64
+	// ContinuationHops counts continuation hops, keyed as "dialect\x00outcome".
+	ContinuationHops map[string]int64
 }
 
 // CBStats is a snapshot of circuit breaker state for the TUI.

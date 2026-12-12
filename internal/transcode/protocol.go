@@ -278,6 +278,10 @@ type Mapping struct {
 	// axis for a dynamic source so the axis tracks the source, not a value.
 	ReasoningAccountSourceSpec string
 
+	// AutoContinue follows the upstream's continuation hops automatically and
+	// MaxContinuations bounds them (0 with AutoContinue follows the default).
+	AutoContinue     bool
+	MaxContinuations int
 	// GeminiSignaturePlaceholder is the -transcode-gemini-signature-placeholder
 	// value (empty selects the documented default).
 	GeminiSignaturePlaceholder string

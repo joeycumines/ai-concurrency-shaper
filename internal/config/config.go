@@ -296,6 +296,10 @@ type Provider struct {
 	// TranscodeGeminiSignaturePlaceholder is the literal sent for a Gemini
 	// function call with no stored thought signature.
 	TranscodeGeminiSignaturePlaceholder string
+	// TranscodeGeminiAutoContinue follows the upstream's continuation hops
+	// automatically, and TranscodeGeminiMaxContinuations bounds them.
+	TranscodeGeminiAutoContinue     bool
+	TranscodeGeminiMaxContinuations int
 	// TranscodeAnthropicBlockBinding is the provider's thinking block_binding
 	// prefix-mismatch behavior for a Messages upstream: off, error, or
 	// drop_block.

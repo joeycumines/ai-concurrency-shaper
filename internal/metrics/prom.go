@@ -411,6 +411,29 @@ func WritePrometheusFleet(w io.Writer, providers []ProviderSnapshot) error {
 	if len(transformationLines) > 0 {
 		families = append(families, transformationLines)
 	}
+	// Continuation hops by upstream dialect and outcome.
+	var continuationLines []string
+	for i, p := range providers {
+		snap := &p.Snapshot
+		keys := make([]string, 0, len(snap.ContinuationHops))
+		for key := range snap.ContinuationHops {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			dialect, outcome, ok := strings.Cut(key, "\x00")
+			if !ok || !validLabelValues(labels[i], dialect, outcome) {
+				continue
+			}
+			continuationLines = append(continuationLines, fmt.Sprintf(
+				"shaper_continuation_hops_total{%s,dialect=\"%s\",outcome=\"%s\"} %d\n",
+				labels[i], escapeLabelValue(dialect), escapeLabelValue(outcome), snap.ContinuationHops[key],
+			))
+		}
+	}
+	if len(continuationLines) > 0 {
+		families = append(families, continuationLines)
+	}
 	// Gemini signature-store operations by op and outcome.
 	var signatureLines []string
 	for i, p := range providers {

@@ -92,6 +92,7 @@ func (h *TranscodeHandler) convertRequest(
 		inboundCredential:                inbound,
 		envelopeObserver:                 h.cfg.EnvelopeObserver,
 		transformationObserved:           h.cfg.TransformationObserver,
+		continuationObserved:             h.cfg.ContinuationObserver,
 	}
 	context.continuityMappingKey = h.continuityMappingKey(principal)
 	// The thinking-run cascade repairs Anthropic linkage gaps only.
@@ -538,6 +539,11 @@ func (h *TranscodeHandler) continuityMappingKey(principal string) string {
 // dialect. It is the one renderer switch, so a continuation hop re-renders
 // exactly what the first hop rendered.
 func (h *TranscodeHandler) renderUpstream(request CanonicalRequest, context *ExchangeContext) ([]byte, ConversionReport, error) {
+	if context != nil {
+		// A continuation hop re-renders this request with the next token.
+		context.CanonicalRequest = &request
+		context.ContinuationDialect = string(h.cfg.Mapping.UpstreamProtocol)
+	}
 	switch h.cfg.Mapping.UpstreamProtocol {
 	case UpstreamChatCompletions:
 		return RenderChatRequest(request, context, h.cfg.Mapping.ChatCapabilities)

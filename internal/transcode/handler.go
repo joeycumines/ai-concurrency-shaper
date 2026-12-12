@@ -553,6 +553,10 @@ type HandlerConfig struct {
 	// records are unredacted: treat the directory as secret-bearing.
 	FlowLogDir string
 
+	// ContinuationObserver, when non-nil, receives one event per continuation
+	// hop (dialect and outcome).
+	ContinuationObserver func(dialect, outcome string)
+
 	// TransformationObserver, when non-nil, receives one event per upstream
 	// reasoning transformation (dialect and closed reason).
 	TransformationObserver func(dialect, reason string)

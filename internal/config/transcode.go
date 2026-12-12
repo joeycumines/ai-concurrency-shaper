@@ -235,6 +235,9 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	default:
 		return fmt.Errorf("-transcode-responses-reasoning-id-policy: want preserve or omit, got %q", p.TranscodeResponsesReasoningIDPolicy)
 	}
+	if p.TranscodeGeminiMaxContinuations < 0 {
+		return fmt.Errorf("-transcode-gemini-max-continuations must be nonnegative, got %d", p.TranscodeGeminiMaxContinuations)
+	}
 	if _, err := transcode.ResolveGeminiSignaturePlaceholder(p.TranscodeGeminiSignaturePlaceholder); err != nil {
 		return fmt.Errorf("-transcode-gemini-signature-placeholder: %w", err)
 	}
@@ -497,6 +500,8 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 			return fmt.Errorf("-transcode-gemini-signature-placeholder: %w", err)
 		}
 		mappings[i].Mapping.GeminiSignaturePlaceholder = resolvedPlaceholder
+		mappings[i].Mapping.AutoContinue = p.TranscodeGeminiAutoContinue
+		mappings[i].Mapping.MaxContinuations = p.TranscodeGeminiMaxContinuations
 		mappings[i].Mapping.AnthropicBlockBinding = p.TranscodeAnthropicBlockBinding
 		mappings[i].Mapping.AnthropicThinkingCascade = p.TranscodeAnthropicThinkingCascade
 		mappings[i].Mapping.ResponsesReasoningIDPolicy = p.TranscodeResponsesReasoningIDPolicy
