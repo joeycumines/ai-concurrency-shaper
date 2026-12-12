@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -75,6 +76,18 @@ func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 			schema: `{"type":"object","properties":{"handle":{"type":"string","pattern":"^@[a-z]+$"},"email":{"type":"string","format":"email"},"temp":{"type":"number","minimum":-130,"maximum":130,"multipleOf":0.5},"tags":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5}},"required":["handle","email","temp","tags"],"additionalProperties":false}`,
 		},
 		{
+			name:   "string minimum length",
+			schema: `{"type":"object","properties":{"v":{"type":"string","minLength":1}},"required":["v"],"additionalProperties":false}`,
+		},
+		{
+			name:   "string maximum length",
+			schema: `{"type":"object","properties":{"v":{"type":"string","maxLength":8}},"required":["v"],"additionalProperties":false}`,
+		},
+		{
+			name:   "nullable string length bounds",
+			schema: `{"type":"object","properties":{"v":{"type":["string","null"],"minLength":0,"maxLength":8}},"required":["v"],"additionalProperties":false}`,
+		},
+		{
 			name:   "tilde-escaped definition name ref",
 			schema: `{"type":"object","$defs":{"A/B":{"type":"string"}},"properties":{"v":{"$ref":"#/$defs/A~1B"}},"required":["v"],"additionalProperties":false}`,
 		},
@@ -142,11 +155,6 @@ func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 			name:        "unsupported keyword oneOf",
 			schema:      `{"type":"object","properties":{"v":{"oneOf":[{"type":"string"},{"type":"integer"}]}},"required":["v"],"additionalProperties":false}`,
 			wantContain: `unsupported keyword "oneOf"`,
-		},
-		{
-			name:        "unsupported keyword minLength",
-			schema:      `{"type":"object","properties":{"v":{"type":"string","minLength":1}},"required":["v"],"additionalProperties":false}`,
-			wantContain: `unsupported keyword "minLength"`,
 		},
 		{
 			name:        "ref with sibling keyword",
@@ -257,6 +265,16 @@ func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 			name:        "pattern on integer",
 			schema:      `{"type":"object","properties":{"v":{"type":"integer","pattern":"^a$"}},"required":["v"],"additionalProperties":false}`,
 			wantContain: `"pattern" requires type "string"`,
+		},
+		{
+			name:        "minLength on integer",
+			schema:      `{"type":"object","properties":{"v":{"type":"integer","minLength":1}},"required":["v"],"additionalProperties":false}`,
+			wantContain: `"minLength" requires type "string"`,
+		},
+		{
+			name:        "maxLength on array",
+			schema:      `{"type":"object","properties":{"v":{"type":"array","items":{"type":"string"},"maxLength":8}},"required":["v"],"additionalProperties":false}`,
+			wantContain: `"maxLength" requires type "string"`,
 		},
 		{
 			name:        "non-number bound",
@@ -424,5 +442,49 @@ func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 				t.Fatalf("reason = %q, want substring %q", reason, tc.wantContain)
 			}
 		})
+	}
+}
+
+func TestOpenAIStrictCountKeywordValues(t *testing.T) {
+	for _, keyword := range []struct {
+		name       string
+		schemaType string
+		items      string
+	}{
+		{"minLength", "string", ""},
+		{"maxLength", "string", ""},
+		{"minItems", "array", `,"items":{"type":"string"}`},
+		{"maxItems", "array", `,"items":{"type":"string"}`},
+	} {
+		for _, value := range []struct {
+			name string
+			json string
+			want bool
+		}{
+			{"zero", "0", true},
+			{"positive", "1", true},
+			{"integral decimal", "1.0", true},
+			{"integral exponent", "1e2", true},
+			{"above int64", "1e19", true},
+			{"negative", "-1", false},
+			{"fractional", "0.5", false},
+			{"string", `"1"`, false},
+			{"boolean", "true", false},
+			{"null", "null", false},
+			{"array", "[]", false},
+			{"object", "{}", false},
+		} {
+			t.Run(keyword.name+"/"+value.name, func(t *testing.T) {
+				schema := fmt.Sprintf(`{"type":"object","properties":{"v":{"type":%q,%q:%s%s}},"required":["v"],"additionalProperties":false}`,
+					keyword.schemaType, keyword.name, value.json, keyword.items)
+				ok, reason := openAIStrictSchemaCompatible(json.RawMessage(schema))
+				if ok != value.want {
+					t.Fatalf("compatible = %v, want %v: %s", ok, value.want, reason)
+				}
+				if !value.want && !strings.Contains(reason, fmt.Sprintf("%q must be a non-negative integer", keyword.name)) {
+					t.Fatalf("unexpected incompatibility: %s", reason)
+				}
+			})
+		}
 	}
 }

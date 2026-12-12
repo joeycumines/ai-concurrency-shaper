@@ -93,6 +93,9 @@ func TestStructuredOutputEnforcementSurvivesOpenAIRendering(t *testing.T) {
 		openAIStrictOK bool
 	}{
 		{"openai-strict-compatible", strictSchema, true},
+		{"string-min-length", `{"type":"object","properties":{"answer":{"type":"string","minLength":1}},"required":["answer"],"additionalProperties":false}`, true},
+		{"string-max-length", `{"type":"object","properties":{"answer":{"type":"string","maxLength":8}},"required":["answer"],"additionalProperties":false}`, true},
+		{"nullable-string-length-bounds", `{"type":"object","properties":{"answer":{"type":["string","null"],"minLength":0,"maxLength":8}},"required":["answer"],"additionalProperties":false}`, true},
 		{"optional-properties", optionalPropSchema, false},
 		// Ordinary Pydantic models omit additionalProperties:false. Providers
 		// such as vLLM support these schemas directly through response_format.
@@ -168,40 +171,48 @@ func TestStructuredOutputEnforcementSurvivesOpenAIRendering(t *testing.T) {
 								return
 							}
 
-							rendered, report, err := render(StrictLossPolicy())
-							if err != nil {
-								t.Fatal(err)
-							}
-							var doc obj
-							if err := json.Unmarshal(rendered, &doc); err != nil {
-								t.Fatal(err)
-							}
-							format := sub(doc, "text", "format")
-							if target == "chat" {
-								format = sub(doc, "response_format", "json_schema")
-							}
-							if sub(format, "strict") != source.want || !strings.Contains(string(rendered), schemaCase.schema) {
-								t.Fatalf("schema or enforcement changed: %s", rendered)
-							}
-							if reportHasFeature(report, FeatureStructuredOutput) {
-								t.Fatalf("lossless schema carriage reported a structured-output loss: %+v", report)
-							}
-							// With extended schemas enabled, forwarding needs no
-							// OpenAI-subset warning. Otherwise an explicit strict:true
-							// outside the subset still forwards with a note.
-							explicitIncompatible := !extendedSchema && source.explicit && source.want && !schemaCase.openAIStrictOK
-							if explicitIncompatible {
-								found := false
-								for _, loss := range report.Losses {
-									if loss.Feature == FeatureStructuredOutputStrictness && loss.Kind == NoteRecord && loss.Path == "structured_output.strict" {
-										found = true
+							for _, approved := range []bool{false, true} {
+								t.Run(fmt.Sprintf("allow_strictness_loss=%t", approved), func(t *testing.T) {
+									policy := StrictLossPolicy()
+									if approved {
+										policy = LossPolicy{Allowed: map[Feature]struct{}{FeatureStructuredOutputStrictness: {}}}
 									}
-								}
-								if !found {
-									t.Fatalf("explicit incompatible strict:true must record a Note: %+v", report.Losses)
-								}
-							} else if reportHasFeature(report, FeatureStructuredOutputStrictness) {
-								t.Fatalf("lossless schema carriage reported a strictness record: %+v", report)
+									rendered, report, err := render(policy)
+									if err != nil {
+										t.Fatal(err)
+									}
+									var doc obj
+									if err := json.Unmarshal(rendered, &doc); err != nil {
+										t.Fatal(err)
+									}
+									format := sub(doc, "text", "format")
+									if target == "chat" {
+										format = sub(doc, "response_format", "json_schema")
+									}
+									if sub(format, "strict") != source.want || !strings.Contains(string(rendered), schemaCase.schema) {
+										t.Fatalf("schema or enforcement changed: %s", rendered)
+									}
+									if reportHasFeature(report, FeatureStructuredOutput) {
+										t.Fatalf("lossless schema carriage reported a structured-output loss: %+v", report)
+									}
+									// With extended schemas enabled, forwarding needs no
+									// OpenAI-subset warning. Otherwise an explicit strict:true
+									// outside the subset still forwards with a note.
+									explicitIncompatible := !extendedSchema && source.explicit && source.want && !schemaCase.openAIStrictOK
+									if explicitIncompatible {
+										found := false
+										for _, loss := range report.Losses {
+											if loss.Feature == FeatureStructuredOutputStrictness && loss.Kind == NoteRecord && loss.Path == "structured_output.strict" {
+												found = true
+											}
+										}
+										if !found {
+											t.Fatalf("explicit incompatible strict:true must record a Note: %+v", report.Losses)
+										}
+									} else if reportHasFeature(report, FeatureStructuredOutputStrictness) {
+										t.Fatalf("lossless schema carriage reported a strictness record: %+v", report)
+									}
+								})
 							}
 						})
 					}

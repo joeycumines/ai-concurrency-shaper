@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,12 +23,32 @@ import (
 // queue comments commit the SSE representation, they must not count as an
 // upstream outcome or leave the breaker's half-open probe occupied.
 func TestProxyNativeEnumRefusalCancelsProbe(t *testing.T) {
-	for _, unsafe := range []bool{false, true} {
+	schema := nativeEnumSchema(300)
+	type schemaCase struct {
+		name   string
+		schema string
+		allow  bool
+	}
+	cases := []schemaCase{
+		{"denied", schema, false},
+		{"unsafe", `{"type":"object","not":` + schema + `}`, true},
+	}
+	// Legacy drafts bind #E through id/$id; the $anchor on F is inert.
+	// Resolving to F would hide the enum's negative reference use.
+	for _, draft := range []string{"04", "06", "07"} {
+		id := "$id"
+		if draft == "04" {
+			id = "id"
+		}
+		cases = append(cases, schemaCase{
+			"unsafe_draft_" + draft,
+			fmt.Sprintf(`{"$schema":"http://json-schema.org/draft-%s/schema#","type":"object","not":{"$ref":"#E"},"definitions":{"E":{%q:"#E",%s,"F":{"$anchor":"E","type":"number"}}}`, draft, id, schema[1:]),
+			true,
+		})
+	}
+	for _, test := range cases {
 		for _, committed := range []bool{false, true} {
-			name := "denied"
-			if unsafe {
-				name = "unsafe"
-			}
+			name := test.name
 			if committed {
 				name += "/committed"
 			} else {
@@ -54,7 +75,7 @@ func TestProxyNativeEnumRefusalCancelsProbe(t *testing.T) {
 					WithBreaker(b),
 					WithQueueComments(comments),
 					WithMaxRetries(0),
-					WithNativeRoutes(nativeEnumRoute(t, transcode.NativeMessages, "/v1/messages", unsafe)),
+					WithNativeRoutes(nativeEnumRoute(t, transcode.NativeMessages, "/v1/messages", test.allow)),
 					WithTransport(roundTripperFunc(func(*http.Request) (*http.Response, error) {
 						upstreamCalls.Add(1)
 						return nil, errors.New("unexpected upstream request")
@@ -65,11 +86,7 @@ func TestProxyNativeEnumRefusalCancelsProbe(t *testing.T) {
 				}
 				srv := httptest.NewServer(p)
 				t.Cleanup(srv.Close)
-				schema := nativeEnumSchema(300)
-				if unsafe {
-					schema = `{"type":"object","not":` + schema + `}`
-				}
-				body := `{"model":"msg-model","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"pick","input_schema":` + schema + `}]}`
+				body := `{"model":"msg-model","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"pick","input_schema":` + test.schema + `}]}`
 				req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/messages", strings.NewReader(body))
 				if err != nil {
 					t.Fatal(err)

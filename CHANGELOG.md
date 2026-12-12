@@ -4,6 +4,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+### Fixed
+
+- Enum truncation resolves named anchors according to the schema dialect. Legacy `id`/`$id` references can no longer bind to ignored modern anchor keywords and hide a negative enum use. Unresolved references and unsupported embedded dialects refuse the rewrite locally.
+- OpenAI structured-output compatibility recognizes valid `minLength` and `maxLength` constraints without weakening strictness or charging a loss. String-length and array-item counts share nonnegative-integer validation without an `int64` cutoff.
+
 ## [0.11.0] - 2026-12-11
 
 ### Added

@@ -86,9 +86,9 @@ func resolveOpenAIStructuredOutputStrict(
 // openAIStrictAllowedKeywords is the subset of JSON Schema keywords
 // OpenAI's strict:true structured-output validator accepts on base
 // models: the structural keywords plus the documented string
-// (pattern, a supported format), number (bounds, multipleOf) and array
-// (minItems, maxItems) restrictions. Keywords outside this set (such as
-// oneOf, allOf, not, patternProperties, minLength, default) cause
+// (minLength, maxLength, pattern, a supported format), number (bounds,
+// multipleOf) and array (minItems, maxItems) restrictions. Keywords outside
+// this set (such as oneOf, allOf, not, patternProperties, default) cause
 // strict-mode rejection, so schemas carrying them downgrade to
 // strict:false.
 var openAIStrictAllowedKeywords = map[string]struct{}{
@@ -108,6 +108,8 @@ var openAIStrictAllowedKeywords = map[string]struct{}{
 	"$schema":              {},
 	"$id":                  {},
 	"$comment":             {},
+	"minLength":            {},
+	"maxLength":            {},
 	"pattern":              {},
 	"format":               {},
 	"minimum":              {},
@@ -439,9 +441,9 @@ func strictValueMatchesType(val any, types map[string]bool) bool {
 
 // checkOpenAIStrictKeywordShapes enforces keyword/type pairing and value
 // shapes for the type-specific restrictions: object keywords only on
-// objects, items/minItems/maxItems only on arrays, pattern/format only
-// on strings (with a supported format value), and numeric bounds only
-// on numbers/integers (as numbers).
+// objects, items/minItems/maxItems only on arrays, minLength/maxLength and
+// pattern/format only on strings (with a supported format value), and
+// numeric bounds only on numbers/integers (as numbers).
 func checkOpenAIStrictKeywordShapes(node map[string]any, types map[string]bool) (bool, string) {
 	for _, key := range []string{"title", "description", "$schema", "$id", "$comment"} {
 		if val, present := node[key]; present {
@@ -460,7 +462,7 @@ func checkOpenAIStrictKeywordShapes(node map[string]any, types map[string]bool) 
 			return false, fmt.Sprintf("%q requires type \"array\"", key)
 		}
 	}
-	for _, key := range []string{"pattern", "format"} {
+	for _, key := range []string{"minLength", "maxLength", "pattern", "format"} {
 		if _, present := node[key]; present && !types["string"] {
 			return false, fmt.Sprintf("%q requires type \"string\"", key)
 		}
@@ -497,10 +499,10 @@ func checkOpenAIStrictKeywordShapes(node map[string]any, types map[string]bool) 
 			return false, fmt.Sprintf("unsupported format %q", format)
 		}
 	}
-	for _, key := range []string{"minItems", "maxItems"} {
+	for _, key := range []string{"minLength", "maxLength", "minItems", "maxItems"} {
 		if val, present := node[key]; present {
 			n, ok := val.(float64)
-			if !ok || n < 0 || n != float64(int64(n)) {
+			if !ok || n < 0 || n != math.Trunc(n) {
 				return false, fmt.Sprintf("%q must be a non-negative integer", key)
 			}
 		}

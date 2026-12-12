@@ -97,6 +97,59 @@ func TestEnumTruncationHonorsDeclaredSchemaDialect(t *testing.T) {
 	}
 }
 
+func TestEnumTruncationResolvesAnchorsInTheirDialect(t *testing.T) {
+	values := longEnumVals(300, 100)
+	large := `{"enum":[` + strings.Join(values, ",") + `]}`
+	for _, dialect := range []struct{ name, uri, id string }{
+		{"draft04", "http://json-schema.org/draft-04/schema#", "id"},
+		{"draft06", "http://json-schema.org/draft-06/schema#", "$id"},
+		{"draft07", "http://json-schema.org/draft-07/schema#", "$id"},
+	} {
+		for _, keyword := range []string{"$anchor", "$dynamicAnchor"} {
+			t.Run(dialect.name+"/"+keyword, func(t *testing.T) {
+				// The legacy identifier resolves E; the modern keyword on F
+				// is ignored. Treating F as E hides the enum's negative use.
+				schema := `{"$schema":"` + dialect.uri + `","not":{"$ref":"#E"},"definitions":{"E":{"` + dialect.id + `":"#E","allOf":[` + large + `]},"F":{"` + keyword + `":"E","type":"number"}}}`
+				out, changed, err := truncateOversizedEnums(json.RawMessage(schema))
+				var unsafe *UnsafeEnumTruncationError
+				if !errors.As(err, &unsafe) || changed || string(out) != schema {
+					t.Fatalf("legacy reference must refuse atomically: changed=%v error=%v", changed, err)
+				}
+				small := strings.Replace(schema, large, `{"enum":["small"]}`, 1)
+				out, changed, err = truncateOversizedEnums(json.RawMessage(small))
+				if err != nil || changed || string(out) != small {
+					t.Fatalf("no rewrite must pass unchanged: changed=%v error=%v", changed, err)
+				}
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name, schema string
+		unsafe       bool
+	}{
+		{"2019 anchor", `{"$schema":"https://json-schema.org/draft/2019-09/schema","$ref":"#E","$defs":{"E":{"$anchor":"E","allOf":[` + large + `]}}}`, false},
+		{"2019 ignores dynamic anchor collision", `{"$schema":"https://json-schema.org/draft/2019-09/schema","$ref":"#E","$defs":{"E":{"$anchor":"E","allOf":[` + large + `]},"F":{"$dynamicAnchor":"E","type":"number"}}}`, false},
+		{"2019 dynamic anchor is unresolved", `{"$schema":"https://json-schema.org/draft/2019-09/schema","$ref":"#E","$defs":{"E":{"$dynamicAnchor":"E","allOf":[` + large + `]}}}`, true},
+		{"2020 dynamic anchor", `{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#E","$defs":{"E":{"$dynamicAnchor":"E","allOf":[` + large + `]}}}`, false},
+		{"nested dialect cannot activate anchor", `{"$schema":"http://json-schema.org/draft-07/schema#","not":{"$ref":"#E"},"definitions":{"E":{"$id":"#E","allOf":[` + large + `]},"F":{"$schema":"https://json-schema.org/draft/2020-12/schema","$anchor":"E","type":"number"}}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, changed, err := truncateOversizedEnums(json.RawMessage(tc.schema))
+			if tc.unsafe {
+				var unsafe *UnsafeEnumTruncationError
+				if !errors.As(err, &unsafe) || changed || string(out) != tc.schema {
+					t.Fatalf("unresolved reference must refuse atomically: changed=%v error=%v", changed, err)
+				}
+				return
+			}
+			want := strings.Replace(tc.schema, large, `{"enum":[`+strings.Join(values[:250], ",")+`]}`, 1)
+			if err != nil || !changed || string(out) != want {
+				t.Fatalf("valid anchor must retain the exact enum prefix: changed=%v error=%v", changed, err)
+			}
+		})
+	}
+}
+
 func TestEnumTruncationReferenceBoundariesAndCycles(t *testing.T) {
 	large := `{"enum":[` + strings.Join(longEnumVals(300, 100), ",") + `]}`
 	for _, tc := range []struct {
@@ -107,6 +160,8 @@ func TestEnumTruncationReferenceBoundariesAndCycles(t *testing.T) {
 		{"dynamic", `{"$dynamicRef":"#E","$defs":{"E":{"$dynamicAnchor":"E","allOf":[` + large + `]}}}`, true},
 		{"recursive", `{"$recursiveRef":"#","allOf":[` + large + `]}`, true},
 		{"nested resource", `{"$ref":"#/$defs/E","$defs":{"E":{"$id":"other.json","$ref":"#","allOf":[` + large + `]}}}`, true},
+		{"pointer into unsupported resource dialect", `{"$ref":"#/$defs/resource/properties/value","$defs":{"resource":{"$id":"other.json","$schema":"http://json-schema.org/draft-03/schema#","properties":{"value":` + large + `}}}}`, true},
+		{"pointer inherits supported resource dialect", `{"$ref":"#/$defs/resource/properties/value","$defs":{"resource":{"$id":"other.json","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"value":` + large + `}}}}`, false},
 		{"reference into annotation", `{"$ref":"#/default","default":{},"allOf":[` + large + `]}`, true},
 		{"positive cycle", `{"anyOf":[` + large + `,{"$ref":"#"}]}`, false},
 		{"empty reference cycle", `{"anyOf":[` + large + `,{"$ref":""}]}`, false},

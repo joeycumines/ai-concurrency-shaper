@@ -102,14 +102,49 @@ func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
 	edges := make(map[*schemaNode][]schemaUseEdge, len(d.nodes))
 	boundaries := make(map[*schemaNode]string)
 	anchors := make(map[string][]*schemaNode)
+	type proofScope struct {
+		dialect        enumSchemaDialect
+		nestedResource bool
+	}
+	scopes := make(map[*schemaNode]proofScope, len(d.nodes))
+	// Nodes precede their children, so one pass establishes the dialect and
+	// resource scope even for a reference that jumps straight to a descendant.
 	for _, node := range d.nodes {
-		if !node.nestedResource {
-			for _, keyword := range []string{"$anchor", "$dynamicAnchor"} {
-				if anchor := node.member(keyword); anchor != nil {
-					var name string
-					if json.Unmarshal(d.raw[anchor.value.start:anchor.value.end], &name) == nil {
-						anchors[name] = append(anchors[name], node)
-					}
+		resourceRoot := node.parent == nil || node.member("$id") != nil || node.member("id") != nil
+		scope := proofScope{dialect: enumDialect2020}
+		if node.parent != nil {
+			scope = scopes[node.parent]
+			scope.nestedResource = scope.nestedResource || resourceRoot
+		}
+		if declaration := node.member("$schema"); declaration != nil {
+			dialect := parseEnumSchemaDialect(d.raw[declaration.value.start:declaration.value.end])
+			if resourceRoot {
+				scope.dialect = dialect
+			} else if dialect != scope.dialect {
+				// A declaration outside a resource root cannot switch the
+				// anchor vocabulary of its containing resource.
+				scope.dialect = enumDialectUnsupported
+			}
+		}
+		scopes[node] = scope
+		if scope.dialect == enumDialectUnsupported {
+			boundaries[node] = "the declared JSON Schema dialect is outside the supported narrowing proof"
+		}
+		if scope.nestedResource {
+			continue
+		}
+		var keywords []string
+		switch scope.dialect {
+		case enumDialect2019:
+			keywords = []string{"$anchor"}
+		case enumDialect2020:
+			keywords = []string{"$anchor", "$dynamicAnchor"}
+		}
+		for _, keyword := range keywords {
+			if anchor := node.member(keyword); anchor != nil {
+				var name string
+				if json.Unmarshal(d.raw[anchor.value.start:anchor.value.end], &name) == nil {
+					anchors[name] = append(anchors[name], node)
 				}
 			}
 		}
@@ -118,10 +153,6 @@ func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
 		for _, member := range node.members {
 			use := schemaPositive
 			switch member.name {
-			case "$schema":
-				if !supportedEnumSchemaDialect(d.raw[member.value.start:member.value.end]) {
-					boundaries[node] = "the declared JSON Schema dialect is outside the supported narrowing proof"
-				}
 			case "$defs", "definitions":
 				continue
 			case "not":
@@ -141,7 +172,7 @@ func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
 					continue
 				}
 				target := d.localReference(reference, anchors)
-				if target == nil || node.nestedResource {
+				if target == nil || scopes[node].nestedResource {
 					boundaries[node] = "$ref cannot be resolved within the schema's resource scope"
 				} else {
 					edges[node] = append(edges[node], schemaUseEdge{target: target, use: schemaPositive})
@@ -223,15 +254,25 @@ func (d *schemaDocument) localReference(reference string, anchors map[string][]*
 	return location.node
 }
 
+type enumSchemaDialect uint8
+
+const (
+	enumDialectUnsupported enumSchemaDialect = iota
+	enumDialectLegacy
+	enumDialect2019
+	enumDialect2020
+)
+
 // Without a declaration the proof uses the standard schema applicators from
 // draft 2020-12, plus the known monotone legacy tuple/dependency locations.
 // Earlier supported drafts only ignore some of these locations, which cannot
-// introduce an untracked negative use. Draft 3's schema-valued "disallow" and
-// custom dialects have different semantics and require an explicit refusal.
-func supportedEnumSchemaDialect(raw json.RawMessage) bool {
+// introduce an untracked negative use. Identifier keywords differ: legacy
+// id/$id named fragments are not resolved by this proof and must never bind to
+// an ignored modern anchor. Draft 3 and custom dialects require refusal.
+func parseEnumSchemaDialect(raw json.RawMessage) enumSchemaDialect {
 	var dialect string
 	if json.Unmarshal(raw, &dialect) != nil {
-		return false
+		return enumDialectUnsupported
 	}
 	dialect = strings.TrimSuffix(dialect, "#")
 	switch {
@@ -240,12 +281,16 @@ func supportedEnumSchemaDialect(raw json.RawMessage) bool {
 	case strings.HasPrefix(dialect, "http://"):
 		dialect = strings.TrimPrefix(dialect, "http://")
 	default:
-		return false
+		return enumDialectUnsupported
 	}
 	switch dialect {
-	case "json-schema.org/draft-04/schema", "json-schema.org/draft-06/schema", "json-schema.org/draft-07/schema", "json-schema.org/draft/2019-09/schema", "json-schema.org/draft/2020-12/schema":
-		return true
+	case "json-schema.org/draft-04/schema", "json-schema.org/draft-06/schema", "json-schema.org/draft-07/schema":
+		return enumDialectLegacy
+	case "json-schema.org/draft/2019-09/schema":
+		return enumDialect2019
+	case "json-schema.org/draft/2020-12/schema":
+		return enumDialect2020
 	default:
-		return false
+		return enumDialectUnsupported
 	}
 }

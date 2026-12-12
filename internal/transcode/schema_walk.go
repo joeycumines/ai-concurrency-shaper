@@ -28,10 +28,9 @@ type schemaMember struct {
 }
 
 type schemaNode struct {
-	location       *schemaLocation
-	parent         *schemaNode
-	members        []schemaMember
-	nestedResource bool
+	location *schemaLocation
+	parent   *schemaNode
+	members  []schemaMember
 }
 
 func (n *schemaNode) member(name string) *schemaMember {
@@ -111,14 +110,6 @@ func readSchemaDocument(raw json.RawMessage) (*schemaDocument, error) {
 	}
 	if _, err := decoder.Token(); err != io.EOF {
 		return nil, fmt.Errorf("tool schema has trailing data")
-	}
-	// Nodes are registered before their children. Parent links are complete
-	// after the parse, so one pass propagates resource scopes without walking
-	// every reference's complete chain of ancestors.
-	for _, node := range document.nodes {
-		if node.parent != nil {
-			node.nestedResource = node.parent.nestedResource || node.member("$id") != nil || node.member("id") != nil
-		}
 	}
 	return document, nil
 }
