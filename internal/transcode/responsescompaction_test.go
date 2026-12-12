@@ -180,3 +180,21 @@ func TestResponsesControlItemsDecodeAsLosses(t *testing.T) {
 		t.Fatal("the strict policy accepted the control items")
 	}
 }
+
+// TestReasoningItemWithoutEncryptedContentIsNotSealed proves a summary-only
+// reasoning item keeps its visible mapping and never produces a carrier.
+func TestReasoningItemWithoutEncryptedContentIsNotSealed(t *testing.T) {
+	context := &ExchangeContext{
+		IDs:                    NewExchangeIDs(),
+		LossPolicy:             allLossesPolicy(),
+		ReasoningCodec:         testEnvelopeCodec(t, strings.Repeat("k", 32)),
+		ReasoningExchangeScope: testEnvelopeScope(),
+	}
+	item := &ResponsesReasoningOutputItem{
+		ID: "rs_1", Type: "reasoning", Status: ResponsesItemCompleted,
+		Summary: []ResponsesReasoningSummary{{Type: "summary_text", Text: "shown"}},
+	}
+	if token, ok := context.reasoningItemToken(item); ok || token != "" {
+		t.Fatalf("a summary-only reasoning item was sealed: %q", token)
+	}
+}
