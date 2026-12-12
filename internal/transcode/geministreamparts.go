@@ -485,16 +485,3 @@ func (s *geminiResponsesStreamState) appendRefusal(text string) ([]ResponsesSSEE
 	)
 	return events, nil
 }
-
-// rejectContinuationToken refuses a candidate carrying an unrepresentable
-// continuation token. It is pure, so callers run it before committing output.
-func rejectContinuationToken(candidate *geminigeneratecontent.Candidate) error {
-	if candidate.ContinuationToken == nil || *candidate.ContinuationToken == "" {
-		return nil
-	}
-	return &UnrepresentableError{
-		Protocol: string(UpstreamGemini),
-		Path:     "candidates[].continuationToken",
-		Detail:   "a continuation token cannot be represented in the target dialect",
-	}
-}

@@ -18,11 +18,14 @@ type geminiStreamClientState struct {
 	// upstream is the protocol whose stream produced the events. Every
 	// event derives from upstream bytes, so a bound violation here is an
 	// upstream fault and is typed as that upstream's wire error.
-	upstream   UpstreamProtocol
-	policy     LossPolicy
-	report     ConversionReport
-	responseID string
-	model      string
+	upstream UpstreamProtocol
+	policy   LossPolicy
+	report   ConversionReport
+	// continuationToken is the upstream continuation handle, emitted on the
+	// terminal chunk (or the Interactions terminal).
+	continuationToken string
+	responseID        string
+	model             string
 
 	fsm          *responsesStreamFSM
 	budget       streamBudget
@@ -519,7 +522,15 @@ func (s *geminiStreamClientState) terminalChunk(response ResponseEnvelope, statu
 	}
 	s.sawTerminal = true
 	s.output = response.Output
-	return []geminiResponse{s.chunk(parts, finish, usage)}, nil
+	chunk := s.chunk(parts, finish, usage)
+	if s.continuationToken != "" && len(chunk.Candidates) > 0 {
+		token := s.continuationToken
+		chunk.Candidates[0].ContinuationToken = &token
+	}
+	if s.interactions != nil {
+		s.interactions.setContinuation(s.continuationToken)
+	}
+	return []geminiResponse{chunk}, nil
 }
 
 // chunk assembles one stream chunk around the response identity.

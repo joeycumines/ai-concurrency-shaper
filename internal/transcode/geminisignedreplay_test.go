@@ -281,3 +281,24 @@ func TestResolveGeminiSignaturePlaceholder(t *testing.T) {
 		}
 	}
 }
+
+// TestContinuationHandleForwarding proves a token reaches a forwarding sink and
+// is refused when no sink is wired.
+func TestContinuationHandleForwarding(t *testing.T) {
+	handle := &continuationHandle{}
+	var delivered string
+	handle.deliver = func(token string) error {
+		delivered = token
+		return nil
+	}
+	if err := handle.offer("next"); err != nil || delivered != "next" {
+		t.Fatalf("offer = %q, %v; want next", delivered, err)
+	}
+	var nilHandle *continuationHandle
+	if err := nilHandle.offer("x"); err == nil {
+		t.Fatal("a token without a sink was accepted")
+	}
+	if err := (&continuationHandle{}).offer("x"); err == nil {
+		t.Fatal("a token without a deliver function was accepted")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -495,6 +496,14 @@ type interactionsEncoder struct {
 
 func newInteractionsEncoder(id, model string) *interactionsEncoder {
 	return &interactionsEncoder{interaction: newInteraction(id, model)}
+}
+
+// setContinuation records the upstream continuation handle for the terminal.
+func (e *interactionsEncoder) setContinuation(token string) {
+	if token == "" {
+		return
+	}
+	e.interaction.ContinuationToken = geminiinteractions.Raw(strconv.Quote(token))
 }
 
 // encode renders chunks. It changes the encoder only when all of them render.

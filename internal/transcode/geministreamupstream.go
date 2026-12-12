@@ -27,7 +27,28 @@ type continuityTurnSource interface {
 // chunk carrying finishReason is terminal: the terminal events are held until
 // EOF (Gemini has no [DONE] sentinel) so a trailing usage-only chunk is
 // reflected in the terminal envelope's usage.
+// continuationHandle passes an upstream continuation token from the source
+// stream state to the client sink, which forwards it (Gemini or Interactions
+// client) or refuses it.
+type continuationHandle struct {
+	deliver func(token string) error
+}
+
+// offer delivers the token when a sink is wired, and refuses it otherwise.
+func (h *continuationHandle) offer(token string) error {
+	if h == nil || h.deliver == nil {
+		return &UnrepresentableError{
+			Protocol: "gemini",
+			Path:     "candidates[].continuationToken",
+			Detail:   "a continuation token cannot be represented in the target dialect",
+		}
+	}
+	return h.deliver(token)
+}
+
 type geminiResponsesStreamState struct {
+	// continuation carries an upstream continuation token to the client sink.
+	continuation *continuationHandle
 	ctx          *ExchangeContext
 	policy       LossPolicy
 	capabilities ChatCapabilities
@@ -339,10 +360,12 @@ func (s *geminiResponsesStreamState) convertChunk(chunk geminigeneratecontent.Ge
 			}
 		}
 	}
-	// A continuation token is unrepresentable: reject the chunk before any
-	// part or metadata is committed.
-	if err := rejectContinuationToken(candidate); err != nil {
-		return nil, err
+	// The continuation handle is opaque upstream state: the client sink either
+	// forwards it (Gemini/Interactions) or refuses it before any part commits.
+	if candidate.ContinuationToken != nil && *candidate.ContinuationToken != "" {
+		if err := s.continuation.offer(*candidate.ContinuationToken); err != nil {
+			return nil, err
+		}
 	}
 
 	events := s.startEvents()

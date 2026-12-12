@@ -174,6 +174,9 @@ func (h *TranscodeHandler) newFrameConverter(
 	createdAt := nowUnix()
 	model := context.RequestedClientModel
 
+	// Continuation handles travel from the Gemini upstream state to the client
+	// sink through this shared handle.
+	continuation := &continuationHandle{}
 	// An Interactions client is a Gemini client that spells its chunks another
 	// way.
 	geminiClient := func() *geminiStreamClientState {
@@ -181,13 +184,19 @@ func (h *TranscodeHandler) newFrameConverter(
 		if client == ClientInteractions {
 			state.interactions = newInteractionsEncoder(responseID, model)
 		}
+		continuation.deliver = func(token string) error {
+			state.continuationToken = token
+			return nil
+		}
 		return state
 	}
 	google := client == ClientGemini || client == ClientInteractions
 	geminiItems := func(echo *ResponsesRequestEcho) *geminiResponsesStreamState {
-		return newGeminiResponsesStreamState(
+		state := newGeminiResponsesStreamState(
 			context, h.cfg.Mapping.LossPolicy, h.cfg.Mapping.ChatCapabilities, responseID, model, createdAt, echo,
 		)
+		state.continuation = continuation
+		return state
 	}
 	sink := func() responsesSink {
 		switch {
