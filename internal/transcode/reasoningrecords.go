@@ -445,6 +445,11 @@ func sealMessagePhases(items []CanonicalResponseItem, context *ExchangeContext, 
 			}
 			continue
 		}
+		// Observability Note, not a policy-gated loss: the phase crossed.
+		if err := report.Note(FeatureOutputPhase, fmt.Sprintf("output[].phase[%d]", current),
+			"the message phase was sealed into a replay carrier"); err != nil {
+			return nil, err
+		}
 		carrier := sealedReasoningItem(context.IDs.New("rs_"), token)
 		raw, err := json.Marshal(carrier)
 		if err != nil {
