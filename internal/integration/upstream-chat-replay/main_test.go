@@ -1,0 +1,212 @@
+// Upstream chat reasoning replay suite: the driver hosts a scripted chat
+// upstream and asserts what the proxy sends back on a replayed turn for each
+// replay mode and client dialect.
+package integration
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+var integrationTestEnabled = flag.Bool("integration", false, "Run integration tests.")
+
+const upstreamAddr = ":18080"
+
+// scripted is the process-wide scripted chat upstream.
+var scripted = newScriptedUpstream()
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if len(flag.Args()) != 0 {
+		log.Fatalf("unexpected arguments: %v", flag.Args())
+	}
+	if !*integrationTestEnabled {
+		log.Println("integration tests disabled; run via Docker Compose (see integration/README.md)")
+		os.Exit(0)
+	}
+	listener, err := net.Listen("tcp", upstreamAddr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", upstreamAddr, err)
+	}
+	server := &http.Server{Handler: scripted}
+	go func() {
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+			log.Printf("scripted upstream: %v", err)
+		}
+	}()
+	defer server.Close()
+	if err := runHarnessctl("wait", "-metrics", "http://shaper:9090/metrics", "-timeout", "120s"); err != nil {
+		log.Fatalf("wait for shaper: %v", err)
+	}
+	os.Exit(m.Run())
+}
+
+// runHarnessctl executes the driver helper.
+func runHarnessctl(args ...string) error {
+	cmd := exec.Command("harnessctl", args...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("harnessctl %v: %w (stdout %q stderr %q)", args, err, stdout.String(), stderr.String())
+	}
+	return nil
+}
+
+// scriptedUpstream serves a chat completion per provider path and records every
+// request body.
+type scriptedUpstream struct {
+	mu       sync.Mutex
+	requests map[string][]string
+}
+
+func newScriptedUpstream() *scriptedUpstream {
+	return &scriptedUpstream{requests: map[string][]string{}}
+}
+
+func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	u.mu.Lock()
+	u.requests[r.URL.Path] = append(u.requests[r.URL.Path], string(body))
+	u.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, `{
+		"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",
+		"choices":[{"index":0,"finish_reason":"stop","message":{
+			"role":"assistant","content":"answer",
+			"reasoning_content":"hidden",
+			"reasoning":"hidden",
+			"reasoning_details":[{"type":"reasoning.text","index":0,"text":"hidden"}],
+			"extra_content":{"google":{"thought_signature":"opaque-thought"}}
+		}}],
+		"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}
+	}`)
+}
+
+// last returns the most recent request body for a path.
+func (u *scriptedUpstream) last(path string) string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	bodies := u.requests[path]
+	if len(bodies) == 0 {
+		return ""
+	}
+	return bodies[len(bodies)-1]
+}
+
+// post sends one JSON request and returns status and body.
+func post(t *testing.T, target, body string) (int, string) {
+	t.Helper()
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Post(target, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST %s: %v", target, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	return resp.StatusCode, string(data)
+}
+
+// thinkingSignature returns the first thinking block signature of a Messages reply.
+func thinkingSignatures(t *testing.T, body string) []string {
+	t.Helper()
+	var doc struct {
+		Content []struct {
+			Type      string `json:"type"`
+			Signature string `json:"signature"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("decode messages reply: %v: %.400s", err, body)
+	}
+	var out []string
+	for _, block := range doc.Content {
+		if block.Type == "thinking" && block.Signature != "" {
+			out = append(out, block.Signature)
+		}
+	}
+	return out
+}
+
+// TestMessagesChatReasoningReplay drives a Messages client against a chat
+// upstream once per replay mode and asserts the replayed provider member.
+func TestMessagesChatReasoningReplay(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		want     []string
+	}{
+		{"replay-off", nil},
+		{"replay-content", []string{`"reasoning_content":"hidden"`}},
+		{"replay-reasoning", []string{`"reasoning":"hidden"`}},
+		{"replay-details", []string{`"reasoning_details":[`}},
+		{"replay-extra", []string{`"extra_content":{"google":{"thought_signature":"opaque-thought"}}`}},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			base := "http://shaper:8080/" + tc.provider
+			status, body := post(t, base+"/v1/messages",
+				`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+			if status != http.StatusOK {
+				t.Fatalf("turn 1: %d %s", status, body)
+			}
+			signatures := thinkingSignatures(t, body)
+			if len(signatures) == 0 {
+				t.Fatalf("turn 1 returned no sealed signature: %s", body)
+			}
+			var envelope string
+			for _, signature := range signatures {
+				if strings.HasPrefix(signature, "YWNzLWVudmVsb3Bl") {
+					envelope = signature
+				}
+			}
+			if tc.provider == "replay-off" {
+				// Nothing is sealed, so there is nothing to replay; the next
+				// turn must simply carry no reasoning upstream.
+				if envelope != "" {
+					t.Fatalf("off sealed an envelope: %v", signatures)
+				}
+				status, body = post(t, base+"/v1/messages",
+					`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"answer"},{"role":"user","content":"again"}]}`)
+				if status != http.StatusOK {
+					t.Fatalf("turn 2: %d %s", status, body)
+				}
+				sent := scripted.last("/" + tc.provider + "/v1/chat/completions")
+				for _, forbidden := range []string{"reasoning_content", "reasoning_details", "extra_content"} {
+					if strings.Contains(sent, forbidden) {
+						t.Errorf("off sent %s upstream: %.800s", forbidden, sent)
+					}
+				}
+				return
+			}
+			if envelope == "" {
+				t.Fatalf("turn 1 returned no envelope: %v", signatures)
+			}
+			replay := `{"model":"m","max_tokens":64,"messages":[` +
+				`{"role":"user","content":"hi"},` +
+				`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + envelope + `"}]},` +
+				`{"role":"user","content":"again"}]}`
+			status, body = post(t, base+"/v1/messages", replay)
+			if status != http.StatusOK {
+				t.Fatalf("turn 2: %d %s", status, body)
+			}
+			sent := scripted.last("/" + tc.provider + "/v1/chat/completions")
+			for _, want := range tc.want {
+				if !strings.Contains(sent, want) {
+					t.Errorf("the replayed upstream request is missing %s: %.800s", want, sent)
+				}
+			}
+		})
+	}
+}

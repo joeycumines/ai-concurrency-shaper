@@ -491,7 +491,9 @@ func canonicalAssistantTurnToChatMessage(
 				if err := json.Unmarshal(value.Data, &record); err != nil {
 					return ChatMessage{}, fmt.Errorf("%s.parts[%d]: %w", turnPath, i, errInvalidReasoning)
 				}
-				if record.SourceField != replay.chatReplayMode {
+				// Reasoning and reasoning_content are one logical field in two
+				// spellings: the active mode names the outbound member.
+				if replay.chatReplayMode != "reasoning_content" && replay.chatReplayMode != "reasoning" {
 					err := replay.report.Lose(replay.policy, FeatureProviderReasoningText,
 						fmt.Sprintf("%s.parts[%d]", turnPath, i),
 						"the replayed reasoning text is dropped because chat reasoning replay is off or in another mode")
@@ -501,7 +503,7 @@ func canonicalAssistantTurnToChatMessage(
 					continue
 				}
 				text := record.Text
-				if record.SourceField == "reasoning_content" {
+				if replay.chatReplayMode == "reasoning_content" {
 					restoredReasoningContent = &text
 				} else {
 					restoredReasoning = &text
