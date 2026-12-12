@@ -401,6 +401,12 @@ type ExchangeContext struct {
 	// value (off, error, or drop_block), applied when the client asked for no
 	// block_binding of its own.
 	AnthropicBlockBinding string
+	// ResponsesReasoningIDPolicy is preserve (default) or omit for replayed
+	// Responses reasoning ids.
+	ResponsesReasoningIDPolicy string
+	// ExcludeEncryptedReasoningInclude suppresses the encrypted-reasoning
+	// include member on a Responses request.
+	ExcludeEncryptedReasoningInclude bool
 	// UpstreamAnthropicBetas are Anthropic-Beta members the exchange requires
 	// (for example the thinking block-binding beta). They are merged into the
 	// outgoing header after authentication.

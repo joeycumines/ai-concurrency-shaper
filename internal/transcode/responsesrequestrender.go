@@ -366,6 +366,11 @@ func RenderResponsesRequest(
 				if err := json.Unmarshal(value.Data, &item); err != nil {
 					return nil, report, fmt.Errorf("%s: %w", turnPath, errInvalidReasoning)
 				}
+				// The id policy drops only the id: encrypted_content is what
+				// the upstream needs back.
+				if context != nil && context.ResponsesReasoningIDPolicy == "omit" {
+					item.ID = ""
+				}
 				input = append(input, &item)
 				produced++
 
@@ -403,7 +408,7 @@ func RenderResponsesRequest(
 		Stream: wire.Field[bool]{Value: true, Present: request.Stream},
 	}
 
-	if context.sealsReasoning() {
+	if context.sealsReasoning() && !context.ExcludeEncryptedReasoningInclude {
 		// Without it the upstream keeps the reasoning it would be handed back.
 		out.Include = []string{"reasoning.encrypted_content"}
 	}

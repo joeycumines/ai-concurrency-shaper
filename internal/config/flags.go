@@ -467,6 +467,8 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.durationVar(&p.TranscodeAnthropicPing, "transcode-anthropic-ping-interval", 0, "emit Anthropic SSE ping keepalives at this interval on converted Messages streams, between message_start and the terminal event (0 disables)")
 	r.stringVar(&p.TranscodeAnthropicBlockBinding, "transcode-anthropic-thinking-block-binding", "", "Anthropic thinking block_binding prefix-mismatch behavior for a Messages upstream: off | error | drop_block (default off); the thinking-binding beta is merged into any existing Anthropic-Beta header")
 	r.stringVar(&p.TranscodeAnthropicThinkingCascade, "transcode-anthropic-thinking-cascade", "", "Anthropic thinking-run gap policy for a Messages upstream: prune-prefix (default) | drop-all | none")
+	r.stringVar(&p.TranscodeResponsesReasoningIDPolicy, "transcode-responses-reasoning-id-policy", "", "replayed Responses reasoning id policy: preserve (default) | omit (keeps encrypted_content)")
+	r.boolVar(&p.TranscodeResponsesIncludeEncryptedReasoning, "transcode-responses-include-encrypted-reasoning", true, "add include:[\"reasoning.encrypted_content\"] to a Responses request")
 
 	// Upstream transport and Sesame endpoint options.
 	r.stringVar(&p.Transport, "transport", "", "upstream transport mode: direct | sesame (default: direct unless an RC dial target, -rc-server or -sesame-endpoint, is configured)")

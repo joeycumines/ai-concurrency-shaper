@@ -5,6 +5,7 @@ package transcode
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -100,5 +101,56 @@ func TestResponsesNativeCompactionIsArtifactLoss(t *testing.T) {
 	// Crossing protocols is decided at render: the strict policy refuses.
 	if _, _, err := RenderChatRequest(result.Request, testExchangeContext(), ChatCapabilities{}); err == nil {
 		t.Fatal("the strict policy accepted a native compaction artifact")
+	}
+}
+
+// TestResponsesReasoningIDPolicyAndInclude proves the two provider-scope
+// controls: the id policy omits only the replayed id, and the include switch
+// suppresses the encrypted-reasoning include.
+func TestResponsesReasoningIDPolicyAndInclude(t *testing.T) {
+	artifact := []byte(`{"id":"rs_up_1","type":"reasoning","summary":[],"encrypted_content":"opaque"}`)
+	request := CanonicalRequest{Turns: []CanonicalTurn{{
+		Role:  CanonicalAssistant,
+		Parts: []CanonicalPart{CanonicalReasoning{Kind: reasoningResponsesItem, Data: artifact}},
+	}}}
+	for name, tc := range map[string]struct {
+		policy  string
+		include bool
+	}{
+		"preserve with include": {"", true},
+		"omit without include":  {"omit", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			context := testExchangeContext()
+			context.ReasoningCodec = mustEphemeralCodec(t)
+			context.ResponsesReasoningIDPolicy = tc.policy
+			context.ExcludeEncryptedReasoningInclude = !tc.include
+			rendered, _, err := RenderResponsesRequest(request, context)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := string(rendered)
+			if got := strings.Contains(body, `"id":"rs_up_1"`); got != (tc.policy != "omit") {
+				t.Fatalf("id present = %v, want %v: %s", got, tc.policy != "omit", body)
+			}
+			if !strings.Contains(body, `"encrypted_content":"opaque"`) {
+				t.Fatalf("the id policy dropped encrypted_content: %s", body)
+			}
+			if got := strings.Contains(body, `reasoning.encrypted_content`); got != tc.include {
+				t.Fatalf("include present = %v, want %v: %s", got, tc.include, body)
+			}
+		})
+	}
+}
+
+// TestResponsesContextManagementRejected proves the context-management control
+// is a typed unsupported feature on transcoded exchanges (a native route
+// forwards it byte-exact and never decodes it).
+func TestResponsesContextManagementRejected(t *testing.T) {
+	body := `{"model":"m","input":"hi","context_management":{"type":"auto"}}`
+	_, _, err := DecodeResponsesRequest([]byte(body), StrictLossPolicy())
+	var unsupported *UnsupportedFeatureError
+	if !errors.As(err, &unsupported) || unsupported.Path != "context_management" {
+		t.Fatalf("err = %v, want a typed unsupported-feature error naming context_management", err)
 	}
 }

@@ -230,6 +230,11 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	// hashes the specification rather than any resolved credential value, so
 	// it never retains a secret.
 	reasoningAccountSource := p.AuthSource + "|" + p.TranscodeAuthSource
+	switch p.TranscodeResponsesReasoningIDPolicy {
+	case "", "preserve", "omit":
+	default:
+		return fmt.Errorf("-transcode-responses-reasoning-id-policy: want preserve or omit, got %q", p.TranscodeResponsesReasoningIDPolicy)
+	}
 	switch p.TranscodeAnthropicThinkingCascade {
 	case "", "prune-prefix", "drop-all", "none":
 	default:
@@ -480,6 +485,8 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		mappings[i].Mapping.ReasoningGroup = p.TranscodeReasoningGroup
 		mappings[i].Mapping.AnthropicBlockBinding = p.TranscodeAnthropicBlockBinding
 		mappings[i].Mapping.AnthropicThinkingCascade = p.TranscodeAnthropicThinkingCascade
+		mappings[i].Mapping.ResponsesReasoningIDPolicy = p.TranscodeResponsesReasoningIDPolicy
+		mappings[i].Mapping.ExcludeEncryptedReasoningInclude = !p.TranscodeResponsesIncludeEncryptedReasoning
 		mappings[i].Mapping.ReasoningAccountDomain = p.TranscodeEnvelopeAccountDomain
 		mappings[i].Mapping.ReasoningAccountSourceSpec = reasoningAccountSource
 		if mappings[i].ClientProtocol == transcode.ClientMessages {

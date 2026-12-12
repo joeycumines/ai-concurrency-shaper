@@ -36,6 +36,7 @@ func probeUnsupportedResponsesFields(data []byte) (string, error) {
 		"background",
 		"max_tool_calls",
 		"safety_identifier",
+		"context_management",
 		"status",
 	} {
 		if _, ok := probe[name]; ok {

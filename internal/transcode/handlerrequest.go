@@ -81,14 +81,16 @@ func (h *TranscodeHandler) convertRequest(
 		// (parsed below with full media-range and q-value semantics — q=0
 		// excludes, malformed ranges are ignored). The response media type
 		// must agree with the resolved intent.
-		StreamIntent:           AcceptIsEventStream(r.Header.Get("Accept")),
-		GeminiSignatures:       h.cfg.GeminiSignatures,
-		GeminiSignatureScope:   h.cfg.GeminiSignatureScope,
-		ReasoningCodec:         h.pinReasoningCodec(),
-		AnthropicBlockBinding:  mapping.AnthropicBlockBinding,
-		inboundCredential:      inbound,
-		envelopeObserver:       h.cfg.EnvelopeObserver,
-		transformationObserved: h.cfg.TransformationObserver,
+		StreamIntent:                     AcceptIsEventStream(r.Header.Get("Accept")),
+		GeminiSignatures:                 h.cfg.GeminiSignatures,
+		GeminiSignatureScope:             h.cfg.GeminiSignatureScope,
+		ReasoningCodec:                   h.pinReasoningCodec(),
+		AnthropicBlockBinding:            mapping.AnthropicBlockBinding,
+		ResponsesReasoningIDPolicy:       mapping.ResponsesReasoningIDPolicy,
+		ExcludeEncryptedReasoningInclude: mapping.ExcludeEncryptedReasoningInclude,
+		inboundCredential:                inbound,
+		envelopeObserver:                 h.cfg.EnvelopeObserver,
+		transformationObserved:           h.cfg.TransformationObserver,
 	}
 	context.continuityMappingKey = h.continuityMappingKey(principal)
 	// The thinking-run cascade repairs Anthropic linkage gaps only.

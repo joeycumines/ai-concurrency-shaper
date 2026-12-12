@@ -300,7 +300,13 @@ type Provider struct {
 	// TranscodeAnthropicThinkingCascade is the thinking-run gap policy for a
 	// Messages upstream: prune-prefix, drop-all, or none.
 	TranscodeAnthropicThinkingCascade string
-	TranscodeEnvelopeKeys             []string
+	// TranscodeResponsesReasoningIDPolicy is preserve or omit for replayed
+	// Responses reasoning ids.
+	TranscodeResponsesReasoningIDPolicy string
+	// TranscodeResponsesIncludeEncryptedReasoning adds the encrypted-reasoning
+	// include to a Responses request (default true).
+	TranscodeResponsesIncludeEncryptedReasoning bool
+	TranscodeEnvelopeKeys                       []string
 
 	// Principal holds this provider's principal-resolver settings, merged
 	// over the server scope field by field.

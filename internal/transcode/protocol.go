@@ -286,6 +286,13 @@ type Mapping struct {
 	// upstream (prune-prefix, drop-all, or none).
 	AnthropicThinkingCascade string
 
+	// ResponsesReasoningIDPolicy is preserve (default) or omit for replayed
+	// Responses reasoning ids.
+	ResponsesReasoningIDPolicy string
+	// ExcludeEncryptedReasoningInclude suppresses the encrypted-reasoning
+	// include member on a Responses request.
+	ExcludeEncryptedReasoningInclude bool
+
 	// ReasoningGroup widens the target-compatibility axis to a named group
 	// (-transcode-reasoning-group or a model-table ;reasoning_group= fact) so
 	// models known to share a backend can replay each other's envelopes.

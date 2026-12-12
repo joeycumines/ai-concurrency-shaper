@@ -1,6 +1,8 @@
 package openairesponses
 
 import (
+	"encoding/json"
+
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
 
@@ -51,12 +53,16 @@ type Request struct {
 	// client_metadata are accepted (best-effort / telemetry, reported at the
 	// transcode boundary); prompt_cache_key is the responses_controls loss
 	// decision.
-	Include          []string       `json:"include,omitempty"`
-	Prompt           *Prompt        `json:"prompt,omitempty"`
-	Background       *bool          `json:"background,omitempty"`
-	MaxToolCalls     *int64         `json:"max_tool_calls,omitempty"`
-	SafetyIdentifier string         `json:"safety_identifier,omitempty"`
-	PromptCacheKey   string         `json:"prompt_cache_key,omitempty"`
-	Status           string         `json:"status,omitempty"`
-	ClientMetadata   map[string]any `json:"client_metadata,omitempty"`
+	Include          []string `json:"include,omitempty"`
+	Prompt           *Prompt  `json:"prompt,omitempty"`
+	Background       *bool    `json:"background,omitempty"`
+	MaxToolCalls     *int64   `json:"max_tool_calls,omitempty"`
+	SafetyIdentifier string   `json:"safety_identifier,omitempty"`
+	// ContextManagement is the server-side context control. It is probed and
+	// refused on transcoded exchanges; a native Responses route forwards it
+	// byte-exact.
+	ContextManagement json.RawMessage `json:"context_management,omitempty"`
+	PromptCacheKey    string          `json:"prompt_cache_key,omitempty"`
+	Status            string          `json:"status,omitempty"`
+	ClientMetadata    map[string]any  `json:"client_metadata,omitempty"`
 }
