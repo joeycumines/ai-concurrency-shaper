@@ -98,6 +98,30 @@ func stripDuplicatedThinkFromParts(parts []CanonicalPart, reasoning string) ([]C
 	return parts, false
 }
 
+// probeThink buffers leading content until a duplicated think span is
+// decided: held while the content is still a prefix of the span, stripped when
+// it spans, released as content otherwise. final settles an undecided probe.
+func (s *chatResponsesStreamState) probeThink(content string, final bool) string {
+	if s.thinkDecided {
+		return content
+	}
+	s.thinkProbe.WriteString(content)
+	probe := s.thinkProbe.String()
+	full := openThinkTag + s.reasoningSeen.String() + closeThinkTag
+	switch {
+	case !final && strings.HasPrefix(full, probe):
+		return ""
+	case strings.HasPrefix(probe, full):
+		s.thinkDecided, s.thinkDuplicate = true, true
+		s.thinkProbe.Reset()
+		return probe[len(full):]
+	default:
+		s.thinkDecided = true
+		s.thinkProbe.Reset()
+		return probe
+	}
+}
+
 func resolveChatReasoningSpelling(
 	reasoning, reasoningContent *string,
 	reasoningPath, reasoningContentPath string,

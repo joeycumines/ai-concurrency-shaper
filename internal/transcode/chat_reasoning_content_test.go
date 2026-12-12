@@ -949,3 +949,30 @@ func TestChatThinkTagDuplicateStripped(t *testing.T) {
 		})
 	}
 }
+
+// TestProbeThinkSplitsAcrossDeltas proves the stream think probe holds a
+// partial span, strips the complete duplicate, then releases the answer.
+func TestProbeThinkSplitsAcrossDeltas(t *testing.T) {
+	s := &chatResponsesStreamState{}
+	s.reasoningSeen.WriteString("hidden")
+	emitted := ""
+	for _, fragment := range []string{openThinkTag + "hid", "den" + closeThinkTag, "answer"} {
+		emitted += s.probeThink(fragment, false)
+	}
+	if emitted != "answer" {
+		t.Fatalf("emitted = %q, want answer", emitted)
+	}
+	if !s.thinkDuplicate {
+		t.Fatal("the duplicate span was not recorded")
+	}
+
+	// A mismatching span is released as ordinary content.
+	mismatch := &chatResponsesStreamState{}
+	mismatch.reasoningSeen.WriteString("other")
+	if got := mismatch.probeThink("hidden", false); got != "hidden" {
+		t.Fatalf("mismatch released %q, want the raw content", got)
+	}
+	if mismatch.thinkDuplicate {
+		t.Fatal("a mismatch was recorded as a duplicate")
+	}
+}

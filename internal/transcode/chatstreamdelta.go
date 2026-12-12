@@ -142,6 +142,14 @@ func (s *chatResponsesStreamState) convertChunk(
 			events = append(events, deltaEvents...)
 		}
 		if choice.FinishReason != nil {
+			// An undecided think probe settles as ordinary content.
+			if pending := s.probeThink("", true); pending != "" {
+				emitted, err := s.emitText(pending)
+				if err != nil {
+					return nil, err
+				}
+				events = append(events, emitted...)
+			}
 			terminal, err := s.finish(*choice.FinishReason)
 			if err != nil {
 				return nil, err
@@ -210,6 +218,9 @@ func (s *chatResponsesStreamState) convertContent(
 		"choices[].delta.reasoning",
 		"choices[].delta.reasoning_content",
 	)
+	if reasoningText != "" {
+		s.reasoningSeen.WriteString(reasoningText)
+	}
 	if conflict {
 		return nil, s.wireError(errors.New(chatProviderReasoningBothDetail))
 	}
@@ -419,29 +430,21 @@ func (s *chatResponsesStreamState) convertContent(
 	}
 
 	if delta.Content != nil && *delta.Content != "" {
-		item, addedEvents, err := s.openMessageItemForPart("output_text")
-		if err != nil {
-			return nil, err
+		content := s.probeThink(*delta.Content, false)
+		if s.thinkDuplicate {
+			s.thinkDuplicate = false
+			if err := s.report.Note(FeatureProviderReasoningText, "choices[].delta.content",
+				"chat_think_tag_duplicate: a leading think span duplicated the reasoning field and was stripped"); err != nil {
+				return nil, err
+			}
 		}
-		events = append(events, addedEvents...)
-		message := item.item.(*ResponsesOutputMessage)
-		contentIndex := item.openPartIndex
-		events = append(events, s.builder.TextDelta(
-			message.ID,
-			item.outputIndex,
-			contentIndex,
-			*delta.Content,
-		))
-		key := chatPartKey{outputIndex: item.outputIndex, contentIndex: contentIndex}
-		builder := s.textBufs[key]
-		if builder == nil {
-			builder = &strings.Builder{}
-			s.textBufs[key] = builder
+		if content != "" {
+			emitted, err := s.emitText(content)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, emitted...)
 		}
-		if err := s.checkAccumulated(builder, len(*delta.Content), "text"); err != nil {
-			return nil, err
-		}
-		builder.WriteString(*delta.Content)
 	}
 
 	if delta.Refusal != nil && *delta.Refusal != "" {
@@ -812,5 +815,28 @@ func (s *chatResponsesStreamState) closeOpenMessageItem() ([]ResponsesSSEEvent, 
 	item.openPartIndex = -1
 	message.Status = ResponsesItemCompleted
 	events = append(events, s.builder.OutputItemDone(item.outputIndex, message))
+	return events, nil
+}
+
+// emitText opens the output_text part as needed and emits one text delta.
+func (s *chatResponsesStreamState) emitText(content string) ([]ResponsesSSEEvent, error) {
+	item, addedEvents, err := s.openMessageItemForPart("output_text")
+	if err != nil {
+		return nil, err
+	}
+	events := addedEvents
+	message := item.item.(*ResponsesOutputMessage)
+	contentIndex := item.openPartIndex
+	events = append(events, s.builder.TextDelta(message.ID, item.outputIndex, contentIndex, content))
+	key := chatPartKey{outputIndex: item.outputIndex, contentIndex: contentIndex}
+	builder := s.textBufs[key]
+	if builder == nil {
+		builder = &strings.Builder{}
+		s.textBufs[key] = builder
+	}
+	if err := s.checkAccumulated(builder, len(content), "text"); err != nil {
+		return nil, err
+	}
+	builder.WriteString(content)
 	return events, nil
 }

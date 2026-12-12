@@ -54,6 +54,15 @@ type chatResponsesStreamState struct {
 	// reflected in its usage.
 	finishReason string
 
+	// thinkProbe holds undecided leading content while a duplicated think
+	// span may still be forming; thinkDecided ends the probe, thinkDuplicate
+	// records that the span was stripped, and reasoningSeen is the reasoning
+	// text streamed so far.
+	thinkProbe     strings.Builder
+	thinkDecided   bool
+	thinkDuplicate bool
+	reasoningSeen  strings.Builder
+
 	items        []openResponsesItem
 	itemIndex    int64
 	pendingCalls map[int]*pendingToolCall // keyed by chat tool fragment index
