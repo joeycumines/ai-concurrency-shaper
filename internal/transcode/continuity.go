@@ -421,7 +421,7 @@ func responseItemsToTurns(response CanonicalResponse, context *ExchangeContext) 
 				turns[len(turns)-1].Parts = append(turns[len(turns)-1].Parts, parts...)
 				continue
 			}
-			turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: parts})
+			turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: parts, Phase: value.Phase})
 		case *CanonicalFunctionCallItem:
 			// Retained history is re-validated by the REQUEST-side renderer,
 			// which requires object-shaped arguments. The response path

@@ -36,6 +36,8 @@ func continuitySampleTurns() []CanonicalTurn {
 			CanonicalReasoning{Token: "YWNzLWVudmVsb3Bl"},
 		}},
 		{Role: CanonicalDeveloper, Parts: []CanonicalPart{CanonicalText{Text: ""}}},
+		{Role: CanonicalAssistant, Phase: Optional[string]{Value: "commentary", Set: true}, Parts: []CanonicalPart{CanonicalText{Text: "phase"}}},
+		{Role: CanonicalAssistant, Phase: Optional[string]{Set: true}, Parts: []CanonicalPart{CanonicalText{Text: "empty phase"}}},
 	}
 }
 

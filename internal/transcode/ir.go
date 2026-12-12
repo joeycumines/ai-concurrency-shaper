@@ -134,6 +134,10 @@ type GeminiCallSignature struct {
 type CanonicalTurn struct {
 	Role  CanonicalRole
 	Parts []CanonicalPart
+	// Phase is the Responses message phase (commentary or final_answer) of an
+	// assistant message, one value per message item. It survives continuity so
+	// a Responses target can reproduce it.
+	Phase Optional[string]
 }
 
 // CanonicalTool is a function tool definition.

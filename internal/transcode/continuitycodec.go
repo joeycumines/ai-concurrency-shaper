@@ -24,6 +24,10 @@ type continuityRecordDocument struct {
 type continuityTurn struct {
 	Role  string           `json:"role"`
 	Parts []continuityPart `json:"parts"`
+	// Phase is the Responses message phase; phase_set keeps an empty explicit
+	// value distinct from absence.
+	Phase    string `json:"phase,omitempty"`
+	PhaseSet bool   `json:"phase_set,omitempty"`
 }
 
 // continuityPart is one tagged part. Only the fields of its type are set.
@@ -72,7 +76,7 @@ const (
 func EncodeContinuityTurns(turns []CanonicalTurn, depth int) ([]byte, error) {
 	doc := continuityRecordDocument{Version: ContinuityCodecVersion, Depth: depth}
 	for _, turn := range turns {
-		encoded := continuityTurn{Role: string(turn.Role)}
+		encoded := continuityTurn{Role: string(turn.Role), Phase: turn.Phase.Value, PhaseSet: turn.Phase.Set}
 		for _, part := range turn.Parts {
 			value, err := encodeContinuityPart(part)
 			if err != nil {
@@ -132,7 +136,10 @@ func DecodeContinuityTurns(data []byte) ([]CanonicalTurn, int, error) {
 	}
 	turns := make([]CanonicalTurn, 0, len(doc.Turns))
 	for _, encoded := range doc.Turns {
-		turn := CanonicalTurn{Role: CanonicalRole(encoded.Role)}
+		turn := CanonicalTurn{
+			Role:  CanonicalRole(encoded.Role),
+			Phase: Optional[string]{Value: encoded.Phase, Set: encoded.PhaseSet},
+		}
 		for _, part := range encoded.Parts {
 			decoded, err := decodeContinuityPart(part)
 			if err != nil {
