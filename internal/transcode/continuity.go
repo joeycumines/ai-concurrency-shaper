@@ -454,6 +454,18 @@ func responseItemsToTurns(response CanonicalResponse, context *ExchangeContext) 
 			if token, ok := context.reasoningItemToken(item); ok {
 				turns = appendAssistantPart(turns, CanonicalReasoning{Token: token})
 			}
+		case *CanonicalCompactionItem:
+			// The shared compaction state is retained as a sealed carrier, so a
+			// follow-up through another replica can replay it.
+			raw, err := json.Marshal(map[string]any{
+				"id": value.ID, "type": "compaction", "encrypted_content": value.EncryptedContent,
+			})
+			if err != nil {
+				continue
+			}
+			if token, ok := context.sealReasoning(reasoningResponsesCompaction, raw); ok {
+				turns = appendAssistantPart(turns, CanonicalReasoning{Token: token})
+			}
 		default:
 			continue
 		}
