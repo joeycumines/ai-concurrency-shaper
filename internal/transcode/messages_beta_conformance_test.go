@@ -73,8 +73,9 @@ func TestClaudeThinkingDisplayUpdatesDecodes(t *testing.T) {
 		"chat": func(r CanonicalRequest, c *ExchangeContext) ([]byte, ConversionReport, error) {
 			return RenderChatRequest(r, c, ChatCapabilities{})
 		},
-		"responses": RenderResponsesRequest,
-		"gemini":    RenderGeminiRequest,
+		"responses":    RenderResponsesRequest,
+		"gemini":       RenderGeminiRequest,
+		"interactions": RenderInteractionsRequest,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := render(withoutTools, testExchangeContext()); err == nil {
@@ -140,8 +141,9 @@ func TestClaudeThinkingBetweenToolsDecodes(t *testing.T) {
 		"chat": func(r CanonicalRequest, c *ExchangeContext) ([]byte, ConversionReport, error) {
 			return RenderChatRequest(r, c, ChatCapabilities{})
 		},
-		"responses": RenderResponsesRequest,
-		"gemini":    RenderGeminiRequest,
+		"responses":    RenderResponsesRequest,
+		"gemini":       RenderGeminiRequest,
+		"interactions": RenderInteractionsRequest,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := render(withoutTools, testExchangeContext()); err == nil {
