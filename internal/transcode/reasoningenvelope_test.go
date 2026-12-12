@@ -3,6 +3,7 @@ package transcode
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -692,11 +693,14 @@ func TestThinkingDropKeepsMessageStructure(t *testing.T) {
 		{Role: CanonicalAssistant, Parts: []CanonicalPart{CanonicalReasoning{Token: gapped}}},
 		{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "second"}}},
 	}}
+	limit := 64
+	request.MaxOutputTokens = &limit
 	context := &ExchangeContext{
 		IDs:                    NewExchangeIDs(),
 		LossPolicy:             allLossesPolicy(),
 		ReasoningCodec:         codec,
 		ReasoningExchangeScope: scope,
+		ModelMaxOutputTokens:   &limit,
 	}
 	var report ConversionReport
 	if err := resolveReasoning(&request, context, &report); err != nil {
@@ -710,5 +714,59 @@ func TestThinkingDropKeepsMessageStructure(t *testing.T) {
 	}
 	if second, ok := request.Turns[1].Parts[0].(CanonicalText); !ok || second.Text != "second" {
 		t.Fatalf("turn 1 = %+v", request.Turns[1])
+	}
+}
+
+// TestToolLoopThinkingLossForwardsConfig proves a dropped tool-loop thinking
+// block is recorded as a loss while the request's thinking configuration is
+// forwarded unchanged: the upstream owns its own rules.
+func TestToolLoopThinkingLossForwardsConfig(t *testing.T) {
+	scope := testEnvelopeScope()
+	codec := testEnvelopeCodec(t, strings.Repeat("k", 32))
+	foreign := scope
+	foreign.Principal = "user-b"
+	gapped, _ := sealArtifact(t, codec, foreign, reasoningAnthropicBlock, familyArtifact(reasoningAnthropicBlock))
+
+	budget := 1024
+	request := CanonicalRequest{
+		ClientModel: "claude-x",
+		Thinking:    &CanonicalThinking{Type: "enabled", BudgetTokens: &budget},
+		Turns: []CanonicalTurn{
+			{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}},
+			{Role: CanonicalAssistant, Parts: []CanonicalPart{
+				CanonicalReasoning{Token: gapped},
+				CanonicalFunctionCall{CallID: "call_1", Name: "lookup", Arguments: json.RawMessage(`{}`)},
+			}},
+			{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalFunctionResult{CallID: "call_1", Parts: []CanonicalPart{CanonicalText{Text: "ok"}}}}},
+			{Role: CanonicalAssistant, Parts: []CanonicalPart{CanonicalText{Text: "done"}}},
+		},
+	}
+	context := &ExchangeContext{
+		IDs:                    NewExchangeIDs(),
+		LossPolicy:             allLossesPolicy(),
+		ReasoningCodec:         codec,
+		ReasoningExchangeScope: scope,
+	}
+	var report ConversionReport
+	if err := resolveReasoning(&request, context, &report); err != nil {
+		t.Fatal(err)
+	}
+	lost := false
+	for _, loss := range report.Losses {
+		// A principal mismatch uses its granular key; any other cause uses
+		// authenticated_thinking. Either is a recorded loss.
+		lost = lost || loss.Feature == FeatureAuthenticatedThinking || loss.Feature == FeatureReasoningPrincipalMismatch
+	}
+	if !lost {
+		t.Fatalf("the dropped thinking block was not recorded: %+v", report.Losses)
+	}
+	outputLimit := 64
+	request.MaxOutputTokens = &outputLimit
+	rendered, _, err := RenderMessagesRequest(request, context)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"thinking":{"type":"enabled","budget_tokens":1024}`) {
+		t.Fatalf("the thinking configuration was rewritten: %s", rendered)
 	}
 }
