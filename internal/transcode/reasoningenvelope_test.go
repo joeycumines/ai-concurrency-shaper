@@ -676,3 +676,39 @@ func TestThinkingRunGapCascade(t *testing.T) {
 		})
 	}
 }
+
+// TestThinkingDropKeepsMessageStructure proves that an assistant message
+// emptied by a reasoning drop is omitted, leaving adjacent user messages
+// unmerged (the API combines consecutive same-role turns itself).
+func TestThinkingDropKeepsMessageStructure(t *testing.T) {
+	scope := testEnvelopeScope()
+	codec := testEnvelopeCodec(t, strings.Repeat("k", 32))
+	foreign := scope
+	foreign.Principal = "user-b"
+	gapped, _ := sealArtifact(t, codec, foreign, reasoningAnthropicBlock, familyArtifact(reasoningAnthropicBlock))
+
+	request := CanonicalRequest{Turns: []CanonicalTurn{
+		{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "first"}}},
+		{Role: CanonicalAssistant, Parts: []CanonicalPart{CanonicalReasoning{Token: gapped}}},
+		{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "second"}}},
+	}}
+	context := &ExchangeContext{
+		IDs:                    NewExchangeIDs(),
+		LossPolicy:             allLossesPolicy(),
+		ReasoningCodec:         codec,
+		ReasoningExchangeScope: scope,
+	}
+	var report ConversionReport
+	if err := resolveReasoning(&request, context, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(request.Turns) != 2 {
+		t.Fatalf("turns = %d, want the emptied assistant turn omitted", len(request.Turns))
+	}
+	if first, ok := request.Turns[0].Parts[0].(CanonicalText); !ok || first.Text != "first" {
+		t.Fatalf("turn 0 = %+v", request.Turns[0])
+	}
+	if second, ok := request.Turns[1].Parts[0].(CanonicalText); !ok || second.Text != "second" {
+		t.Fatalf("turn 1 = %+v", request.Turns[1])
+	}
+}
