@@ -1,5 +1,7 @@
 package transcode
 
+import "strings"
+
 // derefStr returns the value of s, or "" when s is nil.
 func derefStr(s *string) string {
 	if s == nil {
@@ -59,6 +61,43 @@ const chatProviderReasoningBothDetail = "chat response carries conflicting reaso
 // fragment, and cross-delta deduplication would require buffering the whole
 // stream. The caller supplies the per-surface report paths and owns the
 // surface-specific rejection/encoding decision.
+// The think tag delimiters, spelled once.
+const (
+	openThinkTag  = "<" + "think>"
+	closeThinkTag = "</" + "think>"
+)
+
+// stripDuplicatedThink removes a leading think span from content when it
+// byte-equals the resolved reasoning text: llama-server's deepseek-legacy
+// format repeats the reasoning inside content. Raw think content with no
+// reasoning field is ordinary content and never reaches here.
+func stripDuplicatedThink(content, reasoning string) (string, bool) {
+	if reasoning == "" {
+		return content, false
+	}
+	if rest, ok := strings.CutPrefix(content, openThinkTag+reasoning+closeThinkTag); ok {
+		return rest, true
+	}
+	return content, false
+}
+
+// stripDuplicatedThinkFromParts rewrites the first text part, reporting
+// whether it stripped a duplicated span.
+func stripDuplicatedThinkFromParts(parts []CanonicalPart, reasoning string) ([]CanonicalPart, bool) {
+	for i, part := range parts {
+		text, ok := part.(CanonicalText)
+		if !ok {
+			continue
+		}
+		if rest, stripped := stripDuplicatedThink(text.Text, reasoning); stripped {
+			parts[i] = CanonicalText{Text: rest}
+			return parts, true
+		}
+		return parts, false
+	}
+	return parts, false
+}
+
 func resolveChatReasoningSpelling(
 	reasoning, reasoningContent *string,
 	reasoningPath, reasoningContentPath string,

@@ -923,3 +923,29 @@ func asUpstreamWire(err error, target **UpstreamWireError) (error, bool) {
 	}
 	return err, false
 }
+
+// TestChatThinkTagDuplicateStripped proves a leading think span that repeats
+// the reasoning field is removed from content with a Note, while raw think
+// content without a reasoning field passes unchanged.
+func TestChatThinkTagDuplicateStripped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reasoning *string
+		content   string
+		want      string
+		stripped  bool
+	}{
+		"duplicate": {new("hidden"), "<think>hidden</think>answer", "answer", true},
+		"mismatch":  {new("other"), " thinkinghidden</think>answer", "</think>answer", false},
+		"raw only":  {nil, " thinkinghidden</think>answer", " thinkinghidden</think>answer", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, stripped := stripDuplicatedThink(tc.content, derefString(tc.reasoning))
+			if stripped != tc.stripped {
+				t.Fatalf("stripped = %v, want %v", stripped, tc.stripped)
+			}
+			if tc.stripped && got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
