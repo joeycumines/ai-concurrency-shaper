@@ -142,15 +142,11 @@ func (s *chatResponsesStreamState) convertChunk(
 			events = append(events, deltaEvents...)
 		}
 		if choice.FinishReason != nil {
-			if mode := s.ctx.chatReplayMode(); (mode == "reasoning_content" || mode == "reasoning") &&
-				s.reasoningSeen.Len() > 0 && !s.replayNoted {
-				s.replayNoted = true
-				sealed, err := s.sealStreamReasoning()
-				if err != nil {
-					return nil, err
-				}
-				events = append(events, sealed...)
+			sealed, err := s.sealStreamReplay()
+			if err != nil {
+				return nil, err
 			}
+			events = append(events, sealed...)
 			// An undecided think probe settles as ordinary content.
 			if pending := s.probeThink("", true); pending != "" {
 				emitted, err := s.emitText(pending)
@@ -179,6 +175,16 @@ func (s *chatResponsesStreamState) convertDelta(
 	delta *ChatStreamDelta,
 ) ([]ResponsesSSEEvent, error) {
 	var events []ResponsesSSEEvent
+	if len(delta.ReasoningDetails) > 0 {
+		if err := s.mergeReasoningDetailsFragment(delta.ReasoningDetails); err != nil {
+			return nil, err
+		}
+	}
+	if len(delta.ExtraContent) > 0 {
+		if signature := googleThoughtSignature(delta.ExtraContent); signature != "" {
+			s.extraMessage = signature
+		}
+	}
 	if s.deferContent(delta) {
 		if err := s.holdContent(delta); err != nil {
 			return nil, err

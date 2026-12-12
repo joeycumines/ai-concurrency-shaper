@@ -63,9 +63,15 @@ type chatResponsesStreamState struct {
 	// reasoningSourceField is the provider member the reasoning came from.
 	replayNoted          bool
 	reasoningSourceField string
-	thinkDecided         bool
-	thinkDuplicate       bool
-	reasoningSeen        strings.Builder
+	// detailsMerged merges streamed reasoning_details fragments by index.
+	detailsMerged map[int]map[string]any
+	// extraCalls maps a streamed call id to its Google thought signature, and
+	// extraMessage is the message-level one.
+	extraCalls     map[string]string
+	extraMessage   string
+	thinkDecided   bool
+	thinkDuplicate bool
+	reasoningSeen  strings.Builder
 
 	items        []openResponsesItem
 	itemIndex    int64

@@ -1,9 +1,14 @@
 package transcode
 
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+)
+
 // Chat reasoning replay: the mode in force decides which provider reasoning
 // member is captured into a sealed record and restored on the next request.
-
-import "encoding/json"
 
 // sealChatReasoning captures the active mode's reasoning text as a
 // chat_reasoning_text record and appends its carrier to the response.
@@ -165,4 +170,186 @@ func (s *chatResponsesStreamState) sealStreamReasoning() ([]ResponsesSSEEvent, e
 		s.builder.OutputItemAdded(outputIndex, item),
 		s.builder.OutputItemDone(outputIndex, item),
 	}, nil
+}
+
+// mergeReasoningDetailsFragment folds one streamed details array into the
+// per-index merge: text, summary, and data concatenate; signature, id, and
+// format take the last non-empty value; other members keep the first value;
+// and a shared index must agree on its identity.
+func (s *chatResponsesStreamState) mergeReasoningDetailsFragment(raw json.RawMessage) error {
+	var entries []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return s.wireError(fmt.Errorf("reasoning_details: %w", err))
+	}
+	if s.detailsMerged == nil {
+		s.detailsMerged = make(map[int]map[string]any)
+	}
+	for _, entry := range entries {
+		var index int
+		rawIndex, ok := entry["index"]
+		if !ok || json.Unmarshal(rawIndex, &index) != nil {
+			return s.wireError(errors.New("a reasoning_details entry has no numeric index"))
+		}
+		merged, ok := s.detailsMerged[index]
+		if !ok {
+			merged = make(map[string]any)
+			s.detailsMerged[index] = merged
+		}
+		for name, value := range entry {
+			if name == "index" {
+				continue
+			}
+			var text string
+			isString := json.Unmarshal(value, &text) == nil
+			switch name {
+			case "type", "id", "format":
+				if !isString {
+					return s.wireError(fmt.Errorf("reasoning_details %s is not a string", name))
+				}
+				if existing, present := merged[name].(string); present && existing != "" && text != "" && existing != text {
+					return s.wireError(fmt.Errorf("reasoning_details index %d disagrees on %s", index, name))
+				}
+				if text != "" {
+					merged[name] = text
+				}
+			case "text", "summary", "data":
+				if !isString {
+					return s.wireError(fmt.Errorf("reasoning_details %s is not a string", name))
+				}
+				if existing, ok := merged[name].(string); ok {
+					merged[name] = existing + text
+				} else {
+					merged[name] = text
+				}
+			case "signature":
+				if text != "" {
+					merged[name] = text
+				}
+			default:
+				if _, present := merged[name]; !present {
+					merged[name] = value
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// mergedReasoningDetails renders the merged entries in ascending index order.
+func (s *chatResponsesStreamState) mergedReasoningDetails() ([]byte, error) {
+	if len(s.detailsMerged) == 0 {
+		return nil, nil
+	}
+	indexes := make([]int, 0, len(s.detailsMerged))
+	for index := range s.detailsMerged {
+		indexes = append(indexes, index)
+	}
+	sort.Ints(indexes)
+	out := make([]map[string]any, 0, len(indexes))
+	for _, index := range indexes {
+		entry := map[string]any{"index": index}
+		for name, value := range s.detailsMerged[index] {
+			entry[name] = value
+		}
+		out = append(out, entry)
+	}
+	return json.Marshal(out)
+}
+
+// sealStreamReplay seals the active mode's streamed artifacts into carriers.
+func (s *chatResponsesStreamState) sealStreamReplay() ([]ResponsesSSEEvent, error) {
+	mode := s.ctx.chatReplayMode()
+	if mode == "" || s.replayNoted {
+		return nil, nil
+	}
+	s.replayNoted = true
+	switch mode {
+	case "reasoning_content", "reasoning":
+		if s.reasoningSeen.Len() == 0 {
+			return nil, nil
+		}
+		return s.sealStreamReasoning()
+	case "reasoning_details":
+		details, err := s.mergedReasoningDetails()
+		if err != nil || len(details) == 0 {
+			return nil, err
+		}
+		return s.sealStreamCarrier(reasoningChatReasoningDetails, details)
+	case "google_extra_content":
+		return s.sealStreamExtraContent()
+	}
+	return nil, nil
+}
+
+// sealStreamCarrier seals one artifact as a carrier reasoning item.
+func (s *chatResponsesStreamState) sealStreamCarrier(family reasoningFamily, artifact []byte) ([]ResponsesSSEEvent, error) {
+	unit, err := replayUnitFromArtifact(family, artifact)
+	if err != nil {
+		return nil, err
+	}
+	token, ok := s.ctx.sealReasoningUnits(nil, unit)
+	if !ok {
+		return nil, s.report.Lose(s.policy, FeatureAuthenticatedThinking, "choices[].delta",
+			"the streamed reasoning cannot be carried for this exchange")
+	}
+	if err := s.budget.addItem(); err != nil {
+		return nil, s.wireError(err)
+	}
+	item := sealedReasoningItem(s.ctx.IDs.New("rs_"), token)
+	outputIndex := s.itemIndex
+	s.itemIndex++
+	s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, openPartIndex: -1, item: item})
+	return []ResponsesSSEEvent{
+		s.builder.OutputItemAdded(outputIndex, item),
+		s.builder.OutputItemDone(outputIndex, item),
+	}, nil
+}
+
+// sealStreamExtraContent seals the streamed Google thought signatures.
+func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent, error) {
+	var events []ResponsesSSEEvent
+	seal := func(signature, level, callID, fnName, args string) error {
+		record, err := json.Marshal(map[string]string{"signature": signature, "level": level})
+		if err != nil {
+			return err
+		}
+		unit, err := replayUnitFromArtifact(reasoningChatExtraContentSignature, record)
+		if err != nil {
+			return err
+		}
+		unit.Anchor.CallID = callID
+		token, ok := s.ctx.sealReasoningUnits(nil, unit)
+		if !ok {
+			return s.report.Lose(s.policy, FeatureAuthenticatedThinking, "choices[].delta.extra_content",
+				"the thought signature cannot be carried for this exchange")
+		}
+		if err := s.budget.addItem(); err != nil {
+			return s.wireError(err)
+		}
+		item := sealedReasoningItem(s.ctx.IDs.New("rs_"), token)
+		outputIndex := s.itemIndex
+		s.itemIndex++
+		s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, openPartIndex: -1, item: item})
+		events = append(events,
+			s.builder.OutputItemAdded(outputIndex, item),
+			s.builder.OutputItemDone(outputIndex, item),
+		)
+		return nil
+	}
+	if s.extraMessage != "" {
+		if err := seal(s.extraMessage, "message", "", "", ""); err != nil {
+			return nil, err
+		}
+	}
+	ids := make([]string, 0, len(s.extraCalls))
+	for id := range s.extraCalls {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if err := seal(s.extraCalls[id], "tool_call", id, "", ""); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
 }

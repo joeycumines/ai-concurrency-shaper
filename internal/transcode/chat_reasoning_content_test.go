@@ -1247,3 +1247,43 @@ func TestChatExtraContentPlaceholderFallback(t *testing.T) {
 		t.Fatalf("the placeholder was not recorded: %+v", report.Losses)
 	}
 }
+
+// TestChatStreamReasoningDetailsMerged proves streamed details fragments merge
+// by index into one sealed record.
+func TestChatStreamReasoningDetailsMerged(t *testing.T) {
+	codec := mustEphemeralCodec(t)
+	ctx := testStreamContext()
+	ctx.ReasoningCodec = codec
+	ctx.ChatReasoningReplay = "reasoning_details"
+	state := newChatResponsesStreamState(ctx, allLossesPolicy(), ChatCapabilities{}, "resp_1", "m", 1, nil)
+	stream := sseChatChunk(`{"reasoning_details":[{"type":"reasoning.text","index":0,"text":"hel"}]}`, "") +
+		sseChatChunk(`{"reasoning_details":[{"type":"reasoning.text","index":0,"text":"lo"}]}`, "stop")
+	for frame := range strings.SplitSeq(strings.TrimSpace(stream), "\n\n") {
+		chunk, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(strings.TrimPrefix(frame, "data: "))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := state.Convert(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var token string
+	for _, item := range state.items {
+		if reasoning, ok := item.item.(*ResponsesReasoningOutputItem); ok && reasoning.EncryptedContent != "" {
+			token = string(reasoning.EncryptedContent)
+		}
+	}
+	if token == "" {
+		t.Fatalf("no sealed details carrier: %+v", state.items)
+	}
+	family, data, err := openArtifact(t, codec, ExchangeScope{}, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if family != reasoningChatReasoningDetails {
+		t.Fatalf("family = %q", family)
+	}
+	if !strings.Contains(string(data), `"text":"hello"`) {
+		t.Fatalf("the fragments were not merged: %s", data)
+	}
+}
