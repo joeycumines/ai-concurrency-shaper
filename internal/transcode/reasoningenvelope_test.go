@@ -770,3 +770,32 @@ func TestToolLoopThinkingLossForwardsConfig(t *testing.T) {
 		t.Fatalf("the thinking configuration was rewritten: %s", rendered)
 	}
 }
+
+// TestGeminiInlineSignedPartRoundTrip proves a signed inline part keeps its
+// payload and media type through the envelope, anchored by its hash.
+func TestGeminiInlineSignedPartRoundTrip(t *testing.T) {
+	codec := testEnvelopeCodec(t, strings.Repeat("k", 32))
+	scope := testEnvelopeScope()
+	signed := geminiSignature{
+		Signature: "opaque", InlineData: "iVBORw0KGgo=", InlineMimeType: "image/png",
+	}
+	raw, err := json.Marshal(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _ := sealArtifact(t, codec, scope, reasoningGeminiPart, raw)
+	family, data, err := openArtifact(t, codec, scope, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if family != reasoningGeminiPart {
+		t.Fatalf("family = %q", family)
+	}
+	var restored geminiSignature
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.InlineData != signed.InlineData || restored.InlineMimeType != signed.InlineMimeType {
+		t.Fatalf("restored = %+v, want the inline payload", restored)
+	}
+}

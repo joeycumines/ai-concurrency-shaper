@@ -2,6 +2,9 @@ package transcode
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 
@@ -48,6 +51,11 @@ type geminiSignature struct {
 	// Replay consumes that copy before restoring this signed part, so its
 	// signature stays on the original text without duplicating the answer.
 	TextInContent bool `json:"visible,omitempty"`
+
+	// InlineData is the base64 payload of a signed inline part and
+	// InlineMimeType its media type, carried so the part restores exactly.
+	InlineData     string `json:"inline,omitempty"`
+	InlineMimeType string `json:"inline_mime,omitempty"`
 }
 
 // CanonicalReasoning is opaque reasoning at its place in an assistant turn. A
@@ -66,6 +74,17 @@ func (CanonicalReasoning) isCanonicalPart() {}
 type geminiCallSignature struct {
 	CallID    string
 	Signature string
+}
+
+// inlineDataSHA256 hashes an inline payload, decoding base64 when valid so a
+// re-spelled encoding of the same bytes hashes the same.
+func inlineDataSHA256(data string) string {
+	raw, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		raw = []byte(data)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // sealReasoning packs one artifact into a v2 replay unit and seals it.
@@ -141,6 +160,14 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			if signed.Text != nil {
 				unit.Anchor.HasText = true
 				unit.setField(2, EnvelopeEncodingUTF8, []byte(*signed.Text))
+			}
+			if signed.InlineData != "" {
+				unit.Anchor.InlineSHA256 = inlineDataSHA256(signed.InlineData)
+				inline, err := json.Marshal(map[string]string{"mime": signed.InlineMimeType, "data": signed.InlineData})
+				if err != nil {
+					return unit, err
+				}
+				unit.setField(3, EnvelopeEncodingUTF8, inline)
 			}
 		}
 		unit.setField(1, tag, raw)
@@ -366,6 +393,16 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 			return nil, "", nil, packErr
 		}
 		signed := geminiSignature{Signature: packed, Thought: unit.Anchor.Thought, TextInContent: unit.Anchor.TextInContent}
+		if inline, _ := unit.field(3); inline != nil {
+			var carried struct {
+				Mime string `json:"mime"`
+				Data string `json:"data"`
+			}
+			if err := json.Unmarshal(inline, &carried); err != nil {
+				return nil, "", nil, err
+			}
+			signed.InlineData, signed.InlineMimeType = carried.Data, carried.Mime
+		}
 		if text, _ := unit.field(2); unit.Anchor.HasText {
 			value := string(text)
 			signed.Text = &value

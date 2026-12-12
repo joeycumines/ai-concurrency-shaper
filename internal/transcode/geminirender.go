@@ -257,6 +257,14 @@ func RenderGeminiRequest(
 				if signed.Thought {
 					rendered.Thought = new(true)
 				}
+				if signed.InlineData != "" {
+					// A signed inline part restores as inline data, not text.
+					rendered.Text = nil
+					rendered.InlineData = &geminigeneratecontent.Blob{
+						MimeType: signed.InlineMimeType,
+						Data:     signed.InlineData,
+					}
+				}
 				content.Parts = append(content.Parts, rendered)
 			case CanonicalImage:
 				if p.URL != "" {

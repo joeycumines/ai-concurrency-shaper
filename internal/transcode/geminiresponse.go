@@ -637,10 +637,15 @@ func jsonObjectShaped(raw json.RawMessage) bool {
 // reunite the two representations without duplicating or merging signed parts.
 func geminiPartSignature(part geminigeneratecontent.Part, capabilities ChatCapabilities) geminiSignature {
 	thought := part.Thought != nil && *part.Thought
-	return geminiSignature{
+	signed := geminiSignature{
 		Signature:     *part.ThoughtSignature,
 		Text:          part.Text,
 		Thought:       thought,
 		TextInContent: !thought || (capabilities.ProviderReasoningText && !capabilities.ProviderReasoningThinking),
 	}
+	if part.InlineData != nil {
+		signed.InlineData = part.InlineData.Data
+		signed.InlineMimeType = part.InlineData.MimeType
+	}
+	return signed
 }
