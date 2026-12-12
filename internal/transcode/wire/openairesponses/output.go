@@ -312,9 +312,6 @@ func (r *ReasoningOutputItem) Validate() error {
 	return nil
 }
 
-// DecodeOutputItem decodes one output item through its tagged variant.
-// Unknown item types produce a wire.UnsupportedTypeError identifying the
-// exact type, never a silent drop.
 // CompactionOutputItem is a server-side compaction output item.
 type CompactionOutputItem struct {
 	ID               string     `json:"id,omitempty"`
@@ -338,6 +335,9 @@ func (c *CompactionOutputItem) Validate() error {
 	return nil
 }
 
+// DecodeOutputItem decodes one output item through its tagged variant.
+// Unknown item types produce a wire.UnsupportedTypeError identifying the
+// exact type, never a silent drop.
 func DecodeOutputItem(data []byte) (OutputItem, error) {
 	var probe struct {
 		Type string `json:"type"`

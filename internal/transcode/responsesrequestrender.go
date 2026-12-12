@@ -235,6 +235,10 @@ func RenderResponsesRequest(
 			"the source request has no turn that can be represented in the Responses input",
 		)
 	}
+	// The sealed phase record names the ordinal of its assistant message, so
+	// the renderer matches it to the assistant items it actually emits.
+	assistantOrdinal := 0
+	lastAssistantOrdinal := -1
 	// Sibling upstream ids restored with a reasoning item are applied to the
 	// items that follow it, in order.
 	var pendingPaired []string
@@ -335,6 +339,8 @@ func RenderResponsesRequest(
 				}
 				takePairedID(&item.ID)
 				input = append(input, item)
+				lastAssistantOrdinal = assistantOrdinal
+				assistantOrdinal++
 				produced++
 				return nil
 			}
@@ -350,6 +356,8 @@ func RenderResponsesRequest(
 			// must never consume one.
 			if len(item.Content.Parts) > 0 && turn.Role == CanonicalAssistant {
 				takePairedID(&item.ID)
+				lastAssistantOrdinal = assistantOrdinal
+				assistantOrdinal++
 			}
 			input = append(input, item)
 			produced++
@@ -406,29 +414,29 @@ func RenderResponsesRequest(
 					return nil, report, err
 				}
 				// A restored message-phase record is not an input item: it is
-				// applied to its message by ordinal.
-				var phaseRecord struct {
-					Ordinal *int   `json:"ordinal"`
-					Phase   string `json:"phase"`
-				}
-				if json.Unmarshal(value.Data, &phaseRecord) == nil && phaseRecord.Ordinal != nil {
-					// The carrier FOLLOWS its message, so the record applies to
-					// the item just emitted; a record with nothing to attach to
-					// is a named loss, never a silent shift onto a later item.
+				// applied to the assistant message with its recorded ordinal.
+				if value.Kind == reasoningResponsesMessagePhase {
+					var phaseRecord struct {
+						Ordinal *int   `json:"ordinal"`
+						Phase   string `json:"phase"`
+					}
 					applied := false
-					if len(input) > 0 {
+					if json.Unmarshal(value.Data, &phaseRecord) == nil && phaseRecord.Ordinal != nil &&
+						*phaseRecord.Ordinal == lastAssistantOrdinal && len(input) > 0 {
 						switch last := input[len(input)-1].(type) {
 						case *ResponsesPreviousOutputMessage:
 							last.Phase = phaseRecord.Phase
 							applied = true
 						case *ResponsesEasyInputMessage:
-							last.Phase = phaseRecord.Phase
-							applied = true
+							if last.Role == ResponsesInputRoleAssistant {
+								last.Phase = phaseRecord.Phase
+								applied = true
+							}
 						}
 					}
 					if !applied {
 						if err := report.Lose(context.lossPolicy(), FeatureOutputPhase, turnPath+".phase",
-							"the sealed message phase has no replayed message to attach to"); err != nil {
+							"the sealed message phase has no matching replayed assistant message"); err != nil {
 							return nil, report, err
 						}
 					}

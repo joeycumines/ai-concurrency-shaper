@@ -733,20 +733,14 @@ func applyThinkingCascade(
 				lastRetained = i
 			}
 		}
-		// The upstream requires ONE unbroken thinking run. A gap exists
-		// whenever a later thinking run is retained after an assistant message
-		// that carried no thinking (or after a dropped block): either shape
-		// makes the strict upstream reject the whole request.
+		// A dropped thinking carrier is the only gap pruning can repair: the
+		// upstream requires one unbroken run, and pruning an older RETAINED run
+		// would change the prefix the newer signature binds, turning a working
+		// replay into a refusal. A text-only assistant turn between two runs is
+		// left alone for the same reason.
 		cut := -1
 		for i, run := range runs {
-			if i >= lastRetained {
-				continue
-			}
-			if run.dropped {
-				cut = i
-				continue
-			}
-			if run.outputIndex >= 0 && !run.carrier && turns[run.outputIndex].Role == CanonicalAssistant {
+			if run.dropped && i < lastRetained {
 				cut = i
 			}
 		}

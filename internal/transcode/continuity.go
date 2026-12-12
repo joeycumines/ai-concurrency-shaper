@@ -419,6 +419,10 @@ func responseItemsToTurns(response CanonicalResponse, context *ExchangeContext) 
 			}
 			if len(turns) > 0 && endsInReasoning(turns) {
 				turns[len(turns)-1].Parts = append(turns[len(turns)-1].Parts, parts...)
+				// The folded message's phase survives on the merged turn.
+				if value.Phase.Set && !turns[len(turns)-1].Phase.Set {
+					turns[len(turns)-1].Phase = value.Phase
+				}
 				continue
 			}
 			turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: parts, Phase: value.Phase})

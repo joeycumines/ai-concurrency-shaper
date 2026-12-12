@@ -145,7 +145,7 @@ func (h *TranscodeHandler) streamResponse(
 			if id, turns, depth, omitted, ok := src.continuityTurns(context.RequestTurns, context.RequestDepth); ok {
 				if omitted > 0 {
 					h.logRequestError(r, fmt.Errorf(
-						"[%s] continuity retained history omitted %d tool call(s) whose arguments are not a JSON object; a follow-up previous_response_id replays without them",
+						"[%s] continuity retained history omitted %d item(s) that cannot be replayed; a follow-up previous_response_id replays without them",
 						ProvenanceLocalResponseConversionError, omitted,
 					))
 				}

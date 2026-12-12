@@ -442,9 +442,6 @@ func checkEchoSize(echo *ResponsesRequestEcho) error {
 	return nil
 }
 
-// loseInputPhase applies the input-message phase decision at decode time.
-// The canonical IR cannot carry a phase and no target dialect can reproduce
-// it, so its presence is a loss/reject decision regardless of the target
 // phaseOf converts an optional wire phase into the presence-aware canonical form.
 func phaseOf(phase string) Optional[string] {
 	return Optional[string]{Value: phase, Set: phase != ""}

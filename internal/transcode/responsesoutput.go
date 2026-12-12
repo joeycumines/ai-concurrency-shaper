@@ -92,8 +92,8 @@ func continueWithOutput(context *ExchangeContext, requestTurns []CanonicalTurn, 
 	var sealReport ConversionReport
 	sealOmitted := 0
 	if sealed, sealErr := sealCompactionItems(response.Items, context, &sealReport); sealErr != nil {
-		// A refused seal keeps the item out of the retained chain; the
-		// omission is counted and reported by the caller, never silent.
+		// A refused seal leaves the item unreplayable: it is counted as an
+		// omission the caller logs, and the follow-up drops it likewise.
 		sealOmitted++
 	} else {
 		response.Items = sealed
