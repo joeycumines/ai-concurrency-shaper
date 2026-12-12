@@ -400,6 +400,7 @@ func canonicalAssistantTurnToChatMessage(
 	var refusal *string
 	// Reasoning restored from sealed chat records, per provider member.
 	var restoredReasoningContent, restoredReasoning *string
+	var restoredDetails json.RawMessage
 	for i, part := range turn.Parts {
 		switch value := part.(type) {
 		case CanonicalText:
@@ -432,6 +433,18 @@ func canonicalAssistantTurnToChatMessage(
 			continue
 
 		case CanonicalReasoning:
+			if value.Kind == reasoningChatReasoningDetails {
+				if replay.chatReplayMode != "reasoning_details" {
+					if err := replay.report.Lose(replay.policy, FeatureProviderReasoningText,
+						fmt.Sprintf("%s.parts[%d]", turnPath, i),
+						"the replayed reasoning details are dropped because chat reasoning replay is off or in another mode"); err != nil {
+						return ChatMessage{}, err
+					}
+					continue
+				}
+				restoredDetails = append(json.RawMessage(nil), value.Data...)
+				continue
+			}
 			if value.Kind == reasoningChatReasoningText {
 				var record struct {
 					Text        string `json:"text"`
@@ -508,7 +521,7 @@ func canonicalAssistantTurnToChatMessage(
 	// locally instead; the Messages decoder synthesizes an empty text part for
 	// exactly this shape, so a decoder-produced request never reaches here.
 	if len(blocks) == 0 && len(toolCalls) == 0 && refusal == nil &&
-		restoredReasoningContent == nil && restoredReasoning == nil {
+		restoredReasoningContent == nil && restoredReasoning == nil && len(restoredDetails) == 0 {
 		return ChatMessage{}, &UnrepresentableError{
 			Protocol: "chat",
 			Path:     turnPath,
@@ -523,12 +536,14 @@ func canonicalAssistantTurnToChatMessage(
 	if len(blocks) > 0 {
 		message.Content = &content
 	}
-	if len(toolCalls) > 0 || refusal != nil || restoredReasoningContent != nil || restoredReasoning != nil {
+	if len(toolCalls) > 0 || refusal != nil || restoredReasoningContent != nil ||
+		restoredReasoning != nil || len(restoredDetails) > 0 {
 		message.ChatAssistantMessage = &ChatAssistantMessage{
 			ToolCalls:        toolCalls,
 			Refusal:          refusal,
 			Reasoning:        restoredReasoning,
 			ReasoningContent: restoredReasoningContent,
+			ReasoningDetails: restoredDetails,
 		}
 	}
 	return message, nil

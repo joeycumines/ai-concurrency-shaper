@@ -383,6 +383,9 @@ type ChatAssistantMessage struct {
 	// deduplicated as aliases, while conflicting non-empty spellings are a
 	// contradiction, never a merge.
 	ReasoningContent *string `json:"reasoning_content,omitempty"`
+	// ReasoningDetails is the OpenRouter-style structured reasoning array,
+	// carried only by the reasoning_details replay mode.
+	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
 
 	// Opaque provider-extension fields observed on real assistant messages
 	// (e.g. the yolo gateway's token_ids, routed_experts, stop_reason) plus

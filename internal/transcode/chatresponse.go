@@ -150,6 +150,8 @@ type ChatReplayFacts struct {
 	ReasoningText string
 	SourceField   string
 	NextCallID    string
+	// ReasoningDetails is the canonical structured reasoning array.
+	ReasoningDetails []byte
 }
 
 // DecodeChatResponseWithPolicy converts a chat reply without replay facts.
@@ -543,6 +545,14 @@ func decodeChatResponse(
 		for _, call := range calls {
 			facts.NextCallID = call.CallID
 			break
+		}
+		if details := message.ChatAssistantMessage.ReasoningDetails; len(details) > 0 {
+			canonical, err := CanonicalJSON(details)
+			if err != nil {
+				return CanonicalResponse{}, report, upstreamWireError(
+					UpstreamChatCompletions, 0, fmt.Errorf("reasoning_details: %w", err))
+			}
+			facts.ReasoningDetails = canonical
 		}
 	}
 	if err := ValidateCanonicalResponse(response); err != nil {

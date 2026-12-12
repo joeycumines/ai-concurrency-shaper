@@ -1058,3 +1058,63 @@ func TestChatReasoningReplayMode(t *testing.T) {
 		t.Fatalf("off dropped the record silently: %+v", offReport.Losses)
 	}
 }
+
+// TestChatReasoningDetailsReplay proves the structured array is sealed as one
+// canonical document and restored onto the outbound assistant message only in
+// its own mode.
+func TestChatReasoningDetailsReplay(t *testing.T) {
+	details := `[{"type":"reasoning.text","index":0,"text":"step"}]`
+	body := `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",` +
+		`"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_details":` + details + `}}],` +
+		`"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	codec := mustEphemeralCodec(t)
+	context := &ExchangeContext{
+		IDs:                 NewExchangeIDs(),
+		LossPolicy:          allLossesPolicy(),
+		ReasoningCodec:      codec,
+		ChatReasoningReplay: "reasoning_details",
+		Capabilities:        ChatCapabilities{},
+	}
+	var facts ChatReplayFacts
+	response, report, err := decodeChatResponse([]byte(body), &facts, context.Capabilities, context.LossPolicy, context.ToolNames)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(facts.ReasoningDetails) == 0 {
+		t.Fatal("the details were not captured")
+	}
+	if err := sealChatReasoning(&response, facts, context, &report); err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	var token string
+	for _, item := range response.Items {
+		reasoning, ok := item.(*CanonicalReasoningItem)
+		if !ok {
+			continue
+		}
+		var carrier struct {
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if err := json.Unmarshal(reasoning.Raw, &carrier); err == nil {
+			token = carrier.EncryptedContent
+		}
+	}
+	family, data, err := openArtifact(t, codec, ExchangeScope{}, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if family != reasoningChatReasoningDetails {
+		t.Fatalf("family = %q", family)
+	}
+	request := CanonicalRequest{Turns: []CanonicalTurn{{
+		Role:  CanonicalAssistant,
+		Parts: []CanonicalPart{CanonicalText{Text: "answer"}, CanonicalReasoning{Kind: family, Data: data}},
+	}}}
+	rendered, _, err := RenderChatRequest(request, context, context.Capabilities)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"reasoning_details":`) {
+		t.Fatalf("the details were not restored: %s", rendered)
+	}
+}

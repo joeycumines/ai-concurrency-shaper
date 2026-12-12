@@ -37,6 +37,9 @@ const (
 	reasoningInteractionsStepSignature reasoningFamily = "interaction_step_signature"
 	// reasoningChatReasoningText is a chat upstream's assistant reasoning text.
 	reasoningChatReasoningText reasoningFamily = "chat_reasoning_text"
+	// reasoningChatReasoningDetails is a chat upstream's structured reasoning
+	// array, sealed as one canonical document.
+	reasoningChatReasoningDetails reasoningFamily = "chat_reasoning_details"
 	// reasoningInteractionProviderStep is a built-in provider step sealed whole,
 	// anchored by step type and id.
 	reasoningInteractionProviderStep reasoningFamily = "interaction_provider_step"
@@ -182,6 +185,10 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			}
 		}
 		unit.setField(1, tag, raw)
+
+	case reasoningChatReasoningDetails:
+		unit.Kind = ReplayChatReasoningDetails
+		unit.setField(1, EnvelopeEncodingUTF8, data)
 
 	case reasoningChatReasoningText:
 		var record struct {
@@ -440,6 +447,13 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 			return nil, "", nil, packErr
 		}
 		return nil, "", &geminiCallSignature{CallID: unit.Anchor.CallID, Signature: packed}, nil
+
+	case ReplayChatReasoningDetails:
+		details, _ := unit.field(1)
+		if details == nil {
+			return nil, "", nil, errEnvelopeMalformed
+		}
+		return append([]byte(nil), details...), reasoningChatReasoningDetails, nil, nil
 
 	case ReplayChatReasoningText:
 		text, _ := unit.field(1)

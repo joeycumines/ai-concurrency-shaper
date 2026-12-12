@@ -15,6 +15,26 @@ func sealChatReasoning(
 ) error {
 	switch context.chatReplayMode() {
 	case "reasoning_content", "reasoning":
+	case "reasoning_details":
+		if len(facts.ReasoningDetails) == 0 {
+			return nil
+		}
+		unit, err := replayUnitFromArtifact(reasoningChatReasoningDetails, facts.ReasoningDetails)
+		if err != nil {
+			return err
+		}
+		unit.Anchor.NextCallID = facts.NextCallID
+		token, ok := context.sealReasoningUnits(nil, unit)
+		if !ok {
+			return report.Lose(context.lossPolicy(), FeatureAuthenticatedThinking, "choices[].message.reasoning_details",
+				"the structured reasoning cannot be carried for this exchange")
+		}
+		item, err := canonicalSealedReasoning(context.IDs, token)
+		if err != nil {
+			return err
+		}
+		response.Items = append(response.Items, item)
+		return nil
 	default:
 		return nil
 	}
