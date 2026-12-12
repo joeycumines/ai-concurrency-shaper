@@ -55,6 +55,22 @@ func TestClaudeCodeHeadless(t *testing.T) {
 	} else if !strings.Contains(string(requests[beforeResume].body(t)), "Say hello") {
 		t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[beforeResume].body(t)), 1200))
 	}
+
+	// Last, so the reset cannot disturb the assertions above: the chat
+	// upstream receives the replayed reasoning on the resumed turn.
+	simReset(t)
+	simScript(t, "chat-deepseek-kimi-strict", []map[string]any{
+		{"text": "chat first answer", "thinking": map[string]any{"text": "hidden reasoning"}},
+		{"text": "chat second answer"},
+	})
+	chat := sshRun(t, "claude-code",
+		`ANTHROPIC_BASE_URL=http://shaper:8080/claude-code-chat claude -p "Say hello" --model model-claude-code-chat`,
+		90*time.Second)
+	checkVendorPin(t, "claude-code/chat", chat)
+	chatResume := sshRun(t, "claude-code",
+		`ANTHROPIC_BASE_URL=http://shaper:8080/claude-code-chat claude -p "Continue" --model model-claude-code-chat --continue`,
+		90*time.Second)
+	checkVendorPin(t, "claude-code/chat_second", chatResume)
 }
 
 func truncate(s string, n int) string {

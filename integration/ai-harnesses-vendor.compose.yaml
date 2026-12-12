@@ -246,6 +246,8 @@ services:
       - "-native-route"
       - "interactions@/v1beta/interactions"
       - "--provider=claude-code-chat"
+      - "-transcode-chat-reasoning-replay"
+      - "reasoning_content"
       - "-upstream"
       - "http://upstream:18080/p/chat-deepseek-kimi-strict"
       - "-prefix"
