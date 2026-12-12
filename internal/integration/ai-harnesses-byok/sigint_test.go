@@ -122,7 +122,10 @@ func TestBYOKSIGINT(t *testing.T) {
 			if start.ExitCode != 0 {
 				t.Fatalf("start %s: exit %d stderr %q", target.name, start.ExitCode, start.Stderr)
 			}
-			harnessctlJSON(t, &map[string]any{}, "sim", "wait-held", "-profile", target.profile, "-timeout", "20s")
+			// A Node-based CLI can take tens of seconds to start under the load of
+			// a full suite run; the wait is a readiness gate, not an assertion
+			// about latency.
+			harnessctlJSON(t, &map[string]any{}, "sim", "wait-held", "-profile", target.profile, "-timeout", "60s")
 
 			// A terminal Ctrl-C signals the whole foreground process group;
 			// several CLIs are launchers that do not forward it themselves.
