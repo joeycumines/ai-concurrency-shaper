@@ -268,22 +268,45 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 				message = &CanonicalMessageItem{Role: CanonicalAssistant}
 			}
 		}
+		// Consecutive signed artifacts bundle into ONE envelope carrier and
+		// expand in order on replay. A keyless exchange is decided at the
+		// queue point so each caller keeps its own loss and its position.
+		var pendingUnits []ReplayUnit
+		flushBundle := func() error {
+			if len(pendingUnits) == 0 {
+				return nil
+			}
+			units := pendingUnits
+			pendingUnits = nil
+			flushMessage()
+			token, ok := context.sealReasoningUnits(nil, units...)
+			if !ok {
+				return report.Lose(policy, FeatureAuthenticatedThinking, "candidates[].content.parts",
+					"the provider's signed parts cannot be reproduced for this client")
+			}
+			item, err := canonicalSealedReasoning(ids, token)
+			if err != nil {
+				return err
+			}
+			response.Items = append(response.Items, item)
+			return nil
+		}
 		// seal appends opaque reasoning at its place in the reply.
 		seal := func(kind reasoningFamily, signed geminiSignature) (bool, error) {
+			if context == nil || context.ReasoningCodec == nil {
+				// The caller records its own loss at this position.
+				return false, nil
+			}
 			raw, err := json.Marshal(signed)
 			if err != nil {
 				return false, err
 			}
-			token, ok := context.sealReasoning(kind, raw)
-			if !ok {
-				return false, nil
+			unit, err := replayUnitFromArtifact(kind, raw)
+			if err != nil {
+				return false, err
 			}
-			flushMessage()
-			item, err := canonicalSealedReasoning(ids, token)
-			if err == nil {
-				response.Items = append(response.Items, item)
-			}
-			return true, err
+			pendingUnits = append(pendingUnits, unit)
+			return true, nil
 		}
 		signedPart := func(part geminigeneratecontent.Part, path string) error {
 			if sealed, err := seal(reasoningGeminiPart, geminiPartSignature(part, capabilities)); sealed || err != nil {
@@ -324,6 +347,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 							}
 						case capabilities.ProviderReasoningText:
 							// Reasoning mapped to text joins the pending run.
+							if err := flushBundle(); err != nil {
+								return CanonicalResponse{}, report, err
+							}
 							pendingText.WriteString(text)
 							if err := report.Note(
 								FeatureProviderReasoningText,
@@ -349,6 +375,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 						}
 					}
 				} else {
+					if err := flushBundle(); err != nil {
+						return CanonicalResponse{}, report, err
+					}
 					pendingText.WriteString(*part.Text)
 				}
 				if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
@@ -358,6 +387,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 				}
 			case part.FunctionCall != nil:
 				// The call takes its place after the content before it.
+				if err := flushBundle(); err != nil {
+					return CanonicalResponse{}, report, err
+				}
 				flushMessage()
 				call := part.FunctionCall
 				if call.Name == "" {
@@ -476,6 +508,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 					return CanonicalResponse{}, report, err
 				}
 			}
+		}
+		if err := flushBundle(); err != nil {
+			return CanonicalResponse{}, report, err
 		}
 		flushMessage()
 	}
