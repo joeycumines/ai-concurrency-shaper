@@ -155,7 +155,7 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 				if _, ok := restoredMessagePhase(p.Data); ok {
 					// A sealed message phase is Responses metadata, never a
 					// thought step.
-					if err := loseTurnPhase(policy, report, turn, path); err != nil {
+					if err := loseRestoredMessagePhase(policy, report, path); err != nil {
 						return nil, err
 					}
 					continue

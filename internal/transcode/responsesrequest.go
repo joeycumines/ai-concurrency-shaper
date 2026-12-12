@@ -464,6 +464,13 @@ func restoredMessagePhase(data []byte) (string, bool) {
 	return record.Phase, true
 }
 
+// loseRestoredMessagePhase records the phase a consumed sealed record carried
+// when the target cannot reproduce it.
+func loseRestoredMessagePhase(policy LossPolicy, report *ConversionReport, path string) error {
+	return report.Lose(policy, FeatureOutputPhase, path,
+		"the message phase cannot be reproduced in this target dialect")
+}
+
 // loseTurnPhase records the message phase a target cannot reproduce. The
 // Responses target reproduces it and never calls this.
 func loseTurnPhase(

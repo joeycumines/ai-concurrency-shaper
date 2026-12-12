@@ -427,7 +427,7 @@ func messagesTurn(turn CanonicalTurn, path string, replay namespaceReplayResolve
 			if _, ok := restoredMessagePhase(value.Data); ok {
 				// A sealed message phase is Responses metadata: it is never
 				// emitted as a thinking block (which would break the run).
-				if err := loseTurnPhase(replay.policy, replay.report, turn, partPath); err != nil {
+				if err := loseRestoredMessagePhase(replay.policy, replay.report, partPath); err != nil {
 					return anthropicmessages.Message{}, err
 				}
 				continue

@@ -430,8 +430,7 @@ func canonicalAssistantTurnToChatMessage(
 
 		case CanonicalReasoning:
 			if _, ok := restoredMessagePhase(value.Data); ok {
-				if err := replay.report.Lose(replay.policy, FeatureOutputPhase, fmt.Sprintf("%s.parts[%d]", turnPath, i),
-					"the message phase cannot be reproduced in this target dialect"); err != nil {
+				if err := loseRestoredMessagePhase(replay.policy, replay.report, fmt.Sprintf("%s.parts[%d]", turnPath, i)); err != nil {
 					return ChatMessage{}, err
 				}
 				continue

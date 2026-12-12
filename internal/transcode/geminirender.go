@@ -204,7 +204,7 @@ func RenderGeminiRequest(
 				if _, ok := restoredMessagePhase(p.Data); ok {
 					// A sealed message phase is Responses metadata, never a
 					// signed Gemini part.
-					if err := loseTurnPhase(policy, &report, turn, path); err != nil {
+					if err := loseRestoredMessagePhase(policy, &report, path); err != nil {
 						return nil, report, err
 					}
 					continue

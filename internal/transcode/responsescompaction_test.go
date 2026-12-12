@@ -307,3 +307,39 @@ func TestMessagePhaseSealsAndRestores(t *testing.T) {
 		t.Fatalf("phases missing or misordered: %s", body)
 	}
 }
+
+// TestMessagePhaseRecordIsConsumedOffResponses proves a restored phase record
+// crossing to a Messages target is a named loss, never a thinking block after
+// the message text (which would break the upstream's thinking run).
+func TestMessagePhaseRecordIsConsumedOffResponses(t *testing.T) {
+	phase, err := json.Marshal(map[string]any{"ordinal": 0, "phase": "commentary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := 64
+	request := CanonicalRequest{
+		ClientModel:     "claude-x",
+		MaxOutputTokens: &limit,
+		Turns: []CanonicalTurn{{Role: CanonicalAssistant, Parts: []CanonicalPart{
+			CanonicalText{Text: "answer"},
+			CanonicalReasoning{Kind: reasoningResponsesMessagePhase, Data: phase},
+		}}},
+	}
+	context := testExchangeContext()
+	context.LossPolicy = allLossesPolicy()
+	context.ModelMaxOutputTokens = &limit
+	rendered, report, err := RenderMessagesRequest(request, context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rendered), `"thinking"`) {
+		t.Fatalf("the phase record was emitted as a thinking block: %s", rendered)
+	}
+	recorded := false
+	for _, loss := range report.Losses {
+		recorded = recorded || loss.Feature == FeatureOutputPhase
+	}
+	if !recorded {
+		t.Fatalf("no output_phase loss recorded: %+v", report.Losses)
+	}
+}
