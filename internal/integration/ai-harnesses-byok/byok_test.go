@@ -93,6 +93,9 @@ var byokTargets = []byokTarget{
 		name:    "droid/responses_messages",
 		service: "droid",
 		profile: "anthropic-fable-strict",
+		// An omitted-display thinking block (empty text, populated signature)
+		// crosses the real CLI exchange.
+		turns:   []map[string]any{{"text": "byok answer", "thinking": map[string]any{"text": "hidden reasoning", "display": "omitted"}}},
 		command: `droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-messages "Say hello"`,
 	},
 	{
