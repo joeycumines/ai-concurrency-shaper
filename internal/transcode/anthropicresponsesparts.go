@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -511,6 +512,36 @@ func (s *anthropicResponsesStreamState) reasoningItemDone(item *ResponsesReasoni
 		{Type: AnthropicStreamEventTypeContentBlockDelta, Index: &index, Delta: &AnthropicStreamDelta{
 			Type: AnthropicStreamDeltaTypeSignatureDelta, Signature: &signature,
 		}},
+		{Type: AnthropicStreamEventTypeContentBlockStop, Index: &index},
+	}, nil
+}
+
+// compactionItemDone carries a server-side compaction item as a compaction
+// block whose signature is the replay envelope, mirroring the batch path.
+func (s *anthropicResponsesStreamState) compactionItemDone(item *ResponsesCompactionOutputItem) ([]AnthropicStreamEvent, error) {
+	if s.anyContentBlockOpen() {
+		return nil, s.wireError(fmt.Errorf("compaction item %q ended while another content block is open", item.ID))
+	}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return nil, err
+	}
+	token, ok := s.ctx.sealReasoning(reasoningResponsesCompaction, raw)
+	if !ok {
+		return nil, s.loseReasoningOnce()
+	}
+	if err := s.chargeIdentity(len(token)); err != nil {
+		return nil, err
+	}
+	index := int(s.blockIndex)
+	s.blockIndex++
+	start := AnthropicContentBlock{
+		Type:              AnthropicContentBlockTypeCompaction,
+		CompactionContent: json.RawMessage("null"),
+		Signature:         &token,
+	}
+	return []AnthropicStreamEvent{
+		{Type: AnthropicStreamEventTypeContentBlockStart, Index: &index, ContentBlock: &start},
 		{Type: AnthropicStreamEventTypeContentBlockStop, Index: &index},
 	}, nil
 }

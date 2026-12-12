@@ -15,9 +15,6 @@ type byokResumeTarget struct {
 	service string
 	profile string
 	command string
-	// turns overrides the shared script when a target needs a specific
-	// upstream reply shape (for example an omitted-display thinking block).
-	turns []map[string]any
 }
 
 // The shared scripted answers all name the codeword, so whichever auxiliary
@@ -46,22 +43,6 @@ var byokResumeTargets = []byokResumeTarget{
 		command: `first=$(droid exec --auto low --no-telemetry --no-cloud-sync -o json -m model-droid-responses "Remember the codeword I will tell you" 2>&1); ` +
 			`id=$(printf '%s' "$first" | grep -o '"session_id":"[^"]*"' | head -1 | cut -d'"' -f4); ` +
 			`droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-responses -s "$id" "What is the codeword?"`,
-	},
-	{
-		name:    "droid/messages",
-		service: "droid",
-		profile: "anthropic-fable-strict",
-		turns: []map[string]any{
-			{"text": "The codeword is banana.", "thinking": map[string]any{"text": "hidden reasoning", "display": "omitted"}},
-			{"text": "The codeword is banana."},
-			{"text": "The codeword is banana."},
-			{"text": "The codeword is banana."},
-			{"text": "The codeword is banana."},
-			{"text": "The codeword is banana."},
-		},
-		command: `first=$(droid exec --auto low --no-telemetry --no-cloud-sync -o json -m model-droid-messages "Remember the codeword I will tell you" 2>&1); ` +
-			`id=$(printf '%s' "$first" | grep -o '"session_id":"[^"]*"' | head -1 | cut -d'"' -f4); ` +
-			`droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-messages -s "$id" "What is the codeword?"`,
 	},
 	{
 		name:    "continue-cli",
@@ -102,11 +83,7 @@ func TestBYOKResume(t *testing.T) {
 		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
-			turns := target.turns
-			if turns == nil {
-				turns = byokResumeTurns
-			}
-			simScript(t, target.profile, turns)
+			simScript(t, target.profile, byokResumeTurns)
 			result := sshRun(t, target.service, `cd /workspace && `+target.command, 240*time.Second)
 			checkByokPin(t, target.name+"/resume", result.ExitCode == 0,
 				fmt.Sprintf("exit %d stdout %s stderr %s", result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 400)))

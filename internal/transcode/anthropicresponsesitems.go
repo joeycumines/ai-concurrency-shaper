@@ -310,6 +310,9 @@ func (s *anthropicResponsesStreamState) outputItemDone(
 	case *ResponsesReasoningOutputItem:
 		s.doneItems[item.ID] = struct{}{}
 		return s.reasoningItemDone(item)
+	case *ResponsesCompactionOutputItem:
+		s.doneItems[item.ID] = struct{}{}
+		return s.compactionItemDone(item)
 	}
 
 	call, ok := event.Item.(*ResponsesFunctionCallOutputItem)
