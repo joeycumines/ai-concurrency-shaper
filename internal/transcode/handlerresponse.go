@@ -209,8 +209,7 @@ func (h *TranscodeHandler) decodeUpstreamResponse(body []byte, context *Exchange
 	case UpstreamChatCompletions:
 		return DecodeChatResponseWithPolicy(body, context.Capabilities, context.LossPolicy, context.ToolNames)
 	case UpstreamResponses:
-		response, err := DecodeResponsesResponse(body)
-		return response, ConversionReport{}, err
+		return decodeResponsesResponse(body, context)
 	case UpstreamMessages:
 		return decodeMessagesResponse(body, context)
 	case UpstreamGemini:

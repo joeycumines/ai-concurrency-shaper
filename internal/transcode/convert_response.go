@@ -19,6 +19,33 @@ import (
 func DecodeResponsesResponse(
 	body []byte,
 ) (CanonicalResponse, error) {
+	response, _, err := decodeResponsesResponse(body, nil)
+	return response, err
+}
+
+// decodeResponsesResponse converts a Responses reply and records the
+// upstream's input_transformations as a metric and Notes.
+func decodeResponsesResponse(body []byte, context *ExchangeContext) (CanonicalResponse, ConversionReport, error) {
+	response, err := decodeResponsesReply(body)
+	if err != nil {
+		return CanonicalResponse{}, ConversionReport{}, err
+	}
+	var report ConversionReport
+	var envelope struct {
+		InputTransformations json.RawMessage `json:"input_transformations"`
+	}
+	if err := json.Unmarshal(body, &envelope); err == nil {
+		if err := noteUpstreamTransformations(context, &report, TransformationDialectResponses, "input_transformations", envelope.InputTransformations); err != nil {
+			return CanonicalResponse{}, report, err
+		}
+	}
+	return response, report, nil
+}
+
+// decodeResponsesReply is the pure wire-to-canonical conversion.
+func decodeResponsesReply(
+	body []byte,
+) (CanonicalResponse, error) {
 	var envelope ResponseEnvelope
 	if err := wire.DecodeTolerant(body, &envelope); err != nil {
 		// A decode failure — malformed JSON or a type-corrupt modeled value —

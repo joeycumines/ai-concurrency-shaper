@@ -8,6 +8,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 )
 
 // responsesCompactionBody is a complete Responses envelope carrying one
@@ -215,5 +217,32 @@ func TestResponsesRenderCarriesMessagePhase(t *testing.T) {
 	body := string(rendered)
 	if !strings.Contains(body, `"phase":"commentary"`) || !strings.Contains(body, `"phase":"final_answer"`) {
 		t.Fatalf("phases missing from the input: %s", body)
+	}
+}
+
+// TestResponsesInputTransformationsNoted proves the Responses dialect's
+// upstream transformation report reaches the metric and a Note.
+func TestResponsesInputTransformationsNoted(t *testing.T) {
+	body := strings.TrimSuffix(responsesCompactionBody(), "}") +
+		`,"input_transformations":[{"reason":"prefix_mismatch"},{"reason":"brand_new"}]}`
+	context := testExchangeContext()
+	collector := metrics.NewCollector()
+	context.transformationObserved = collector.IncReasoningTransformation
+	_, report, err := decodeResponsesResponse([]byte(body), context)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	counts := collector.Snapshot().ReasoningTransformations
+	if counts["responses\x00prefix_mismatch"] != 1 || counts["responses\x00other"] != 1 {
+		t.Fatalf("transformations = %+v, want one known and one other", counts)
+	}
+	notes := 0
+	for _, loss := range report.Losses {
+		if strings.Contains(loss.Detail, "upstream_reasoning_transformation:") {
+			notes++
+		}
+	}
+	if notes != 2 {
+		t.Fatalf("notes = %d, want 2: %+v", notes, report.Losses)
 	}
 }
