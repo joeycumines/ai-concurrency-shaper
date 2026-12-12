@@ -45,6 +45,14 @@ var byokResumeTargets = []byokResumeTarget{
 			`droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-responses -s "$id" "What is the codeword?"`,
 	},
 	{
+		name:    "droid/messages",
+		service: "droid",
+		profile: "anthropic-fable-strict",
+		command: `first=$(droid exec --auto low --no-telemetry --no-cloud-sync -o json -m model-droid-messages "Remember the codeword I will tell you" 2>&1); ` +
+			`id=$(printf '%s' "$first" | grep -o '"session_id":"[^"]*"' | head -1 | cut -d'"' -f4); ` +
+			`droid exec --auto low --no-telemetry --no-cloud-sync -m model-droid-messages -s "$id" "What is the codeword?"`,
+	},
+	{
 		name:    "continue-cli",
 		service: "continue-cli",
 		profile: "chat-deepseek-kimi-strict",
