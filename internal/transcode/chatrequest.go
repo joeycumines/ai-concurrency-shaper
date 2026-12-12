@@ -13,6 +13,11 @@ func RenderChatRequest(
 	capabilities ChatCapabilities,
 ) ([]byte, ConversionReport, error) {
 	var report ConversionReport
+	if request.ContinuationToken != "" {
+		return nil, report, &UnsupportedFeatureError{
+			Protocol: "chat", Path: "continuation_token", Feature: "continuation_token",
+		}
+	}
 	if err := ValidateCanonicalRequest(request); err != nil {
 		return nil, report, err
 	}
