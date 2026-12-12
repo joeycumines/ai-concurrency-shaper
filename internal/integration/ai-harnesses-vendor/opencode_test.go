@@ -11,8 +11,10 @@ import (
 func TestOpencodeHeadless(t *testing.T) {
 	t.Run("messages", func(t *testing.T) {
 		simReset(t)
+		// The first reply carries an omitted-display thinking block (empty
+		// text, populated signature) that the resumed turn replays.
 		simScript(t, "anthropic-fable-strict", []map[string]any{
-			{"text": "opencode first answer"},
+			{"text": "opencode first answer", "thinking": map[string]any{"text": "hidden reasoning", "display": "omitted"}},
 			{"text": "opencode second answer"},
 		})
 		result := sshRun(t, "opencode",
