@@ -57,6 +57,10 @@ func responsesOutputItemToCanonical(item ResponsesOutputItem) (CanonicalResponse
 			return nil, err
 		}
 		return &CanonicalFunctionResultItem{ItemID: value.ID, CallID: value.CallID, Parts: parts}, nil
+	case *ResponsesCompactionOutputItem:
+		// A compaction artifact is opaque provider state; the exchange seals it
+		// into its carrier before the client sees it (sealCompactionItems).
+		return &CanonicalCompactionItem{ID: value.ID, EncryptedContent: value.EncryptedContent}, nil
 	case *ResponsesReasoningOutputItem:
 		// The provider's routing marker never crosses into a client or its
 		// retained history. Copy before stripping it: the stream FSM still
@@ -84,6 +88,10 @@ func continueWithOutput(context *ExchangeContext, requestTurns []CanonicalTurn, 
 			continue // Unreplayable output does not invalidate an already delivered reply.
 		}
 		response.Items = append(response.Items, converted)
+	}
+	var sealReport ConversionReport
+	if sealed, err := sealCompactionItems(response.Items, context, &sealReport); err == nil {
+		response.Items = sealed
 	}
 	outputTurns, omitted := responseItemsToTurns(response, context)
 	turns = append(make([]CanonicalTurn, 0, len(requestTurns)+len(outputTurns)), requestTurns...)

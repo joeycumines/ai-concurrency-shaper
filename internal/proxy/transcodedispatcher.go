@@ -43,6 +43,11 @@ type dispatcherTarget struct {
 	handler    http.Handler
 	// dialect is the upstream dialect the target's mapping serves.
 	dialect transcode.NativeProtocol
+	// reasoningGroup is the mapping-level target-compatibility group.
+	reasoningGroup string
+	// ForwardsInbound marks a mapping that authenticates the target request
+	// with the client's own credential.
+	forwardsInbound bool
 	// chat marks the chat-completions target, the dispatcher's fallback
 	// handler: a claim it makes is preferred when no dialect decides.
 	chat bool
@@ -179,11 +184,13 @@ func newMultiTranscodeDispatcher(routeKey transcode.RouteKey, targets []targetTr
 			d.targetIndex[dialect] = len(d.targets)
 		}
 		d.targets = append(d.targets, dispatcherTarget{
-			profileMap: cloneProfileMap(t.mapping.ProfileMap),
-			modelMap:   cloneModelMap(t.mapping.ModelMap),
-			handler:    t.handler,
-			dialect:    dialect,
-			chat:       dialect == transcode.NativeChat,
+			profileMap:      cloneProfileMap(t.mapping.ProfileMap),
+			modelMap:        cloneModelMap(t.mapping.ModelMap),
+			handler:         t.handler,
+			dialect:         dialect,
+			reasoningGroup:  t.mapping.Mapping.ReasoningGroup,
+			forwardsInbound: t.mapping.Auth.ForwardsInbound(),
+			chat:            dialect == transcode.NativeChat,
 		})
 	}
 	if d.acceptedBytes <= 0 || d.errorMessageBytes <= 0 {
@@ -473,6 +480,7 @@ func (d *multiTranscodeDispatcher) routeConflict(clientModel string) (string, bo
 		dialect transcode.NativeProtocol
 		model   string
 		tier    string
+		group   string
 	}
 	var (
 		decisions []decision
@@ -495,8 +503,12 @@ func (d *multiTranscodeDispatcher) routeConflict(clientModel string) (string, bo
 			}
 			continue
 		}
+		group := ""
+		if resolved, err := d.targets[i].modelMap.Resolve(model); err == nil {
+			group = firstNonEmptyString(resolved.ReasoningGroup, d.targets[i].reasoningGroup)
+		}
 		for _, dialect := range dialects {
-			decisions = append(decisions, decision{dialect: dialect, model: model, tier: tier})
+			decisions = append(decisions, decision{dialect: dialect, model: model, tier: tier, group: group})
 		}
 	}
 	if claimed && len(doublyMapped) > 0 {
@@ -563,7 +575,35 @@ func (d *multiTranscodeDispatcher) routeConflict(clientModel string) (string, bo
 			clientModel, decisions[0].model, strings.Join(tiers, " and "), d.routeKey.Path,
 		), false
 	}
+	var groups []string
+	for _, dec := range decisions {
+		if !slices.Contains(groups, dec.group) {
+			groups = append(groups, dec.group)
+		}
+	}
+	if len(groups) > 1 {
+		slices.Sort(groups)
+		for i, group := range groups {
+			if group == "" {
+				groups[i] = "none"
+			}
+		}
+		return fmt.Sprintf(
+			"%q is a -transcode-profile whose target model %q is assigned conflicting reasoning groups (%s) by the mappings on %s, so no transcode mapping on this route can serve it",
+			clientModel, decisions[0].model, strings.Join(groups, " and "), d.routeKey.Path,
+		), false
+	}
 	return "", true
+}
+
+// firstNonEmptyString returns the first non-empty value.
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // explicitDialects returns the distinct explicit dialects that route targets

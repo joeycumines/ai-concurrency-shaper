@@ -16,6 +16,11 @@
 package transcode
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"sync"
 	"time"
 )
@@ -24,47 +29,71 @@ import (
 // signatures a Gemini upstream attached to function calls. Gemini 3 requires
 // the signature to be sent back with the call in later turns, so without
 // retention a multi-turn tool conversation breaks; the store is what keeps it
-// working. Memory is bounded by capacity (max retained signatures) and TTL
-// (max signature age); eviction drops the oldest entry first. All methods are
-// safe for concurrent use by interleaved exchanges, and a nil store behaves
-// as an empty store (programmatic callers never need to special-case it).
+// working. Memory is bounded by capacity (max retained signatures), total
+// bytes, per-entry bytes, and TTL; eviction drops the oldest entry first. All
+// methods are safe for concurrent use by interleaved exchanges, and a nil
+// store behaves as an empty store (programmatic callers never need to
+// special-case it).
 type GeminiSignatureStore struct {
-	mu       sync.Mutex
-	entries  map[string]*geminiSignatureEntry
-	order    []string
-	capacity int
-	ttl      time.Duration
-	now      func() time.Time
+	mu      sync.Mutex
+	entries map[GeminiSignatureKey]*geminiSignatureEntry
+	order   []GeminiSignatureKey
+	bytes   int64
+
+	capacity      int
+	maxTotalBytes int64
+	maxEntryBytes int
+	ttl           time.Duration
+	now           func() time.Time
+
+	// scopeKey is process-local random material: the exchange scope digest it
+	// derives protects an isolated cache-key disclosure, not a full process
+	// memory dump.
+	scopeKey [32]byte
+}
+
+// GeminiSignatureKey identifies one retained signature: the exchange scope
+// digest plus the call's identity and canonical arguments. Identical calls in
+// different namespaces or with different arguments never share an entry.
+type GeminiSignatureKey struct {
+	Scope      string
+	CallID     string
+	Namespace  string
+	Function   string
+	ArgsSHA256 string
 }
 
 // geminiSignatureEntry is one retained signature.
 type geminiSignatureEntry struct {
 	signature string
-	updated   time.Time
+	issued    time.Time
+	bytes     int
+	// ambiguous marks an entry two distinct signatures were written for: Get
+	// reports a miss rather than guessing which history is the caller's.
+	ambiguous bool
 }
 
 // GeminiSignatureConfig bounds the store. Zero values select the documented
 // defaults; negative values are rejected at flag validation, never here.
 type GeminiSignatureConfig struct {
-	Capacity int
-	TTL      time.Duration
+	Capacity      int
+	TTL           time.Duration
+	MaxTotalBytes int64
+	MaxEntryBytes int
+	// MaxAge is the envelope max-age: when positive, the effective TTL is
+	// min(TTL, MaxAge) so a signature never outlives the envelope bound.
+	MaxAge time.Duration
 }
 
-// DefaultGeminiSignatureCapacity bounds the retained signatures when the
-// store is created without an explicit capacity.
-const DefaultGeminiSignatureCapacity = 4096
+// Default Gemini signature-store bounds.
+const (
+	DefaultGeminiSignatureCapacity      = 4096
+	DefaultGeminiSignatureTTL           = time.Hour
+	DefaultGeminiSignatureMaxTotalBytes = 64 << 20
+	DefaultGeminiSignatureMaxEntryBytes = 256 << 10
+)
 
-// DefaultGeminiSignatureTTL bounds signature age when the store is created
-// without an explicit TTL.
-const DefaultGeminiSignatureTTL = time.Hour
-
-// maxGeminiSignatureBytes bounds one stored signature; an oversize signature
-// is not stored (it would be a memory-exhaustion vector otherwise).
-const maxGeminiSignatureBytes = 64 << 10
-
-// NewGeminiSignatureStore returns an empty store with the given bounds. A
-// non-positive capacity selects DefaultGeminiSignatureCapacity; a non-positive
-// TTL selects DefaultGeminiSignatureTTL.
+// NewGeminiSignatureStore returns an empty store with the given bounds.
 func NewGeminiSignatureStore(config GeminiSignatureConfig) *GeminiSignatureStore {
 	capacity := config.Capacity
 	if capacity <= 0 {
@@ -74,74 +103,157 @@ func NewGeminiSignatureStore(config GeminiSignatureConfig) *GeminiSignatureStore
 	if ttl <= 0 {
 		ttl = DefaultGeminiSignatureTTL
 	}
-	return &GeminiSignatureStore{
-		entries:  make(map[string]*geminiSignatureEntry),
-		capacity: capacity,
-		ttl:      ttl,
-		now:      time.Now,
+	if config.MaxAge > 0 && config.MaxAge < ttl {
+		ttl = config.MaxAge
+	}
+	maxTotal := config.MaxTotalBytes
+	if maxTotal <= 0 {
+		maxTotal = DefaultGeminiSignatureMaxTotalBytes
+	}
+	maxEntry := config.MaxEntryBytes
+	if maxEntry <= 0 {
+		maxEntry = DefaultGeminiSignatureMaxEntryBytes
+	}
+	store := &GeminiSignatureStore{
+		entries:       make(map[GeminiSignatureKey]*geminiSignatureEntry),
+		capacity:      capacity,
+		maxTotalBytes: maxTotal,
+		maxEntryBytes: maxEntry,
+		ttl:           ttl,
+		now:           time.Now,
+	}
+	if _, err := rand.Read(store.scopeKey[:]); err != nil {
+		panic("gemini signature store: generate scope key: " + err.Error())
+	}
+	return store
+}
+
+// ExchangeScope derives the opaque cache scope for one exchange: an HMAC over
+// the provider base scope and the 3-axis exchange scope, length-prefixed so
+// field boundaries cannot collide.
+func (s *GeminiSignatureStore) ExchangeScope(base string, scope ExchangeScope) string {
+	key := [32]byte{}
+	if s != nil {
+		key = s.scopeKey
+	}
+	mac := hmac.New(sha256.New, key[:])
+	mac.Write([]byte("gemini-sig-scope\x00"))
+	for _, field := range []string{base, scope.Principal, scope.AccountDomain, string(scope.UpstreamProtocol), scope.TargetCompat} {
+		mac.Write(lenPrefixed(field))
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// Key builds the identity of one function call's signature.
+func (s *GeminiSignatureStore) Key(scope, callID, namespace, function string, arguments json.RawMessage) GeminiSignatureKey {
+	return GeminiSignatureKey{
+		Scope:      scope,
+		CallID:     callID,
+		Namespace:  namespace,
+		Function:   function,
+		ArgsSHA256: canonicalArgsSHA256(arguments),
 	}
 }
 
-// geminiSignatureKey scopes a call id to a provider, so ids from different
-// providers never meet.
-func geminiSignatureKey(scope, callID string) string {
-	return scope + "\x00" + callID
+// canonicalArgsSHA256 hashes the canonical JSON of the call arguments: exact
+// number tokens, sorted object keys, array order, and omitted-vs-null
+// distinctions are preserved. Uncanonicalizable arguments fall back to the raw
+// bytes, which still separates distinct calls.
+func canonicalArgsSHA256(arguments json.RawMessage) string {
+	canonical, err := CanonicalJSON(arguments)
+	if err != nil {
+		canonical = arguments
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:])
 }
 
-// Put stores signature for callID under scope. An empty signature, an empty
-// call id, or a signature longer than maxGeminiSignatureBytes is not stored.
-func (s *GeminiSignatureStore) Put(scope, callID, signature string) {
-	if s == nil || callID == "" || signature == "" || len(signature) > maxGeminiSignatureBytes {
+// Put stores signature for key. An empty signature, or one longer than the
+// entry bound, is not stored. A second, distinct signature for the same key
+// marks it ambiguous so a later Get reports a safe miss.
+func (s *GeminiSignatureStore) Put(key GeminiSignatureKey, signature string) {
+	if s == nil || key.CallID == "" || signature == "" || len(signature) > s.maxEntryBytes {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := geminiSignatureKey(scope, callID)
-	if _, ok := s.entries[key]; !ok {
-		s.order = append(s.order, key)
+	now := s.now()
+	if existing, ok := s.entries[key]; ok {
+		if now.Sub(existing.issued) <= s.ttl {
+			if existing.signature != signature {
+				existing.ambiguous = true
+			}
+			return
+		}
+		s.removeLocked(key)
 	}
-	s.entries[key] = &geminiSignatureEntry{signature: signature, updated: s.now()}
+	entry := &geminiSignatureEntry{signature: signature, issued: now, bytes: len(signature)}
+	s.entries[key] = entry
+	s.order = append(s.order, key)
+	s.bytes += int64(entry.bytes)
 	s.evictLocked()
 }
 
-// Get returns the retained signature for callID under scope. ok is false for
-// an unknown, expired, or foreign id — a miss, never an error.
-func (s *GeminiSignatureStore) Get(scope, callID string) (string, bool) {
-	if s == nil || callID == "" {
+// Get returns the retained signature for key. ok is false for an unknown,
+// expired, ambiguous, or foreign entry — a miss, never an error.
+func (s *GeminiSignatureStore) Get(key GeminiSignatureKey) (string, bool) {
+	if s == nil || key.CallID == "" {
 		return "", false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := geminiSignatureKey(scope, callID)
 	entry, found := s.entries[key]
 	if !found {
 		return "", false
 	}
-	if s.ttl > 0 && s.now().Sub(entry.updated) > s.ttl {
+	if s.ttl > 0 && s.now().Sub(entry.issued) > s.ttl {
 		s.removeLocked(key)
+		return "", false
+	}
+	if entry.ambiguous {
 		return "", false
 	}
 	return entry.signature, true
 }
 
-// evictLocked enforces capacity (oldest-first) and TTL expiry. Callers hold
-// s.mu.
+// BoundMaxAge clamps the effective TTL to an envelope max-age. It is applied
+// once at configuration time, before the store serves requests.
+func (s *GeminiSignatureStore) BoundMaxAge(maxAge time.Duration) {
+	if s == nil || maxAge <= 0 {
+		return
+	}
+	s.mu.Lock()
+	if maxAge < s.ttl {
+		s.ttl = maxAge
+	}
+	s.mu.Unlock()
+}
+
+// evictLocked enforces TTL, capacity, and the byte bound (oldest-first).
+// Callers hold s.mu.
 func (s *GeminiSignatureStore) evictLocked() {
 	now := s.now()
 	for key, entry := range s.entries {
-		if s.ttl > 0 && now.Sub(entry.updated) > s.ttl {
+		if s.ttl > 0 && now.Sub(entry.issued) > s.ttl {
 			s.removeLocked(key)
 		}
 	}
-	for len(s.entries) > s.capacity {
+	for len(s.entries) > s.capacity || (s.bytes > s.maxTotalBytes && len(s.entries) > 0) {
 		oldest := s.order[0]
 		s.order = s.order[1:]
-		delete(s.entries, oldest)
+		if _, ok := s.entries[oldest]; ok {
+			s.removeLocked(oldest)
+		}
 	}
 }
 
 // removeLocked deletes one entry and its order entry. Callers hold s.mu.
-func (s *GeminiSignatureStore) removeLocked(key string) {
+func (s *GeminiSignatureStore) removeLocked(key GeminiSignatureKey) {
+	entry, ok := s.entries[key]
+	if !ok {
+		return
+	}
+	s.bytes -= int64(entry.bytes)
 	delete(s.entries, key)
 	for i, k := range s.order {
 		if k == key {
@@ -161,7 +273,7 @@ func (s *GeminiSignatureStore) Capacity() int {
 	return s.capacity
 }
 
-// TTL returns the configured signature-age bound, for startup logging.
+// TTL returns the effective signature-age bound, for startup logging.
 func (s *GeminiSignatureStore) TTL() time.Duration {
 	if s == nil {
 		return 0
@@ -169,6 +281,16 @@ func (s *GeminiSignatureStore) TTL() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.ttl
+}
+
+// MaxTotalBytes returns the configured byte bound, for startup logging.
+func (s *GeminiSignatureStore) MaxTotalBytes() int64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.maxTotalBytes
 }
 
 // Len returns the retained signature count, for tests and observability.

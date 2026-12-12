@@ -34,6 +34,10 @@ type flagMeta struct {
 	// isHelp marks the -h/-help pair so Parse can short-circuit a help
 	// request before any validation runs.
 	isHelp bool
+	// dual marks a flag that is legal at server and provider scope. The
+	// canonical scope is where a legacy (flat) invocation binds it; sectioned
+	// invocations may also use it in the other scope.
+	dual bool
 }
 
 // registrar owns a flag.FlagSet plus the shared metadata map. Every flag
@@ -125,16 +129,208 @@ const (
 	defaultTranscodeMaxResponseMB = 10
 )
 
+// transcodeEnvelopeKeyUsage documents the dual-scope envelope key flag. The
+// same text is registered at server and provider scope so usage never drifts.
+const transcodeEnvelopeKeyUsage = "repeatable reasoning-envelope key source (env:VAR | file:PATH | init-file:PATH | exec:[JSON argv] | none): carries opaque upstream reasoning through clients in authenticated, encrypted envelopes; the first seals, every one verifies; init-file creates one key atomically (hard link when available, else a locked rename); none disables; default: a server-scoped ephemeral process key (server scope, overridable per provider)"
+
 // registerServerFlags registers the server/global-section flags (legacy
 // -bind/-tui/-version) bounded to s.
+
+// principalFlagUsages is the single usage text per principal flag, shared by
+// the server and provider registrations.
+var principalFlagUsages = map[string]string{
+	"transcode-principal-mode":          "caller identity before admission: auto | jwt | trusted-header | mtls (auto derives from the inbound credential or the shared route principal)",
+	"transcode-principal-jwks":          "JWKS source for jwt mode: file:PATH | env:VAR | exec:[\"/abs/cmd\",\"arg\"] | https://...",
+	"transcode-principal-jwks-ca":       "CA bundle for an https JWKS source: file:PATH | base64:VALUE (default: system roots)",
+	"transcode-principal-jwks-refresh":  "how often an https JWKS source is refreshed (default 15m)",
+	"transcode-principal-jwt-header":    "header carrying the JWT (default Authorization, which requires a Bearer scheme)",
+	"transcode-principal-issuer":        "exact required JWT issuer (iss)",
+	"transcode-principal-audience":      "required JWT audience; repeatable, matching aud as a string or array element",
+	"transcode-principal-claim":         "JWT claim carrying the principal (default sub)",
+	"transcode-principal-grant-claim":   "JWT claim folded into the principal so grant revocation cannot reuse replay authority; repeatable (e.g. tid, scp, roles)",
+	"transcode-principal-typ":           "optional required JWT typ, with an application/ prefix accepted",
+	"transcode-principal-clock-skew":    "allowed clock skew for exp/nbf (default 30s)",
+	"transcode-principal-header":        "trusted-header mode: header carrying the principal (deleted before admission)",
+	"transcode-principal-trusted-proxy": "trusted-header mode: peer CIDR allowed to set the principal header; repeatable",
+	"transcode-principal-mtls-source":   "mtls mode identity source: spiffe | san-uri | san-dns | san-email | cn | fingerprint (default spiffe)",
+}
+
+// registerPrincipalFlags registers the principal flags for the current scope.
+// The server registration marks every name dual so a --provider section can
+// override it; the provider registration skips a name the section's FlagSet
+// already owns (the legacy flat invocation binds to the server scope).
+func (r *registrar) registerPrincipalFlags(settings *principalSettings, server bool) {
+	register := func(name string, fn func()) {
+		if !server && r.fs.Lookup(name) != nil {
+			return
+		}
+		fn()
+		if server {
+			meta := r.meta[name]
+			meta.dual = true
+			r.meta[name] = meta
+		}
+	}
+	register("transcode-principal-mode", func() {
+		r.stringVar(&settings.Mode, "transcode-principal-mode", "", principalFlagUsages["transcode-principal-mode"])
+	})
+	register("transcode-principal-jwks", func() {
+		r.stringVar(&settings.JWKS, "transcode-principal-jwks", "", principalFlagUsages["transcode-principal-jwks"])
+	})
+	register("transcode-principal-jwks-ca", func() {
+		r.stringVar(&settings.JWKSCA, "transcode-principal-jwks-ca", "", principalFlagUsages["transcode-principal-jwks-ca"])
+	})
+	register("transcode-principal-jwks-refresh", func() {
+		r.durationVar(&settings.JWKSRefresh, "transcode-principal-jwks-refresh", 0, principalFlagUsages["transcode-principal-jwks-refresh"])
+	})
+	register("transcode-principal-jwt-header", func() {
+		r.stringVar(&settings.JWTHeader, "transcode-principal-jwt-header", "", principalFlagUsages["transcode-principal-jwt-header"])
+	})
+	register("transcode-principal-issuer", func() {
+		r.stringVar(&settings.Issuer, "transcode-principal-issuer", "", principalFlagUsages["transcode-principal-issuer"])
+	})
+	register("transcode-principal-audience", func() {
+		r.stringListVar(&settings.Audiences, "transcode-principal-audience", principalFlagUsages["transcode-principal-audience"])
+	})
+	register("transcode-principal-claim", func() {
+		r.stringVar(&settings.Claim, "transcode-principal-claim", "", principalFlagUsages["transcode-principal-claim"])
+	})
+	register("transcode-principal-grant-claim", func() {
+		r.stringListVar(&settings.GrantClaims, "transcode-principal-grant-claim", principalFlagUsages["transcode-principal-grant-claim"])
+	})
+	register("transcode-principal-typ", func() {
+		r.stringVar(&settings.Typ, "transcode-principal-typ", "", principalFlagUsages["transcode-principal-typ"])
+	})
+	register("transcode-principal-clock-skew", func() {
+		r.durationVar(&settings.ClockSkew, "transcode-principal-clock-skew", 0, principalFlagUsages["transcode-principal-clock-skew"])
+	})
+	register("transcode-principal-header", func() {
+		r.stringVar(&settings.Header, "transcode-principal-header", "", principalFlagUsages["transcode-principal-header"])
+	})
+	register("transcode-principal-trusted-proxy", func() {
+		r.stringListVar(&settings.TrustedProxies, "transcode-principal-trusted-proxy", principalFlagUsages["transcode-principal-trusted-proxy"])
+	})
+	register("transcode-principal-mtls-source", func() {
+		r.stringVar(&settings.MTLSSource, "transcode-principal-mtls-source", "", principalFlagUsages["transcode-principal-mtls-source"])
+	})
+}
+
+// envelopeFlagUsages is the single usage text per envelope-tuning flag.
+var envelopeFlagUsages = map[string]string{
+	"transcode-envelope-pad":                  "pad reasoning envelopes to a length-class bucket (authenticated Padme padding; hides exact artifact sizes)",
+	"transcode-envelope-max-age":              "maximum accepted envelope age (default 0 = unlimited); older envelopes are lost as expired",
+	"transcode-envelope-max-count":            "maximum proxy tokens inspected per request (default 256)",
+	"transcode-envelope-max-artifact-bytes":   "maximum decoded payload of one sealed artifact (default 1048576)",
+	"transcode-envelope-max-request-bytes":    "maximum decoded envelope bytes per request (default 8388608)",
+	"transcode-envelope-bind-prefix":          "bind each envelope to the visible history preceding it (rejects replay against altered history)",
+	"transcode-envelope-mode":                 "envelope transport: inline | reference | hybrid (reference/hybrid require -transcode-envelope-store)",
+	"transcode-envelope-spill-bytes":          "hybrid mode: spill an envelope to the reference store when its encoded inline size exceeds this many bytes (default 8192)",
+	"transcode-envelope-reference-single-use": "delete a reference record after its first authorized open (suits single-hop workflows, not full-history replay)",
+	"transcode-envelope-store":                "reference store: memory | redis://host:port[/db] | rediss://host:port[/db] (empty disables storing)",
+	"transcode-envelope-store-auth":           "reference store credential source: env:VAR | file:PATH | exec:[\"/abs/cmd\",...]",
+	"transcode-envelope-store-user":           "reference store ACL user (AUTH <user> <pass>); empty sends the single-argument AUTH",
+	"transcode-envelope-store-ca":             "reference store TLS CA (rediss://): file:PATH | base64:VALUE",
+	"transcode-envelope-store-cert":           "reference store TLS client certificate (rediss://): file:PATH | base64:VALUE",
+	"transcode-envelope-store-key":            "reference store TLS client key (rediss://): file:PATH | base64:VALUE",
+	"transcode-envelope-store-capacity":       "memory reference store: max retained records (default 4096)",
+	"transcode-envelope-store-max-bytes":      "memory reference store: max retained bytes (default 67108864)",
+	"transcode-envelope-store-ttl":            "reference record TTL (default 2h)",
+	"transcode-envelope-store-timeout":        "per-operation reference store timeout (default 2s)",
+}
+
+// registerEnvelopeFlags registers the envelope-tuning flags for the current
+// scope, with the same dual/server-then-provider shape as the principal flags.
+func (r *registrar) registerEnvelopeFlags(settings *envelopeSettings, server bool) {
+	register := func(name string, fn func()) {
+		if !server && r.fs.Lookup(name) != nil {
+			return
+		}
+		fn()
+		if server {
+			// Keep isBool: the section walker must not consume the next
+			// lexeme as a bool flag's value.
+			meta := r.meta[name]
+			meta.dual = true
+			r.meta[name] = meta
+		}
+	}
+	register("transcode-envelope-pad", func() {
+		r.boolVar(&settings.Pad, "transcode-envelope-pad", false, envelopeFlagUsages["transcode-envelope-pad"])
+	})
+	register("transcode-envelope-max-age", func() {
+		r.durationVar(&settings.MaxAge, "transcode-envelope-max-age", 0, envelopeFlagUsages["transcode-envelope-max-age"])
+	})
+	register("transcode-envelope-max-count", func() {
+		r.intVar(&settings.MaxCount, "transcode-envelope-max-count", 0, envelopeFlagUsages["transcode-envelope-max-count"])
+	})
+	register("transcode-envelope-max-artifact-bytes", func() {
+		r.intVar(&settings.MaxArtifactBytes, "transcode-envelope-max-artifact-bytes", 0, envelopeFlagUsages["transcode-envelope-max-artifact-bytes"])
+	})
+	register("transcode-envelope-max-request-bytes", func() {
+		r.intVar(&settings.MaxRequestBytes, "transcode-envelope-max-request-bytes", 0, envelopeFlagUsages["transcode-envelope-max-request-bytes"])
+	})
+	register("transcode-envelope-bind-prefix", func() {
+		r.boolVar(&settings.BindPrefix, "transcode-envelope-bind-prefix", false, envelopeFlagUsages["transcode-envelope-bind-prefix"])
+	})
+	register("transcode-envelope-mode", func() {
+		r.stringVar(&settings.Mode, "transcode-envelope-mode", "", envelopeFlagUsages["transcode-envelope-mode"])
+	})
+	register("transcode-envelope-spill-bytes", func() {
+		r.intVar(&settings.SpillBytes, "transcode-envelope-spill-bytes", 0, envelopeFlagUsages["transcode-envelope-spill-bytes"])
+	})
+	register("transcode-envelope-reference-single-use", func() {
+		r.boolVar(&settings.SingleUse, "transcode-envelope-reference-single-use", false, envelopeFlagUsages["transcode-envelope-reference-single-use"])
+	})
+	register("transcode-envelope-store", func() {
+		r.stringVar(&settings.Store, "transcode-envelope-store", "", envelopeFlagUsages["transcode-envelope-store"])
+	})
+	register("transcode-envelope-store-auth", func() {
+		r.stringVar(&settings.StoreAuth, "transcode-envelope-store-auth", "", envelopeFlagUsages["transcode-envelope-store-auth"])
+	})
+	register("transcode-envelope-store-user", func() {
+		r.stringVar(&settings.StoreUser, "transcode-envelope-store-user", "", envelopeFlagUsages["transcode-envelope-store-user"])
+	})
+	register("transcode-envelope-store-ca", func() {
+		r.stringVar(&settings.StoreCA, "transcode-envelope-store-ca", "", envelopeFlagUsages["transcode-envelope-store-ca"])
+	})
+	register("transcode-envelope-store-cert", func() {
+		r.stringVar(&settings.StoreCert, "transcode-envelope-store-cert", "", envelopeFlagUsages["transcode-envelope-store-cert"])
+	})
+	register("transcode-envelope-store-key", func() {
+		r.stringVar(&settings.StoreKey, "transcode-envelope-store-key", "", envelopeFlagUsages["transcode-envelope-store-key"])
+	})
+	register("transcode-envelope-store-capacity", func() {
+		r.intVar(&settings.StoreCapacity, "transcode-envelope-store-capacity", 0, envelopeFlagUsages["transcode-envelope-store-capacity"])
+	})
+	register("transcode-envelope-store-max-bytes", func() {
+		r.int64Var(&settings.StoreMaxBytes, "transcode-envelope-store-max-bytes", 0, envelopeFlagUsages["transcode-envelope-store-max-bytes"])
+	})
+	register("transcode-envelope-store-ttl", func() {
+		r.durationVar(&settings.StoreTTL, "transcode-envelope-store-ttl", 0, envelopeFlagUsages["transcode-envelope-store-ttl"])
+	})
+	register("transcode-envelope-store-timeout", func() {
+		r.durationVar(&settings.StoreTimeout, "transcode-envelope-store-timeout", 0, envelopeFlagUsages["transcode-envelope-store-timeout"])
+	})
+}
+
 func registerServerFlags(r *registrar, s *Server) {
 	r.scope = scopeServer
 	r.stringVar(&s.Bind, "bind", defaultBind, "listen address")
+	r.boolVar(&s.BindTLS, "bind-tls", false, "serve inbound HTTPS on -bind (requires -bind-cert and -bind-key)")
+	r.stringVar(&s.BindCert, "bind-cert", "", "inbound TLS certificate: file:PATH | base64:VALUE")
+	r.stringVar(&s.BindKey, "bind-key", "", "inbound TLS private key: file:PATH | base64:VALUE")
+	r.stringVar(&s.BindClientCA, "bind-client-ca", "", "CA bundle verifying inbound client certificates (enables mTLS): file:PATH | base64:VALUE")
 	r.boolVar(&s.TUI, "tui", false, "enable terminal dashboard")
 	r.boolVar(&s.Version, "version", false, "print version and exit")
 	r.stringVar(&s.MetricsBind, "metrics-bind", "", "dedicated listen address for the Prometheus /metrics endpoint (empty = disabled; server scope)")
 	r.stringListVar(&s.ModelTable, "model-table", "global model table entry: surrogate@provider=wire[;facts] (repeatable; server scope)")
 	r.stringListVar(&s.CatalogSuites, "catalog-suite", "repeatable catalog suite mount: [name@]prefix[=models][;options] (repeatable; server scope)")
+	r.stringListVar(&s.TranscodeEnvelopeKeys, "transcode-envelope-key", transcodeEnvelopeKeyUsage)
+	r.registerPrincipalFlags(&s.Principal, true)
+	r.registerEnvelopeFlags(&s.Envelope, true)
+	r.durationVar(&s.TranscodeEnvelopeKeyExecTimeout, "transcode-envelope-key-exec-timeout", 0, "timeout for an exec: -transcode-envelope-key helper (default 30s)")
+	r.durationVar(&s.TranscodeEnvelopeKeyReloadInterval, "transcode-envelope-key-reload-interval", 0, "reload the envelope keyring at this interval (0 disables; SIGHUP always reloads on Unix)")
+	r.meta["transcode-envelope-key"] = flagMeta{scope: scopeServer, dual: true}
 
 	// Embedded RC server (server scope).
 	r.stringVar(&s.RCBind, "rc-server-bind", "", "listen address for the embedded RemoteControl.NetConn gRPC server (empty = disabled)")
@@ -250,12 +446,29 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.durationVar(&p.TranscodeContinuityTTL, "transcode-continuity-ttl", 0, "max age of a retained conversation chain (0 = default 30m; negative rejected)")
 	r.intVar(&p.TranscodeSignatureCap, "transcode-gemini-signature-capacity", 0, "max retained Gemini function-call thought signatures (0 = default 4096; negative rejected)")
 	r.durationVar(&p.TranscodeSignatureTTL, "transcode-gemini-signature-ttl", 0, "max age of a retained Gemini thought signature (0 = default 1h; negative rejected)")
+	r.int64Var(&p.TranscodeSignatureMaxBytes, "transcode-gemini-signature-max-bytes", 0, "max total bytes of retained Gemini thought signatures (0 = default 67108864; negative rejected)")
+	r.intVar(&p.TranscodeSignatureMaxEntry, "transcode-gemini-signature-max-entry-bytes", 0, "max bytes of one retained Gemini thought signature (0 = default 262144; negative rejected)")
 	r.stringVar(&p.TranscodeAuth, "transcode-auth", "", "upstream auth mode for transcode: auto | none | bearer | x-api-key | api-key | goog-api-key | header (unset inherits the provider auth policy)")
 	r.stringVar(&p.TranscodeAuthSource, "transcode-auth-source", "", "upstream auth secret source for transcode: inbound | env:VAR | file:PATH | provider")
 	r.stringVar(&p.TranscodeAuthHeader, "transcode-auth-header", "", "custom upstream auth header name for transcode")
 	r.stringVar(&p.TranscodeAnthropicVersion, "transcode-anthropic-version", defaultAnthropicVersionValue, "anthropic-version header value for transcode x-api-key")
-	r.stringListVar(&p.TranscodeEnvelopeKeys, "transcode-envelope-key", "repeatable secret source (env:VAR or file:PATH) of a key that carries opaque upstream reasoning through clients in authenticated envelopes; the first seals, every one verifies (default: off)")
+	// The envelope key is server scope with a provider override. In a legacy
+	// flat invocation the server registration already owns the name in the
+	// shared FlagSet, so the value binds to the Server and every provider
+	// inherits it; sectioned provider sections bind their own.
+	if r.fs.Lookup("transcode-envelope-key") == nil {
+		r.stringListVar(&p.TranscodeEnvelopeKeys, "transcode-envelope-key", transcodeEnvelopeKeyUsage)
+		r.meta["transcode-envelope-key"] = flagMeta{scope: scopeProvider, dual: true}
+	}
+	r.registerPrincipalFlags(&p.Principal, false)
+	r.registerEnvelopeFlags(&p.Envelope, false)
+	r.stringVar(&p.TranscodeEnvelopeAccountDomain, "transcode-envelope-account-domain", "", "explicit account-domain override for reasoning envelopes; empty derives it from the upstream target and the credential source (path-scoped tenants such as Vertex projects never collide)")
+	r.stringVar(&p.TranscodeReasoningGroup, "transcode-reasoning-group", "", "target-compatibility group shared by models known to run on the same backend (1-128 chars [A-Za-z0-9._-]); empty means the exact upstream protocol and model")
 	r.durationVar(&p.TranscodeAnthropicPing, "transcode-anthropic-ping-interval", 0, "emit Anthropic SSE ping keepalives at this interval on converted Messages streams, between message_start and the terminal event (0 disables)")
+	r.stringVar(&p.TranscodeAnthropicBlockBinding, "transcode-anthropic-thinking-block-binding", "", "Anthropic thinking block_binding prefix-mismatch behavior for a Messages upstream: off | error | drop_block (default off); the thinking-binding beta is merged into any existing Anthropic-Beta header")
+	r.stringVar(&p.TranscodeAnthropicThinkingCascade, "transcode-anthropic-thinking-cascade", "", "Anthropic thinking-run gap policy for a Messages upstream: prune-prefix (default) | drop-all | none")
+	r.stringVar(&p.TranscodeResponsesReasoningIDPolicy, "transcode-responses-reasoning-id-policy", "", "replayed Responses reasoning id policy: preserve (default) | omit (keeps encrypted_content)")
+	r.boolVar(&p.TranscodeResponsesIncludeEncryptedReasoning, "transcode-responses-include-encrypted-reasoning", true, "add include:[\"reasoning.encrypted_content\"] to a Responses request")
 
 	// Upstream transport and Sesame endpoint options.
 	r.stringVar(&p.Transport, "transport", "", "upstream transport mode: direct | sesame (default: direct unless an RC dial target, -rc-server or -sesame-endpoint, is configured)")

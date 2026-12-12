@@ -34,10 +34,12 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/circuitbreaker"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/proxy"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/queue"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/rcclient"
@@ -88,6 +90,32 @@ type Config struct {
 	modelTableByProvider map[string][]modelTableEntry
 	// catalogSuites holds the validated -catalog-suite mounts.
 	catalogSuites []CatalogSuiteConfig
+	// ephemeralReasoningCodec is the process-scoped codec shared by every
+	// provider that transcodes without a configured envelope key. It is
+	// rebuilt by ResolveAndValidate and cleared by Close.
+	ephemeralReasoningCodec *transcode.ReasoningCodec
+	// principalResolvers holds one resolver per distinct effective principal
+	// configuration, shared by every provider that resolves to it and closed
+	// by Close.
+	principalResolvers []transcode.PrincipalResolver
+	// serverCollector holds server-scope metrics (JWKS refresh outcomes),
+	// rebuilt by ResolveAndValidate.
+	serverCollector *metrics.ServerCollector
+	// referenceStores holds one reference store per distinct configuration,
+	// shared by every provider that resolves to it and closed by Close.
+	referenceStores []transcode.ReasoningReferenceStore
+	// keyring is the fleet-wide atomically reloadable envelope key state.
+	keyring *transcode.EnvelopeKeyring
+	// envelopeSettings and envelopeStores are the resolved per-provider
+	// transport configuration, re-applied to every reloaded codec so a key
+	// reload never changes modes or stores.
+	envelopeSettings []envelopeSettings
+	envelopeStores   []transcode.ReasoningReferenceStore
+	// reloadMu serializes keyring reloads; a trigger during a reload sets
+	// reloadPending so exactly one follow-up runs.
+	reloadMu      sync.Mutex
+	reloading     bool
+	reloadPending bool
 }
 
 // Server holds the server/global section settings (legacy -bind/-tui/-version).
@@ -95,6 +123,14 @@ type Server struct {
 	Bind    string
 	TUI     bool
 	Version bool
+	// BindTLS enables inbound TLS on the listen address (-bind-tls), with
+	// BindCert/BindKey as its certificate and BindClientCA enabling verified
+	// client certificates (mTLS). Material flags accept file:PATH or
+	// base64:VALUE.
+	BindTLS      bool
+	BindCert     string
+	BindKey      string
+	BindClientCA string
 	// MetricsBind is the dedicated listen address for the Prometheus
 	// /metrics endpoint (-metrics-bind). Empty disables the endpoint.
 	MetricsBind string
@@ -104,6 +140,21 @@ type Server struct {
 	ModelTable []string
 	// CatalogSuites holds the raw -catalog-suite entries mounting virtual catalog suites.
 	CatalogSuites []string
+	// TranscodeEnvelopeKeys holds the raw server-scope
+	// -transcode-envelope-key sources. A provider section may override them
+	// with its own; an empty server list and an empty provider list enable
+	// the ephemeral process key on providers that transcode.
+	TranscodeEnvelopeKeys []string
+	// Principal holds the server-scope principal-resolver settings; a
+	// provider inherits every field it does not set itself.
+	Principal principalSettings
+	// Envelope holds the server-scope reasoning-envelope tuning; a provider
+	// inherits every field it does not set itself.
+	Envelope envelopeSettings
+	// TranscodeEnvelopeKeyExecTimeout bounds an exec: key helper.
+	TranscodeEnvelopeKeyExecTimeout time.Duration
+	// TranscodeEnvelopeKeyReloadInterval enables periodic keyring reloads.
+	TranscodeEnvelopeKeyReloadInterval time.Duration
 	// Help is set by -h/-help at server scope (or legacy top level): the
 	// caller prints usage and exits 0 instead of running the proxy.
 	Help bool
@@ -219,28 +270,60 @@ type Provider struct {
 	Opencode bool
 	// OpencodeUserAgent and OpencodeClient override the pinned
 	// first-party values when the client did not supply its own.
-	OpencodeUserAgent         string
-	OpencodeClient            string
-	TranscodeStrictDefaults   bool
-	TranscodeAllowLosses      []string
-	TranscodeChatCapabilities []string
-	TranscodeAllowClientQuery []string
-	TranscodeModelMap         []string
-	TranscodeProfiles         []string
-	TranscodeMaxRequestMB     int64
-	TranscodeFlowLogDir       string
-	TranscodeMaxResponseMB    int64
-	TranscodeContinuity       bool
-	TranscodeContinuityCap    int
-	TranscodeContinuityTTL    time.Duration
-	TranscodeSignatureCap     int
-	TranscodeSignatureTTL     time.Duration
-	TranscodeAuth             string
-	TranscodeAuthSource       string
-	TranscodeAuthHeader       string
-	TranscodeAnthropicVersion string
-	TranscodeAnthropicPing    time.Duration
-	TranscodeEnvelopeKeys     []string
+	OpencodeUserAgent          string
+	OpencodeClient             string
+	TranscodeStrictDefaults    bool
+	TranscodeAllowLosses       []string
+	TranscodeChatCapabilities  []string
+	TranscodeAllowClientQuery  []string
+	TranscodeModelMap          []string
+	TranscodeProfiles          []string
+	TranscodeMaxRequestMB      int64
+	TranscodeFlowLogDir        string
+	TranscodeMaxResponseMB     int64
+	TranscodeContinuity        bool
+	TranscodeContinuityCap     int
+	TranscodeContinuityTTL     time.Duration
+	TranscodeSignatureCap      int
+	TranscodeSignatureTTL      time.Duration
+	TranscodeSignatureMaxBytes int64
+	TranscodeSignatureMaxEntry int
+	TranscodeAuth              string
+	TranscodeAuthSource        string
+	TranscodeAuthHeader        string
+	TranscodeAnthropicVersion  string
+	TranscodeAnthropicPing     time.Duration
+	// TranscodeAnthropicBlockBinding is the provider's thinking block_binding
+	// prefix-mismatch behavior for a Messages upstream: off, error, or
+	// drop_block.
+	TranscodeAnthropicBlockBinding string
+	// TranscodeAnthropicThinkingCascade is the thinking-run gap policy for a
+	// Messages upstream: prune-prefix, drop-all, or none.
+	TranscodeAnthropicThinkingCascade string
+	// TranscodeResponsesReasoningIDPolicy is preserve or omit for replayed
+	// Responses reasoning ids.
+	TranscodeResponsesReasoningIDPolicy string
+	// TranscodeResponsesIncludeEncryptedReasoning adds the encrypted-reasoning
+	// include to a Responses request (default true).
+	TranscodeResponsesIncludeEncryptedReasoning bool
+	TranscodeEnvelopeKeys                       []string
+
+	// Principal holds this provider's principal-resolver settings, merged
+	// over the server scope field by field.
+	Principal principalSettings
+	// Envelope holds this provider's reasoning-envelope tuning, merged over
+	// the server scope field by field.
+	Envelope envelopeSettings
+	// principalResolver is the resolved pre-admission resolver (nil in auto
+	// mode), assigned by ResolveAndValidate.
+	principalResolver transcode.PrincipalResolver
+	// TranscodeEnvelopeAccountDomain is the explicit account-domain override
+	// for reasoning envelopes; empty derives it from the upstream target and
+	// the credential source.
+	TranscodeEnvelopeAccountDomain string
+	// TranscodeReasoningGroup widens the target-compatibility axis to a
+	// named group of models known to share a backend.
+	TranscodeReasoningGroup string
 
 	// ---- Circuit breaker (provider scope) ----
 
@@ -569,6 +652,15 @@ func (c *Config) ResolveAndValidate() error {
 // idempotent and safe to call on a partially resolved Config.
 func (c *Config) Close() {
 	c.Server.rcServerConfig = nil
+	c.ephemeralReasoningCodec = nil
+	for _, resolver := range c.principalResolvers {
+		_ = resolver.Close()
+	}
+	c.principalResolvers = nil
+	for _, store := range c.referenceStores {
+		_ = store.Close()
+	}
+	c.referenceStores = nil
 	for _, p := range c.Providers {
 		p.closeRCDialer()
 		// The channel credential belongs to the dialer: a failed resolve
@@ -578,6 +670,9 @@ func (c *Config) Close() {
 		// reached resolveRC must not leave them behind on the provider.
 		p.rcToken = ""
 		p.resetDerivedResolveState()
+		for i := range p.transcodeMappings {
+			p.transcodeMappings[i].Mapping.ReasoningCodec = nil
+		}
 	}
 }
 
@@ -597,6 +692,8 @@ func (c *Config) resolveAndValidate() error {
 	if len(c.Providers) == 0 && len(c.Server.CatalogSuites) == 0 {
 		return errors.New("no providers configured")
 	}
+
+	c.ephemeralReasoningCodec = nil
 
 	multi := len(c.Providers) > 1
 
@@ -632,13 +729,25 @@ func (c *Config) resolveAndValidate() error {
 	if err := c.Server.resolveRC(); err != nil {
 		return err
 	}
+	if err := c.Server.validateInboundTLS(); err != nil {
+		return err
+	}
 
 	for i, p := range c.Providers {
 		if err := p.resolve(i, multi, c.modelTableByProvider[effectiveName(p)]); err != nil {
 			return err
 		}
 	}
-	return nil
+
+	// Envelope codecs are assigned after every provider resolves: a provider
+	// with an explicit key must recognise another provider's key identifier as
+	// a sibling, which is only knowable once every key list has been loaded.
+	if err := c.resolveReasoningEnvelopes(); err != nil {
+		return err
+	}
+	// Principal resolvers depend on the bind TLS settings, so they resolve
+	// last, once every provider and the server are final.
+	return c.resolvePrincipalResolvers()
 }
 
 // EffectiveName is the provider name the global model table references: the

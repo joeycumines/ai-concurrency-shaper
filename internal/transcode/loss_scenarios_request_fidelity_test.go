@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -155,6 +156,65 @@ func lossScenariosRequestFidelity(t *testing.T) []lossScenario {
 				var report ConversionReport
 				err := RequirePortableArtifacts(request, policy, &report)
 				return report, err
+			},
+		},
+		{
+			key:  FeatureReasoningPrincipalMismatch,
+			perm: []Feature{FeatureReasoningPrincipalMismatch},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				scope := testEnvelopeScope()
+				codec := testEnvelopeCodec(t, strings.Repeat("k", 32))
+				token, _ := sealArtifact(t, codec, scope, reasoningAnthropicBlock, familyArtifact(reasoningAnthropicBlock))
+				foreign := scope
+				foreign.Principal = "user-b"
+				context := testExchangeContext()
+				context.LossPolicy = policy
+				context.ReasoningCodec = codec
+				context.ReasoningExchangeScope = foreign
+				var report ConversionReport
+				err := resolveReasoning(&CanonicalRequest{Turns: []CanonicalTurn{{
+					Role:  CanonicalUser,
+					Parts: []CanonicalPart{CanonicalReasoning{Token: token}},
+				}}}, context, &report)
+				return report, err
+			},
+		},
+		{
+			key:  FeatureUnsupportedEnvelopeVersion,
+			perm: []Feature{FeatureUnsupportedEnvelopeVersion},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				scope := testEnvelopeScope()
+				codec := testEnvelopeCodec(t, strings.Repeat("k", 32))
+				token, _ := sealArtifact(t, codec, scope, reasoningAnthropicBlock, familyArtifact(reasoningAnthropicBlock))
+				token = mutateEnvelope(t, token, func(raw []byte) { raw[len(EnvelopeFamily)] = 0x7f })
+				context := testExchangeContext()
+				context.LossPolicy = policy
+				context.ReasoningCodec = codec
+				context.ReasoningExchangeScope = scope
+				var report ConversionReport
+				err := resolveReasoning(&CanonicalRequest{Turns: []CanonicalTurn{{
+					Role:  CanonicalUser,
+					Parts: []CanonicalPart{CanonicalReasoning{Token: token}},
+				}}}, context, &report)
+				return report, err
+			},
+		},
+		{
+			key:  FeatureResponsesCompactionTrigger,
+			perm: []Feature{FeatureResponsesCompactionTrigger},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				result, _, err := DecodeResponsesRequest(
+					[]byte(`{"model":"m","input":[{"type":"compaction_trigger"}],"stream":false}`), policy)
+				return result.Report, err
+			},
+		},
+		{
+			key:  FeatureResponsesConfigurationUpdate,
+			perm: []Feature{FeatureResponsesConfigurationUpdate},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				result, _, err := DecodeResponsesRequest(
+					[]byte(`{"model":"m","input":[{"type":"configuration_update","reasoning":{"effort":"high"}}],"stream":false}`), policy)
+				return result.Report, err
 			},
 		},
 		{

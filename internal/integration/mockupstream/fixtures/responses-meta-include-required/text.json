@@ -1,0 +1,42 @@
+{
+  "id": {{ID}},
+  "object": "response",
+  "created_at": 1710000000,
+  "status": "completed",
+  "model": {{MODEL}},
+  "output": [
+    {
+      "id": {{ID}},
+      "type": "message",
+      "role": "assistant",
+      "status": "completed",
+      "content": [
+        {
+          "type": "output_text",
+          "text": {{TEXT}},
+          "annotations": []
+        }
+      ]
+    }
+  ],
+  "error": null,
+  "incomplete_details": null,
+  "instructions": null,
+  "metadata": {},
+  "parallel_tool_calls": true,
+  "temperature": 0.7,
+  "tool_choice": "auto",
+  "tools": [],
+  "top_p": 1,
+  "usage": {
+    "input_tokens": {{INPUT_TOKENS}},
+    "input_tokens_details": {
+      "cached_tokens": {{CACHED_TOKENS}}
+    },
+    "output_tokens": {{OUTPUT_TOKENS}},
+    "output_tokens_details": {
+      "reasoning_tokens": {{REASONING_TOKENS}}
+    },
+    "total_tokens": {{TOTAL_TOKENS}}
+  }
+}

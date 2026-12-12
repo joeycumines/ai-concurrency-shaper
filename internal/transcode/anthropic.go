@@ -29,6 +29,8 @@ const (
 	AnthropicContentBlockTypeToolResult       = anthropicmessages.ContentBlockTypeToolResult
 	AnthropicContentBlockTypeThinking         = anthropicmessages.ContentBlockTypeThinking
 	AnthropicContentBlockTypeRedactedThinking = anthropicmessages.ContentBlockTypeRedactedThinking
+	// AnthropicContentBlockTypeCompaction is a server-side compaction block.
+	AnthropicContentBlockTypeCompaction = anthropicmessages.ContentBlockTypeCompaction
 	// Server-side spellings admitted on the wire; decided under the
 	// anthropic_server_tools loss key at the convert boundary.
 	AnthropicContentBlockTypeServerToolUse       = anthropicmessages.ContentBlockTypeServerToolUse

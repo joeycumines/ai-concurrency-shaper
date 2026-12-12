@@ -184,6 +184,7 @@ func New(opts ...Option) (*Proxy, error) {
 		adaptiveHeadroomWindow: cfg.adaptiveHeadroomWindow,
 		limitAll:               cfg.limitAll,
 		authPolicy:             cfg.authPolicy,
+		principalResolver:      cfg.principalResolver,
 		opencode:               cfg.opencode,
 	}
 
@@ -214,14 +215,16 @@ func New(opts ...Option) (*Proxy, error) {
 		}
 		h := transcode.NewTranscodeHandler(
 			transcode.HandlerConfig{
-				Mapping:              mapping,
-				Upstream:             cfg.upstream,
-				BodyLimits:           m.BodyLimits,
-				FlowLogDir:           m.FlowLogDir,
-				Continuity:           m.Continuity,
-				ContinuityKey:        m.ContinuityKey,
-				GeminiSignatures:     m.GeminiSignatures,
-				GeminiSignatureScope: m.GeminiSignatureScope,
+				Mapping:                mapping,
+				Upstream:               cfg.upstream,
+				BodyLimits:             m.BodyLimits,
+				FlowLogDir:             m.FlowLogDir,
+				Continuity:             m.Continuity,
+				ContinuityKey:          m.ContinuityKey,
+				GeminiSignatures:       m.GeminiSignatures,
+				GeminiSignatureScope:   m.GeminiSignatureScope,
+				EnvelopeObserver:       envelopeMetrics{p.m},
+				TransformationObserver: p.m.IncReasoningTransformation,
 			},
 			p.RoundTrip,
 			nil,

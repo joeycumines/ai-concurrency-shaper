@@ -36,6 +36,10 @@ const (
 
 	// ClientInteractions is the Gemini Interactions API.
 	ClientInteractions ClientProtocol = "interactions"
+	// ClientChat is an OpenAI-compatible chat client served natively. It is
+	// not a transcode source (mappings are cross-protocol only); it exists so
+	// a natively served chat route can render a dialect-shaped refusal.
+	ClientChat ClientProtocol = "chat"
 )
 
 type UpstreamProtocol string
@@ -252,12 +256,47 @@ type Mapping struct {
 	AllowedClientQuery map[string]struct{}
 
 	// ReasoningCodec, when set, carries opaque upstream reasoning through the
-	// client (reasoningenvelope.go). ReasoningProvider and ReasoningAccount
-	// identify the upstream and credential source; the codec keeps their
-	// binding private in the envelope.
-	ReasoningCodec    *ReasoningCodec
-	ReasoningProvider string
-	ReasoningAccount  string
+	// client (reasoningenvelope.go). The envelope's account and target axes
+	// come from ReasoningAccountDomain, ReasoningAccountSourceSpec, and
+	// ReasoningGroup; the codec keeps their binding private in the envelope.
+	ReasoningCodec *ReasoningCodec
+
+	// ReasoningKeyring, when set, is the fleet-wide atomically reloadable key
+	// state: the handler pins ReasoningProviderKey's codec once per request.
+	// ReasoningCodec stays the fallback for programmatic callers.
+	ReasoningKeyring     *EnvelopeKeyring
+	ReasoningProviderKey string
+
+	// ReasoningAccountDomain is the explicit account-domain override
+	// (-transcode-envelope-account-domain): when set, the account axis is
+	// "explicit:" + this value instead of one derived from the upstream
+	// target and auth source.
+	ReasoningAccountDomain string
+
+	// ReasoningAccountSourceSpec is the documented spelling of a rotating
+	// credential source (for example an exec: argv), hashed into the account
+	// axis for a dynamic source so the axis tracks the source, not a value.
+	ReasoningAccountSourceSpec string
+
+	// AnthropicBlockBinding is the provider's thinking block_binding behavior
+	// for a Messages upstream (off, error, or drop_block).
+	AnthropicBlockBinding string
+
+	// AnthropicThinkingCascade is the thinking-run gap policy for a Messages
+	// upstream (prune-prefix, drop-all, or none).
+	AnthropicThinkingCascade string
+
+	// ResponsesReasoningIDPolicy is preserve (default) or omit for replayed
+	// Responses reasoning ids.
+	ResponsesReasoningIDPolicy string
+	// ExcludeEncryptedReasoningInclude suppresses the encrypted-reasoning
+	// include member on a Responses request.
+	ExcludeEncryptedReasoningInclude bool
+
+	// ReasoningGroup widens the target-compatibility axis to a named group
+	// (-transcode-reasoning-group or a model-table ;reasoning_group= fact) so
+	// models known to share a backend can replay each other's envelopes.
+	ReasoningGroup string
 
 	// AnthropicPingInterval, when positive on a ClientMessages route, emits
 	// `event: ping` at that interval between message_start and the terminal
@@ -270,6 +309,18 @@ type Mapping struct {
 // the route shape, the direction, the authentication policy, and the model
 // map.
 func (m Mapping) Validate() error {
+	if m.ReasoningAccountDomain != "" && !ValidAccountDomain(m.ReasoningAccountDomain) {
+		return fmt.Errorf(
+			"reasoning account domain %q is invalid: want 1-256 chars of [A-Za-z0-9._:/-]",
+			m.ReasoningAccountDomain,
+		)
+	}
+	if m.ReasoningGroup != "" && !ValidReasoningGroup(m.ReasoningGroup) {
+		return fmt.Errorf(
+			"reasoning group %q is invalid: want 1-128 chars of [A-Za-z0-9._-]",
+			m.ReasoningGroup,
+		)
+	}
 	if m.ClientRoute.Method != http.MethodPost {
 		return fmt.Errorf(
 			"transcoding is supported only for POST create routes, got %s %s",

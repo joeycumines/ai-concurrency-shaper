@@ -170,6 +170,41 @@ func responsesInputToTurns(
 				raw,
 			)
 
+		case *ResponsesCompactionTriggerInput:
+			// The target compacts on its own policy; the trigger itself is not
+			// portable. Default-approved so Codex keeps working elsewhere.
+			if err := report.Lose(
+				policy,
+				FeatureResponsesCompactionTrigger,
+				fmt.Sprintf("input[%d]", i),
+				"a remote-compaction trigger has no representation in the target request",
+			); err != nil {
+				return nil, fmt.Errorf("input item %d: %w", i, err)
+			}
+
+		case *ResponsesConfigurationUpdateInput:
+			if err := report.Lose(
+				policy,
+				FeatureResponsesConfigurationUpdate,
+				fmt.Sprintf("input[%d]", i),
+				"a mid-conversation configuration update cannot be applied by the target request",
+			); err != nil {
+				return nil, fmt.Errorf("input item %d: %w", i, err)
+			}
+
+		case *ResponsesCompactionInput:
+			if token := value.EncryptedContent; isReasoningEnvelope(token) {
+				turns = appendAssistantPart(turns, CanonicalReasoning{Token: token})
+				continue
+			}
+			// Compaction state is a source-specific artifact: it may pass
+			// through only to a Responses target.
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return nil, fmt.Errorf("input item %d: %w", i, err)
+			}
+			artifacts.ResponsesCompactionItems = append(artifacts.ResponsesCompactionItems, raw)
+
 		case *ResponsesItemReferenceInput:
 			if err := report.Lose(
 				policy,

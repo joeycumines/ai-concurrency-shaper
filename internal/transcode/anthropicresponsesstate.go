@@ -36,6 +36,9 @@ type anthropicResponsesStreamState struct {
 
 	messageSent bool
 	blockIndex  int64
+	// messageOrdinal counts completed assistant messages, matching the batch
+	// path's phase-record ordinals.
+	messageOrdinal int
 
 	// lastSequence is the sequence number of the last processed event; the
 	// wire requires strictly increasing, unique sequence numbers across the
@@ -385,6 +388,9 @@ func (s *anthropicResponsesStreamState) convertEvent(
 		return nil, nil
 
 	case ResponseCompletedEvent:
+		if err := noteUpstreamTransformations(s.ctx, &s.report, TransformationDialectResponses, "response.completed.input_transformations", value.Response.InputTransformations); err != nil {
+			return nil, err
+		}
 		return s.completed(value.Response)
 
 	case ResponseIncompleteEvent:

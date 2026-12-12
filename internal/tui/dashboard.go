@@ -390,6 +390,15 @@ func (m Model) dashboardLines() []string {
 	// 57-cell budget, so two metrics per row fit at viewports of 59
 	// cells or more; the packer therefore renders multiple metrics per
 	// row at standard widths and one or two per row at 40 columns.
+	// Envelope operations and refusals are shown as fleet totals: the
+	// per-provider breakdown lives in /metrics.
+	var envelopeOps, envelopeRejects int64
+	for _, count := range m.snap.EnvelopeOperations {
+		envelopeOps += count
+	}
+	for _, count := range m.snap.EnvelopeRejections {
+		envelopeRejects += count
+	}
 	summaryMetrics := []struct {
 		label string
 		value int64
@@ -400,6 +409,9 @@ func (m Model) dashboardLines() []string {
 		{"Timeouts", m.snap.TotalTimeout},
 		{"Cancelled", m.snap.TotalCancelled},
 		{"Circuit rejects", m.snap.TotalCircuitRejected},
+		{"Envelope ops", envelopeOps},
+		{"Envelope rejects", envelopeRejects},
+		{"Keyring reloads", serverTotal(m.server.KeyringReload)},
 	}
 	summaryParts := make([]string, 0, len(summaryMetrics))
 	for _, sm := range summaryMetrics {
@@ -410,6 +422,15 @@ func (m Model) dashboardLines() []string {
 	}
 
 	return lines
+}
+
+// serverTotal sums one server-scope counter map.
+func serverTotal(counts map[string]int64) int64 {
+	var total int64
+	for _, count := range counts {
+		total += count
+	}
+	return total
 }
 
 // cachedDashboardLines returns the dashboard lines for the current Update

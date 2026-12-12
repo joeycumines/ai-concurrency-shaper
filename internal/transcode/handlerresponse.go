@@ -158,8 +158,13 @@ func (h *TranscodeHandler) storeGeminiCallSignatures(context *ExchangeContext, r
 	if h.cfg.GeminiSignatures == nil || len(response.Source.GeminiCallSignatures) == 0 {
 		return
 	}
-	for callID, signature := range response.Source.GeminiCallSignatures {
-		h.cfg.GeminiSignatures.Put(h.cfg.GeminiSignatureScope, callID, signature)
+	scope := h.cfg.GeminiSignatureScope
+	if context != nil {
+		scope = context.GeminiSignatureScope
+	}
+	for _, call := range response.Source.GeminiCallSignatures {
+		key := h.cfg.GeminiSignatures.Key(scope, call.CallID, call.Namespace, call.Function, call.Arguments)
+		h.cfg.GeminiSignatures.Put(key, call.Signature)
 	}
 }
 
@@ -172,6 +177,14 @@ func (h *TranscodeHandler) convertResponse(
 	context *ExchangeContext,
 ) ([]byte, ExchangeProvenance, error) {
 	response, decodeReport, err := h.decodeUpstreamResponse(body, context)
+	if err != nil {
+		return nil, conversionProvenance(err), err
+	}
+	response.Items, err = sealCompactionItems(response.Items, context, &decodeReport)
+	if err != nil {
+		return nil, conversionProvenance(err), err
+	}
+	response.Items, err = sealMessagePhases(response.Items, context, &decodeReport)
 	if err != nil {
 		return nil, conversionProvenance(err), err
 	}
@@ -200,8 +213,7 @@ func (h *TranscodeHandler) decodeUpstreamResponse(body []byte, context *Exchange
 	case UpstreamChatCompletions:
 		return DecodeChatResponseWithPolicy(body, context.Capabilities, context.LossPolicy, context.ToolNames)
 	case UpstreamResponses:
-		response, err := DecodeResponsesResponse(body)
-		return response, ConversionReport{}, err
+		return decodeResponsesResponse(body, context)
 	case UpstreamMessages:
 		return decodeMessagesResponse(body, context)
 	case UpstreamGemini:

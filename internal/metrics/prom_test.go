@@ -472,3 +472,115 @@ func TestWritePrometheusRouteQueueCardinality(t *testing.T) {
 		}
 	}
 }
+
+func TestWritePrometheusReasoningEnvelopeMisses(t *testing.T) {
+	a := Snapshot{EnvelopeMisses: map[string]int64{
+		"foreign_scope":          1,
+		"ephemeral_key_mismatch": 3,
+		"keyless":                0, // zero causes are not diagnosis
+	}}
+	b := Snapshot{}
+
+	var buf bytes.Buffer
+	if err := WritePrometheusFleet(&buf, []ProviderSnapshot{
+		{Name: "a", Snapshot: a},
+		{Name: "b", Snapshot: b},
+	}); err != nil {
+		t.Fatalf("WritePrometheusFleet: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`shaper_reasoning_envelope_misses_total{provider="a",reason="ephemeral_key_mismatch"} 3`,
+		`shaper_reasoning_envelope_misses_total{provider="a",reason="foreign_scope"} 1`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `reason="keyless"`) {
+		t.Errorf("zero-valued reason exported:\n%s", out)
+	}
+	if strings.Contains(out, `provider="b",reason=`) {
+		t.Errorf("provider without misses exported a reason series:\n%s", out)
+	}
+	if runs := familyRunCounts(t, out); runs["shaper_reasoning_envelope_misses_total"] != 1 {
+		t.Errorf("miss family forms %d blocks, want 1:\n%s", runs["shaper_reasoning_envelope_misses_total"], out)
+	}
+}
+
+// TestWritePrometheusEnvelopeFamilies proves the envelope operation,
+// rejection, native-scrub, bytes histogram, and principal families export
+// their closed labels, and that the server collector exports JWKS refreshes.
+func TestWritePrometheusEnvelopeFamilies(t *testing.T) {
+	c := NewCollector()
+	c.ObserveEnvelope("seal", "ok", "", 300)
+	c.ObserveEnvelope("open", "ok", "", 200)
+	c.ObserveEnvelope("open", "miss", "account_mismatch", 200)
+	c.ObserveEnvelope("open", "reject", "mac_mismatch", 200)
+	c.IncNativeScrubbed("v2")
+	c.IncPrincipalAuthRejection("jwt", "missing")
+
+	server := NewServerCollector()
+	server.IncJWKSRefresh("jwt", "success")
+
+	var buf bytes.Buffer
+	if err := WritePrometheusFleetWithServer(&buf,
+		server,
+		[]ProviderSnapshot{{Name: "p", Snapshot: c.Snapshot()}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		`shaper_reasoning_envelope_operations_total{provider="p",op="seal",outcome="ok"} 1`,
+		`shaper_reasoning_envelope_operations_total{provider="p",op="open",outcome="ok"} 1`,
+		`shaper_reasoning_envelope_operations_total{provider="p",op="open",outcome="miss"} 1`,
+		`shaper_reasoning_envelope_operations_total{provider="p",op="open",outcome="reject"} 1`,
+		`shaper_reasoning_envelope_misses_total{provider="p",reason="account_mismatch"} 1`,
+		`shaper_reasoning_envelope_rejections_total{provider="p",reason="mac_mismatch"} 1`,
+		`shaper_reasoning_native_scrubbed_total{provider="p",kind="v2"} 1`,
+		`shaper_reasoning_envelope_bytes_bucket{provider="p",op="open",le="256"} 3`,
+		`shaper_reasoning_envelope_bytes_bucket{provider="p",op="open",le="+Inf"} 3`,
+		`shaper_reasoning_envelope_bytes_sum{provider="p",op="open"} 600`,
+		`shaper_reasoning_envelope_bytes_count{provider="p",op="open"} 3`,
+		`shaper_principal_auth_rejections_total{provider="p",mode="jwt",reason="missing"} 1`,
+		`shaper_principal_jwks_refresh_total{scope="jwt",result="success"} 1`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing line %q in output:\n%s", want, got)
+		}
+	}
+}
+
+// TestWritePrometheusReferenceStoreFamilies proves the reference-store
+// operation counters and Stats-backed gauges are exported.
+func TestWritePrometheusReferenceStoreFamilies(t *testing.T) {
+	server := NewServerCollector()
+	server.IncReferenceStoreOperation("p", "memory", "get", "ok")
+	server.IncReferenceStoreOperation("p", "memory", "put", "error")
+	server.RegisterReferenceStore("p", "memory", func() (int, int64, int64, int, int) {
+		return 3, 120, 1, 0, 0
+	})
+	server.RegisterReferenceStore("p", "redis", func() (int, int64, int64, int, int) {
+		return 0, 0, 0, 2, 5
+	})
+
+	var buf bytes.Buffer
+	if err := WritePrometheusFleetWithServer(&buf, server, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		`shaper_reasoning_reference_store_operations_total{scope="p",backend="memory",op="get",outcome="ok"} 1`,
+		`shaper_reasoning_reference_store_operations_total{scope="p",backend="memory",op="put",outcome="error"} 1`,
+		`shaper_reasoning_reference_store_entries{scope="p",backend="memory"} 3`,
+		`shaper_reasoning_reference_store_bytes{scope="p",backend="memory"} 120`,
+		`shaper_reasoning_reference_store_evictions_total{scope="p",backend="memory"} 1`,
+		`shaper_reasoning_reference_store_connections{scope="p",backend="redis",state="idle"} 2`,
+		`shaper_reasoning_reference_store_connections{scope="p",backend="redis",state="open"} 5`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing line %q in output:\n%s", want, got)
+		}
+	}
+}

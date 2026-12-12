@@ -1,0 +1,26 @@
+{
+  "id": {{ID}},
+  "object": "interaction",
+  "model": {{MODEL}},
+  "status": "completed",
+  "created": "2026-12-10T00:00:00Z",
+  "updated": "2026-12-10T00:00:00Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "text",
+          "text": {{TEXT}}
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_input_tokens": {{TOTAL_INPUT_TOKENS}},
+    "total_cached_tokens": {{TOTAL_CACHED_TOKENS}},
+    "total_output_tokens": {{TOTAL_OUTPUT_TOKENS}},
+    "total_thought_tokens": {{TOTAL_THOUGHT_TOKENS}},
+    "total_tokens": {{TOTAL_TOKENS}}
+  }
+}

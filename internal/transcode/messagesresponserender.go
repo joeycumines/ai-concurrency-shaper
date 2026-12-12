@@ -197,7 +197,7 @@ func RenderMessagesResponse(
 					})
 				}
 			}
-			if token, ok := context.reasoningItemToken(reasoning); ok {
+			if token, ok := context.reasoningItemTokenPaired(reasoning, value.PairedItemIDs); ok {
 				empty := ""
 				out.Content = append(out.Content, AnthropicContentBlock{
 					Type: AnthropicContentBlockTypeThinking, Thinking: &empty, Signature: &token,

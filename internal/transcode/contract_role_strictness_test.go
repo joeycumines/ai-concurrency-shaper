@@ -292,3 +292,96 @@ func TestStartupLossProfileSummary(t *testing.T) {
 		t.Fatalf("strict route summary missing 'none (strict)': %q", out2)
 	}
 }
+
+// TestLogConversionReportIncludesEnvelopeMissCause proves the normal
+// per-request aggregated line carries the actionable envelope-miss cause, not
+// only the feature and path. The flow record and metric carry the same reason;
+// this is the operator-facing log surface.
+func TestLogConversionReportIncludesEnvelopeMissCause(t *testing.T) {
+	h := &TranscodeHandler{}
+	report := ConversionReport{Losses: []ConversionLoss{{
+		Feature: FeatureAuthenticatedThinking,
+		Path:    "turns[0].parts[0]",
+		Detail:  "the reasoning belongs to another upstream",
+		Cause:   ReasoningEnvelopeMissEphemeralKeyMismatch,
+		Kind:    LossRecord,
+	}}}
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	h.logConversionReport(report, httptest.NewRequest(http.MethodPost, "/v1/messages", nil), "request")
+	out := buf.String()
+	if !strings.Contains(out, "authenticated_thinking at turns[0].parts[0] [cause: ephemeral_key_mismatch]") {
+		t.Fatalf("envelope miss cause missing from the per-request log: %q", out)
+	}
+	if got := strings.Count(out, "\n"); got != 1 {
+		t.Fatalf("expected exactly 1 log line, got %d: %q", got, out)
+	}
+}
+
+// TestLogConversionReportSanitizesClientInfluencedText proves the aggregated
+// line stays one line even when a report path or Note detail embeds control
+// characters from client-influenced text.
+func TestLogConversionReportSanitizesClientInfluencedText(t *testing.T) {
+	h := &TranscodeHandler{}
+	report := ConversionReport{Losses: []ConversionLoss{{
+		Feature: FeatureProviderReasoningText,
+		Path:    "x\nforged",
+		Detail:  "detail\r\nforged",
+		Kind:    NoteRecord,
+	}}}
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	h.logConversionReport(report, httptest.NewRequest(http.MethodPost, "/v1/messages", nil), "request")
+	out := buf.String()
+	if got := strings.Count(out, "\n"); got != 1 {
+		t.Fatalf("control characters forged extra log lines (%d): %q", got, out)
+	}
+	for _, want := range []string{`x\nforged`, `detail\r\nforged`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("sanitized text %q missing: %q", want, out)
+		}
+	}
+}
+
+// TestLogConversionReportSanitizesMethodPathAndPreservesDistinctCause proves
+// that logConversionReport neutralizes control characters in r.Method and
+// r.URL.Path (matching logRequestError) and preserves entries sharing
+// (Feature, Path) when their Cause differs while still deduplicating identical
+// entries.
+func TestLogConversionReportSanitizesMethodPathAndPreservesDistinctCause(t *testing.T) {
+	h := &TranscodeHandler{}
+	report := ConversionReport{Losses: []ConversionLoss{
+		{Feature: FeatureAuthenticatedThinking, Path: "turns[0].parts[0]", Cause: ReasoningEnvelopeMissForeignScope, Kind: LossRecord},
+		{Feature: FeatureAuthenticatedThinking, Path: "turns[0].parts[0]", Cause: ReasoningEnvelopeMissForeignScope, Kind: LossRecord},
+		{Feature: FeatureAuthenticatedThinking, Path: "turns[0].parts[0]", Cause: ReasoningEnvelopeMissEphemeralKeyMismatch, Kind: LossRecord},
+	}}
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	req.Method = "POST\nFORGED"
+	req.URL.Path = "/v1/messages\r\nforged"
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	h.logConversionReport(report, req, "request")
+	out := buf.String()
+	if got := strings.Count(out, "\n"); got != 1 {
+		t.Fatalf("control characters in method/path forged extra log lines (%d): %q", got, out)
+	}
+	for _, want := range []string{
+		`POST\nFORGED`,
+		`/v1/messages\r\nforged`,
+		`authenticated_thinking at turns[0].parts[0] [cause: foreign_scope]`,
+		`authenticated_thinking at turns[0].parts[0] [cause: ephemeral_key_mismatch]`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in log output: %q", want, out)
+		}
+	}
+	if got := strings.Count(out, "[cause: foreign_scope]"); got != 1 {
+		t.Fatalf("duplicate entry was not deduplicated (count=%d): %q", got, out)
+	}
+}

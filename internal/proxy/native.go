@@ -388,7 +388,7 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
 		return r, nativeError
 	}
-	out = transcode.ScrubNativeReasoning(nr.Protocol, out)
+	out = transcode.ScrubNativeReasoning(nr.Protocol, out, p.m.IncNativeScrubbed)
 	if int64(len(out)) > limits.DecodedRequestBytes {
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusRequestEntityTooLarge, "request body too large")
 		return r, nativeError
@@ -529,7 +529,7 @@ func (p *Proxy) nativeGeminiServe(
 		}
 		finalBody = rewritten
 	}
-	finalBody = transcode.ScrubNativeReasoning(nr.Protocol, finalBody)
+	finalBody = transcode.ScrubNativeReasoning(nr.Protocol, finalBody, p.m.IncNativeScrubbed)
 	// The decoded-body bound applies to the final forwarded body in both
 	// branches, exactly as the other native dialects enforce it after their
 	// rewrite: the accepted-request read above bounds a different limit.

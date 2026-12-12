@@ -22,6 +22,10 @@ const (
 	ContentBlockTypeToolResult       ContentBlockType = "tool_result"
 	ContentBlockTypeThinking         ContentBlockType = "thinking"
 	ContentBlockTypeRedactedThinking ContentBlockType = "redacted_thinking"
+	// ContentBlockTypeCompaction is a server-side compaction block: a
+	// CONTENT block in an upstream response, whose sealed payload a later
+	// turn replays.
+	ContentBlockTypeCompaction ContentBlockType = "compaction"
 	// Server-side content the transcoder admits on the wire but never
 	// forwards: the convert layer drops or rejects these under the
 	// anthropic_server_tools loss key (a chat upstream executes no server
@@ -79,6 +83,13 @@ type ContentBlock struct {
 	// reports the drop observably (one deduped anthropic_controls note per
 	// exchange).
 	CacheControl any `json:"cache_control,omitempty"`
+
+	// CompactionContent is the raw content member of a compaction block
+	// (string or null), preserved exactly. It cannot share the tool_result
+	// content field, so it is decoded per arm and marshaled explicitly.
+	CompactionContent json.RawMessage `json:"-"`
+	// EncryptedContent is the sealed payload of a compaction block.
+	EncryptedContent *string `json:"encrypted_content,omitempty"`
 
 	// ServerContent carries the raw JSON of an admitted-but-unforwardable
 	// server-side block (server_tool_use, web_search_tool_result,
@@ -184,6 +195,27 @@ func (b *ContentBlock) UnmarshalJSON(data []byte) error {
 		}
 		block.Type = shadow.Type
 		block.Source = shadow.Source
+		block.CacheControl = shadow.CacheControl
+
+	case ContentBlockTypeCompaction:
+		var shadow struct {
+			Type             ContentBlockType `json:"type"`
+			Content          json.RawMessage  `json:"content"`
+			EncryptedContent *string          `json:"encrypted_content,omitempty"`
+			Signature        *string          `json:"signature,omitempty"`
+			CacheControl     any              `json:"cache_control,omitempty"`
+		}
+		if err := wire.Decode(data, &shadow); err != nil {
+			return fmt.Errorf("compaction block: %w", err)
+		}
+		trimmed := bytes.TrimSpace(shadow.Content)
+		if len(trimmed) != 0 && trimmed[0] != '"' && !bytes.Equal(trimmed, []byte("null")) {
+			return fmt.Errorf("compaction block: content must be a string or null")
+		}
+		block.Type = shadow.Type
+		block.CompactionContent = shadow.Content
+		block.EncryptedContent = shadow.EncryptedContent
+		block.Signature = shadow.Signature
 		block.CacheControl = shadow.CacheControl
 
 	case ContentBlockTypeToolUse:
@@ -495,6 +527,9 @@ func (b ContentBlock) Validate() error {
 		if b.ToolName == nil || *b.ToolName == "" {
 			return errors.New("tool_reference block has no tool_name")
 		}
+	case ContentBlockTypeCompaction:
+		// The content member is a string or null, already shape-checked by
+		// the arm decoder and preserved raw.
 	default:
 		return fmt.Errorf("unknown anthropic content block type %q", b.Type)
 	}
@@ -558,4 +593,24 @@ func (c *Content) UnmarshalJSON(data []byte) error {
 	c.ContentBlocks = blocks
 	c.ContentStr = nil
 	return c.Validate()
+}
+
+// MarshalJSON keeps the flat representation for every arm but compaction,
+// whose content member is a raw string-or-null the flat struct cannot carry.
+func (b ContentBlock) MarshalJSON() ([]byte, error) {
+	if b.Type != ContentBlockTypeCompaction {
+		type plain ContentBlock
+		return json.Marshal(plain(b))
+	}
+	content := b.CompactionContent
+	if len(content) == 0 {
+		content = json.RawMessage("null")
+	}
+	return json.Marshal(struct {
+		Type             ContentBlockType `json:"type"`
+		Content          json.RawMessage  `json:"content"`
+		EncryptedContent *string          `json:"encrypted_content,omitempty"`
+		Signature        *string          `json:"signature,omitempty"`
+		CacheControl     any              `json:"cache_control,omitempty"`
+	}{Type: b.Type, Content: content, EncryptedContent: b.EncryptedContent, Signature: b.Signature, CacheControl: b.CacheControl})
 }

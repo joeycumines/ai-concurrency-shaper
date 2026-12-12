@@ -25,7 +25,10 @@ func TestInteractionsMediaThoughtRequiresPreservationOrLoss(t *testing.T) {
 				{"unsigned with envelopes", codec, "", "iVBORw0KGgo=", false},
 				{"signed without envelopes", nil, "c2ln", "iVBORw0KGgo=", false},
 				{"signed with envelopes", codec, "c2ln", "iVBORw0KGgo=", true},
-				{"oversized signed artifact", codec, strings.Repeat("QUFB", maxReasoningArtifactBytes/8), strings.Repeat("QUFB", maxReasoningArtifactBytes/8), false},
+				// The bound applies to decoded field payloads: an opaque base64 string
+				// unpacks to three quarters of its length, so the source must be
+				// comfortably larger for the artifact to exceed it.
+				{"oversized signed artifact", codec, strings.Repeat("QUFB", DefaultMaxEnvelopeArtifactBytes/4), strings.Repeat("QUFB", DefaultMaxEnvelopeArtifactBytes/4), false},
 			} {
 				summary := arr{obj{"type": "image", "mime_type": "image/png", "data": tc.media}}
 				doc := encodeInteraction(r, "completed")
@@ -44,7 +47,7 @@ func TestInteractionsMediaThoughtRequiresPreservationOrLoss(t *testing.T) {
 								if !allowLoss {
 									delete(m.LossPolicy.Allowed, FeatureProviderReasoningText)
 								}
-							})
+							}, BodyLimits{SSELineBytes: 2 << 20, SSEFrameBytes: 2 << 20})
 							got := d.assemble(rec, streamed)
 							wantSuccess := tc.preserved || allowLoss
 							if got.Done != wantSuccess || got.Failed == wantSuccess || len(got.Problems) > 0 {

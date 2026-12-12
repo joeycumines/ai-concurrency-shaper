@@ -64,6 +64,17 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	out.Stop.Reason = CanonicalStopEndTurn
 	for i, step := range v.Steps {
 		path := fmt.Sprintf("steps[%d]", i)
+		// A signature attached to a content part is a provider artifact the
+		// client dialect cannot reproduce: record it instead of dropping it.
+		for _, signature := range []*string{contentSignature(step.Content), contentSignature(step.Summary)} {
+			if signature == nil || *signature == "" {
+				continue
+			}
+			if err := report.Lose(context.lossPolicy(), FeatureGeminiResponseThoughtSignature, path,
+				"a signature on a content part cannot be reproduced for this client"); err != nil {
+				return CanonicalResponse{}, report, err
+			}
+		}
 		switch step.Type {
 		case "user_input":
 			// A stored interaction repeats its input; it is not the reply.
@@ -310,4 +321,14 @@ func renderInteractionsUsage(u *geminiUsage) *geminiinteractions.Usage {
 		TotalInputTokens: u.PromptTokenCount, TotalCachedTokens: u.CachedContentTokenCount, TotalOutputTokens: u.CandidatesTokenCount,
 		TotalThoughtTokens: u.ThoughtsTokenCount, TotalTokens: u.TotalTokenCount,
 	}
+}
+
+// contentSignature returns the first per-content signature, if any.
+func contentSignature(contents []geminiinteractions.Content) *string {
+	for _, content := range contents {
+		if content.Signature != nil {
+			return content.Signature
+		}
+	}
+	return nil
 }

@@ -119,6 +119,14 @@ func (h *TranscodeHandler) streamResponse(
 		outcome.DownstreamComplete = downstreamComplete
 	}
 	h.recordOutcome(r, outcome)
+	// Thought signatures accepted by the stream commit only on success: a
+	// truncated, aborted, or failed stream never retains a signature the
+	// client did not receive.
+	if classification == streamOutcomeSuccess {
+		flushPendingSignatures(context)
+	} else {
+		discardPendingSignatures(context)
+	}
 	// The streamed classification ran: the diagnostic record may now report
 	// StreamOutcome (its zero value is a success, so an exchange that never
 	// reached this point must not claim one).
@@ -143,7 +151,7 @@ func (h *TranscodeHandler) streamResponse(
 				}
 				store := context.storagePreference()
 				storeFalse := store != nil && !*store
-				if dropped := h.cfg.Continuity.RecordEvicted(h.cfg.ContinuityKey, id, turns, depth, storeFalse); dropped > 0 {
+				if dropped := h.cfg.Continuity.RecordEvicted(context.continuityMappingKey, id, turns, depth, storeFalse); dropped > 0 {
 					h.logRequestError(r, fmt.Errorf("[local_response_conversion_error] continuity store evicted %d chain(s) at capacity/TTL bound", dropped))
 				}
 			}

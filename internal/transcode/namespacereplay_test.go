@@ -480,7 +480,7 @@ func TestContinuityRetainedNamespacedReplayRendersForEachExchange(t *testing.T) 
 	}
 
 	// The retained chain holds the qualifier the exchange declared.
-	retained, _, ok := resolveContinuityChain(store, "test-map", firstEnvelope.ID)
+	retained, _, ok := resolveContinuityChain(store, handler.continuityMappingKey(""), firstEnvelope.ID)
 	if !ok {
 		t.Fatal("turn 1 chain was not retained")
 	}
@@ -518,7 +518,7 @@ func TestContinuityRetainedNamespacedReplayRendersForEachExchange(t *testing.T) 
 
 	// The retained chain is still intact, so a follow-up that declares the
 	// namespace renders the flat child name rather than misattributing it.
-	retainedAgain, _, ok := resolveContinuityChain(store, "test-map", firstEnvelope.ID)
+	retainedAgain, _, ok := resolveContinuityChain(store, handler.continuityMappingKey(""), firstEnvelope.ID)
 	if !ok {
 		t.Fatal("chain was dropped by the tool-less follow-up")
 	}

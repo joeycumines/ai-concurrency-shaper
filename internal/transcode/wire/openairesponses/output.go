@@ -315,6 +315,29 @@ func (r *ReasoningOutputItem) Validate() error {
 // DecodeOutputItem decodes one output item through its tagged variant.
 // Unknown item types produce a wire.UnsupportedTypeError identifying the
 // exact type, never a silent drop.
+// CompactionOutputItem is a server-side compaction output item.
+type CompactionOutputItem struct {
+	ID               string     `json:"id,omitempty"`
+	Type             string     `json:"type"`
+	Status           ItemStatus `json:"status,omitempty"`
+	EncryptedContent string     `json:"encrypted_content"`
+}
+
+func (*CompactionOutputItem) isOutputItem() {}
+
+func (c *CompactionOutputItem) Validate() error {
+	if c.Type != "compaction" {
+		return fmt.Errorf("compaction output type = %q", c.Type)
+	}
+	if c.EncryptedContent == "" {
+		return errors.New("compaction output encrypted_content is empty")
+	}
+	if c.Status != "" && !ValidStatus(c.Status) {
+		return fmt.Errorf("invalid compaction status %q", c.Status)
+	}
+	return nil
+}
+
 func DecodeOutputItem(data []byte) (OutputItem, error) {
 	var probe struct {
 		Type string `json:"type"`
@@ -343,6 +366,8 @@ func DecodeOutputItem(data []byte) (OutputItem, error) {
 		item = &FunctionCallOutputResultItem{}
 	case "reasoning":
 		item = &ReasoningOutputItem{}
+	case "compaction":
+		item = &CompactionOutputItem{}
 	default:
 		return nil, &wire.UnsupportedTypeError{
 			Protocol: "responses",

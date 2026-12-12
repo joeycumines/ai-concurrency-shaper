@@ -22,10 +22,30 @@ type streamCallMark struct {
 }
 
 // pendingSignature is a thought signature a call accepted for the signature
-// store.
+// store, with the identity it is stored under.
 type pendingSignature struct {
-	callID    string
+	key       GeminiSignatureKey
 	signature string
+}
+
+// flushPendingSignatures writes the thought signatures a successful stream
+// accepted. It runs only after the stream's terminal classification.
+func flushPendingSignatures(context *ExchangeContext) {
+	if context == nil || context.GeminiSignatures == nil {
+		return
+	}
+	for _, pending := range context.pendingSignatures {
+		context.GeminiSignatures.Put(pending.key, pending.signature)
+	}
+	context.pendingSignatures = nil
+}
+
+// discardPendingSignatures drops the signatures of a stream that did not
+// succeed: the client never received the calls they belong to.
+func discardPendingSignatures(context *ExchangeContext) {
+	if context != nil {
+		context.pendingSignatures = nil
+	}
 }
 
 // beginCall marks the chat state before one converter call.
@@ -61,10 +81,13 @@ func (s *geminiResponsesStreamState) rollbackCall(m streamCallMark) {
 	s.pendingSignatures = nil
 }
 
-// commitCall writes the signatures the successful call queued to the store.
+// commitCall moves the signatures the successful call queued onto the
+// exchange; they are written only when the whole stream succeeds (see
+// flushPendingSignatures), so a truncated or aborted stream never retains a
+// signature the client did not receive.
 func (s *geminiResponsesStreamState) commitCall() {
-	for _, pending := range s.pendingSignatures {
-		s.ctx.GeminiSignatures.Put(s.ctx.GeminiSignatureScope, pending.callID, pending.signature)
+	if s.ctx != nil {
+		s.ctx.pendingSignatures = append(s.ctx.pendingSignatures, s.pendingSignatures...)
 	}
 	s.pendingSignatures = nil
 }

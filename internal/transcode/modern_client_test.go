@@ -722,3 +722,35 @@ func TestAnthropicDeferLoadingNoted(t *testing.T) {
 		t.Fatalf("defer_loading notes = %d, want exactly 1 (deduped)", notes)
 	}
 }
+
+// TestAnthropicEagerInputStreamingNoted pins that eager_input_streaming, the
+// fine-grained tool streaming hint real SDKs set on tool definitions, decodes,
+// keeps the tool, and is recorded as one observable note rather than rejected.
+func TestAnthropicEagerInputStreamingNoted(t *testing.T) {
+	body := []byte(`{
+		"model":"m",
+		"max_tokens":100,
+		"tools":[
+			{"name":"one","input_schema":{"type":"object"},"eager_input_streaming":true},
+			{"name":"two","input_schema":{"type":"object"},"eager_input_streaming":true},
+			{"name":"Bash","input_schema":{"type":"object"},"eager_input_streaming":false}
+		],
+		"messages":[{"role":"user","content":"hi"}]
+	}`)
+	result, err := DecodeMessagesRequest(body, StrictLossPolicy())
+	if err != nil {
+		t.Fatalf("eager_input_streaming must decode under every policy (it is a streaming hint): %v", err)
+	}
+	if got := len(result.Request.Tools); got != 3 {
+		t.Fatalf("tools = %d, want 3", got)
+	}
+	notes := 0
+	for _, loss := range result.Report.Losses {
+		if loss.Path == "tools[].eager_input_streaming" {
+			notes++
+		}
+	}
+	if notes != 1 {
+		t.Fatalf("eager_input_streaming notes = %d, want exactly 1 (deduped, only when requested)", notes)
+	}
+}

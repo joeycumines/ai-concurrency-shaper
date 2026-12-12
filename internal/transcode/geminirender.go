@@ -282,7 +282,8 @@ func RenderGeminiRequest(
 				if p.ThoughtSignature != "" {
 					part.ThoughtSignature = new(p.ThoughtSignature)
 				} else if context != nil && context.GeminiSignatures != nil {
-					if sig, ok := context.GeminiSignatures.Get(context.GeminiSignatureScope, p.CallID); ok {
+					key := context.GeminiSignatures.Key(context.GeminiSignatureScope, p.CallID, p.Namespace, p.Name, p.Arguments)
+					if sig, ok := context.GeminiSignatures.Get(key); ok {
 						part.ThoughtSignature = new(sig)
 					}
 				}
@@ -609,6 +610,16 @@ func geminiControlLosses(request CanonicalRequest, policy LossPolicy, report *Co
 				FeatureRequestReasoning,
 				"thinking.display",
 				"the thinking display preference cannot be reproduced by a Gemini request",
+			); err != nil {
+				return err
+			}
+		}
+		if request.Thinking.BlockBinding != "" {
+			if err := report.Lose(
+				policy,
+				FeatureRequestReasoning,
+				"thinking.block_binding",
+				"the thinking block-binding control cannot be reproduced by a Gemini request",
 			); err != nil {
 				return err
 			}

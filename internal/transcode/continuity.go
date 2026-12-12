@@ -1,6 +1,11 @@
 package transcode
 
 import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -27,6 +32,55 @@ type ContinuityStore struct {
 	capacity int
 	ttl      time.Duration
 	now      func() time.Time
+	// scopeKey is process-local random material: the principal/account
+	// digest it derives cannot be reproduced by another process or tenant.
+	scopeKey [32]byte
+	// remote, when set, is the shared Redis backend: chains live there
+	// (sealed) instead of in this process, so replicas resolve each other's
+	// response ids.
+	remote *continuityRemote
+}
+
+// continuityRemote is the Redis-backed chain store.
+type continuityRemote struct {
+	store   ReasoningReferenceStore
+	keyring func() *EnvelopeKeys
+	ttl     time.Duration
+}
+
+// EnableRedis switches the store to the shared Redis backend. Chains are
+// sealed with the provider's keyring, so a store compromise yields no
+// plaintext. It must be called before the store serves requests.
+func (s *ContinuityStore) EnableRedis(store ReasoningReferenceStore, keyring func() *EnvelopeKeys, ttl time.Duration) {
+	if s == nil || store == nil {
+		return
+	}
+	if ttl <= 0 {
+		ttl = s.ttl
+	}
+	s.mu.Lock()
+	s.remote = &continuityRemote{store: store, keyring: keyring, ttl: ttl}
+	s.mu.Unlock()
+}
+
+// ContinuityRedisPrefix namespaces continuity records in a shared database.
+const ContinuityRedisPrefix = "acs:v2:cont:"
+
+// continuityStoreKey addresses one chain in the shared store. Both the scope
+// digest and this key derive from the current sealing key's store key, so a
+// keyring rotation starts a new continuity namespace: chains recorded under a
+// retired key remain until their TTL but are no longer resolved. Keep the
+// sealing key stable while a chain must survive.
+func (r *continuityRemote) storeKey(mappingKey, responseID string) (string, error) {
+	ring := r.keyring()
+	if ring == nil {
+		return "", errEnvelopeUnknownKey
+	}
+	mac := hmac.New(sha256.New, ring.StoreKey())
+	mac.Write([]byte("cont\x00"))
+	mac.Write(lenPrefixed(mappingKey))
+	mac.Write(lenPrefixed(responseID))
+	return ContinuityRedisPrefix + hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 // continuityChain is one retained conversation: the canonical turns that
@@ -73,12 +127,46 @@ func NewContinuityStore(config ContinuityConfig) *ContinuityStore {
 	if ttl <= 0 {
 		ttl = DefaultContinuityTTL
 	}
-	return &ContinuityStore{
+	store := &ContinuityStore{
 		chains:   make(map[string]*continuityChain),
 		capacity: capacity,
 		ttl:      ttl,
 		now:      time.Now,
 	}
+	if _, err := rand.Read(store.scopeKey[:]); err != nil {
+		panic(fmt.Sprintf("continuity store: generate scope key: %v", err))
+	}
+	return store
+}
+
+// ScopeDigest binds response ids to the caller and the upstream account. A
+// rotating credential for the same verified principal keeps its chains, while
+// another tenant can never resolve them. Target compatibility is deliberately
+// excluded: a model switch keeps the chain, and each envelope inside still
+// enforces its own target tag.
+func (s *ContinuityStore) ScopeDigest(principal, account string) string {
+	if s == nil {
+		return ""
+	}
+	// The shared Redis backend must derive the same digest on every replica,
+	// so it keys from the shared envelope store key instead of the
+	// process-local one.
+	s.mu.Lock()
+	remote := s.remote
+	s.mu.Unlock()
+	if remote != nil {
+		if ring := remote.keyring(); ring != nil {
+			mac := hmac.New(sha256.New, ring.StoreKey())
+			mac.Write([]byte("cont-scope\x00"))
+			mac.Write(lenPrefixed(principal))
+			mac.Write(lenPrefixed(account))
+			return hex.EncodeToString(mac.Sum(nil))
+		}
+	}
+	h := hmac.New(sha256.New, s.scopeKey[:])
+	h.Write(lenPrefixed(principal))
+	h.Write(lenPrefixed(account))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // continuityKey scopes a response id to the provider mapping that emitted
@@ -107,6 +195,15 @@ func (s *ContinuityStore) RecordEvicted(mappingKey, responseID string, turns []C
 		return 0
 	}
 	s.mu.Lock()
+	if s.remote != nil {
+		remote := s.remote
+		s.mu.Unlock()
+		if err := remote.record(mappingKey, responseID, turns, depth); err != nil {
+			// A store failure degrades to the existing continuity-miss loss.
+			return 0
+		}
+		return 0
+	}
 	defer s.mu.Unlock()
 	key := continuityKey(mappingKey, responseID)
 	if _, ok := s.chains[key]; !ok {
@@ -127,6 +224,11 @@ func (s *ContinuityStore) Resolve(mappingKey, responseID string) (turns []Canoni
 		return nil, 0, false
 	}
 	s.mu.Lock()
+	if s.remote != nil {
+		remote := s.remote
+		s.mu.Unlock()
+		return remote.resolve(mappingKey, responseID)
+	}
 	defer s.mu.Unlock()
 	key := continuityKey(mappingKey, responseID)
 	chain, found := s.chains[key]
@@ -206,6 +308,52 @@ func (s *ContinuityStore) Len() int {
 	return len(s.chains)
 }
 
+// record seals and stores one chain.
+func (r *continuityRemote) record(mappingKey, responseID string, turns []CanonicalTurn, depth int) error {
+	key, err := r.storeKey(mappingKey, responseID)
+	if err != nil {
+		return err
+	}
+	ring := r.keyring()
+	if ring == nil {
+		return errEnvelopeUnknownKey
+	}
+	document, err := EncodeContinuityTurns(turns, depth)
+	if err != nil {
+		return err
+	}
+	stored, err := ring.SealContinuity(document)
+	if err != nil {
+		return err
+	}
+	return r.store.Put(context.Background(), key, stored, r.ttl)
+}
+
+// resolve loads and opens one chain.
+func (r *continuityRemote) resolve(mappingKey, responseID string) ([]CanonicalTurn, int, bool) {
+	key, err := r.storeKey(mappingKey, responseID)
+	if err != nil {
+		return nil, 0, false
+	}
+	stored, ok, err := r.store.Get(context.Background(), key)
+	if err != nil || !ok {
+		return nil, 0, false
+	}
+	ring := r.keyring()
+	if ring == nil {
+		return nil, 0, false
+	}
+	document, err := ring.OpenContinuity(stored)
+	if err != nil {
+		return nil, 0, false
+	}
+	turns, depth, err := DecodeContinuityTurns(document)
+	if err != nil {
+		return nil, 0, false
+	}
+	return turns, depth, true
+}
+
 // resolveContinuityChain resolves a previous_response_id against the store,
 // following one link only: the recorded chain already holds the FULL
 // reconstructed conversation through that response (Record stores the
@@ -273,7 +421,7 @@ func responseItemsToTurns(response CanonicalResponse, context *ExchangeContext) 
 				turns[len(turns)-1].Parts = append(turns[len(turns)-1].Parts, parts...)
 				continue
 			}
-			turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: parts})
+			turns = append(turns, CanonicalTurn{Role: CanonicalAssistant, Parts: parts, Phase: value.Phase})
 		case *CanonicalFunctionCallItem:
 			// Retained history is re-validated by the REQUEST-side renderer,
 			// which requires object-shaped arguments. The response path
@@ -304,6 +452,18 @@ func responseItemsToTurns(response CanonicalResponse, context *ExchangeContext) 
 				continue
 			}
 			if token, ok := context.reasoningItemToken(item); ok {
+				turns = appendAssistantPart(turns, CanonicalReasoning{Token: token})
+			}
+		case *CanonicalCompactionItem:
+			// The shared compaction state is retained as a sealed carrier, so a
+			// follow-up through another replica can replay it.
+			raw, err := json.Marshal(map[string]any{
+				"id": value.ID, "type": "compaction", "encrypted_content": value.EncryptedContent,
+			})
+			if err != nil {
+				continue
+			}
+			if token, ok := context.sealReasoning(reasoningResponsesCompaction, raw); ok {
 				turns = appendAssistantPart(turns, CanonicalReasoning{Token: token})
 			}
 		default:
@@ -348,7 +508,7 @@ func (h *TranscodeHandler) recordContinuityFromEnvelope(r *http.Request, context
 	}
 	preference := context.storagePreference()
 	storeFalse := preference != nil && !*preference
-	if dropped := store.RecordEvicted(h.cfg.ContinuityKey, envelope.ID, turns, context.RequestDepth, storeFalse); dropped > 0 {
+	if dropped := store.RecordEvicted(context.continuityMappingKey, envelope.ID, turns, context.RequestDepth, storeFalse); dropped > 0 {
 		h.logRequestError(r, fmt.Errorf("[local_response_conversion_error] continuity store evicted %d chain(s) at capacity/TTL bound", dropped))
 	}
 }

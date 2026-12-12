@@ -881,8 +881,8 @@ func TestOversizedReasoningIsLostByName(t *testing.T) {
 		// The artifact exceeds its own bound. Permit larger source frames so
 		// the loss decision is exercised even when the dialect sends the
 		// whole artifact in one event.
-		r.Blocks[0].Opaque = strings.Repeat("QUFB", maxReasoningArtifactBytes/4*6/10)
-		r.Blocks[0].Text = strings.Repeat("abcd", maxReasoningArtifactBytes/4*6/10)
+		r.Blocks[0].Opaque = strings.Repeat("QUFB", DefaultMaxEnvelopeArtifactBytes/4*6/10)
+		r.Blocks[0].Text = strings.Repeat("abcd", DefaultMaxEnvelopeArtifactBytes/4*6/10)
 		split := splitHalves
 		if d.upstream.protocol == UpstreamGemini {
 			// Each Gemini Part owns its signature. Splitting this thought
@@ -929,8 +929,8 @@ func TestGeminiSignedPartBoundExcludesUnsignedThoughts(t *testing.T) {
 	// Combined text and signature exceed the artifact bound, but only the
 	// last half of the text belongs to the signed Part. That Part fits both
 	// the artifact bound and the default source frame bound.
-	r.Blocks[0].Opaque = strings.Repeat("QUFB", maxReasoningArtifactBytes/4*6/10)
-	r.Blocks[0].Text = strings.Repeat("abcd", maxReasoningArtifactBytes/4*6/10)
+	r.Blocks[0].Opaque = strings.Repeat("QUFB", DefaultMaxEnvelopeArtifactBytes/4*6/10)
+	r.Blocks[0].Text = strings.Repeat("abcd", DefaultMaxEnvelopeArtifactBytes/4*6/10)
 	reply := strings.Join(encodeGeminiStream(r, splitHalves), "")
 	want := geminiReplayBlocks(t, reply, true, false)
 	next := modelReply{Blocks: modelBlocksOf(modelText), Stop: "end"}

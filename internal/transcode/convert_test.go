@@ -1537,10 +1537,8 @@ func TestDecodeResponsesResponseContentFilterRefusal(t *testing.T) {
 }
 
 // TestResponsesToolMarshalUnionShape pins the response-echo marshal shape of
-// the tool union: a function tool always
-// carries strict (the pinned contract marks it required on both the create
-// request and the response echo), while built-in and namespace tools never
-// do — a blanket struct marshal would invent strict:false on echoed
+// the tool union: a function tool carries strict exactly when the source did,
+// while built-in and namespace tools never do — a blanket struct marshal would invent strict:false on echoed
 // built-in and namespace tools, bytes the strict decoder classifies as a
 // contradictory union for namespaces. Every echoed shape must round-trip
 // through the package's own strict decoder.
@@ -1569,6 +1567,23 @@ func TestResponsesToolMarshalUnionShape(t *testing.T) {
 		}
 		if decoded.Type != "function" || decoded.Name != "f" || !decoded.Strict.Present || decoded.Strict.Value != true {
 			t.Fatalf("round trip = %+v", decoded)
+		}
+	})
+
+	t.Run("function tool without strict stays absent", func(t *testing.T) {
+		data := marshal(t, openairesponses.Tool{
+			Type: "function", Name: "f",
+			Parameters: json.RawMessage(`{"type":"object"}`),
+		})
+		if strings.Contains(string(data), "strict") {
+			t.Fatalf("function tool marshal = %s, want no strict key when the source had none", data)
+		}
+		var decoded openairesponses.Tool
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatalf("round-trip decode: %v", err)
+		}
+		if decoded.Strict.Present {
+			t.Fatalf("round trip invented strict: %+v", decoded)
 		}
 	})
 

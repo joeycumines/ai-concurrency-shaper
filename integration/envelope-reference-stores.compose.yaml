@@ -1,0 +1,502 @@
+# Paths in this file resolve relative to the repository root.
+#
+# Reference-handle store suite: two shaper replicas sharing each real
+# Redis-compatible backend (Redis 8 over TLS with an ACL user, Valkey 9,
+# Redis 6.0 with single-argument AUTH), plus reference, hybrid, short-TTL, and
+# unavailable-store providers on one replica. The driver hosts the scripted
+# upstream and speaks RESP to inspect stored values.
+include:
+  - integration/shaper-compose-include.yaml
+
+services:
+  redis8:
+    image: redis:8-alpine
+    command:
+      - "redis-server"
+      - "--port"
+      - "0"
+      - "--tls-port"
+      - "6379"
+      - "--tls-cert-file"
+      - "/certs/redis.pem"
+      - "--tls-key-file"
+      - "/certs/redis-key.pem"
+      - "--tls-ca-cert-file"
+      - "/certs/ca.pem"
+      - "--tls-auth-clients"
+      - "no"
+      - "--requirepass"
+      - "defaultpass"
+      - "--user"
+      - "acluser"
+      - "on"
+      - ">aclpass"
+      - "~*"
+      - "&*"
+      - "+@all"
+    volumes:
+      - ./internal/integration/envelope-reference-stores/fixtures:/certs:ro
+
+  valkey:
+    image: valkey/valkey:9-alpine
+    command: ["valkey-server", "--requirepass", "valkeypass"]
+
+  redis6:
+    image: redis:6.0-alpine
+    command: ["redis-server", "--requirepass", "redis6pass"]
+
+  shaper:
+    environment:
+      - ENVELOPE_KEY=0123456789abcdef0123456789abcdef
+      - STORE_PASSWORD=aclpass
+      - VALKEY_PASSWORD=valkeypass
+      - REDIS6_PASSWORD=redis6pass
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "env:ENVELOPE_KEY"
+      - "-model-table"
+      - "mp@p=m;via=responses"
+      - "-model-table"
+      - "mq@q=m;via=responses"
+      - "-model-table"
+      - "mh@hybrid=m;via=responses"
+      - "-model-table"
+      - "mt@ttl=m;via=responses"
+      - "-model-table"
+      - "mc@cont=m;via=chat"
+      # p/q share one Redis-backed reference store; q is another account.
+      - "--provider=p"
+      - "-upstream"
+      - "http://main:18080/p"
+      - "-prefix"
+      - "/p"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-mode"
+      - "reference"
+      - "-transcode-envelope-store"
+      - "rediss://redis8:6379"
+      - "-transcode-envelope-store-user"
+      - "acluser"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-envelope-store-ca"
+      - "file:/certs/ca.pem"
+      - "-transcode-envelope-store-cert"
+      - "file:/certs/client.pem"
+      - "-transcode-envelope-store-key"
+      - "file:/certs/client-key.pem"
+      - "-transcode-envelope-reference-single-use"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "-native-route"
+      - "responses@/v1/responses"
+      - "--provider=q"
+      - "-upstream"
+      - "http://main:18080/q"
+      - "-prefix"
+      - "/q"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-mode"
+      - "reference"
+      - "-transcode-envelope-store"
+      - "rediss://redis8:6379"
+      - "-transcode-envelope-store-user"
+      - "acluser"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-envelope-store-ca"
+      - "file:/certs/ca.pem"
+      - "-transcode-envelope-store-cert"
+      - "file:/certs/client.pem"
+      - "-transcode-envelope-store-key"
+      - "file:/certs/client-key.pem"
+      - "-transcode-envelope-reference-single-use"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      # Hybrid spills only above the threshold.
+      - "--provider=hybrid"
+      - "-upstream"
+      - "http://main:18080/hybrid"
+      - "-prefix"
+      - "/hybrid"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-mode"
+      - "hybrid"
+      - "-transcode-envelope-spill-bytes"
+      - "4096"
+      - "-transcode-envelope-store"
+      - "rediss://redis8:6379"
+      - "-transcode-envelope-store-user"
+      - "acluser"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-envelope-store-ca"
+      - "file:/certs/ca.pem"
+      - "-transcode-envelope-store-cert"
+      - "file:/certs/client.pem"
+      - "-transcode-envelope-store-key"
+      - "file:/certs/client-key.pem"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      # A short TTL makes an expired handle a clean miss.
+      - "--provider=ttl"
+      - "-upstream"
+      - "http://main:18080/ttl"
+      - "-prefix"
+      - "/ttl"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-mode"
+      - "reference"
+      - "-transcode-envelope-store"
+      - "rediss://redis8:6379"
+      - "-transcode-envelope-store-user"
+      - "acluser"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-envelope-store-ca"
+      - "file:/certs/ca.pem"
+      - "-transcode-envelope-store-cert"
+      - "file:/certs/client.pem"
+      - "-transcode-envelope-store-key"
+      - "file:/certs/client-key.pem"
+      - "-transcode-envelope-store-ttl"
+      - "1s"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      # previous_response_id continuity persists in the same Redis store.
+      - "--provider=cont"
+      - "-upstream"
+      - "http://main:18080/cont"
+      - "-prefix"
+      - "/cont"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-store"
+      - "rediss://redis8:6379"
+      - "-transcode-envelope-store-user"
+      - "acluser"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-envelope-store-ca"
+      - "file:/certs/ca.pem"
+      - "-transcode-envelope-store-cert"
+      - "file:/certs/client.pem"
+      - "-transcode-envelope-store-key"
+      - "file:/certs/client-key.pem"
+      - "-transcode-continuity"
+      - "-transcode-route"
+      - "responses@/v1/responses=chat-completions@/v1/chat/completions"
+    volumes:
+      - ./internal/integration/envelope-reference-stores/fixtures:/certs:ro
+    depends_on:
+      - redis8
+      - valkey
+      - redis6
+
+  shaper-b:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - ENVELOPE_KEY=0123456789abcdef0123456789abcdef
+      - STORE_PASSWORD=aclpass
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "env:ENVELOPE_KEY"
+      - "-model-table"
+      - "mp@p=m;via=responses"
+      - "-model-table"
+      - "mc@cont=m;via=chat"
+      - "--provider=p"
+      - "-upstream"
+      - "http://main:18080/p"
+      - "-prefix"
+      - "/p"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-mode"
+      - "reference"
+      - "-transcode-envelope-store"
+      - "rediss://redis8:6379"
+      - "-transcode-envelope-store-user"
+      - "acluser"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-envelope-store-ca"
+      - "file:/certs/ca.pem"
+      - "-transcode-envelope-store-cert"
+      - "file:/certs/client.pem"
+      - "-transcode-envelope-store-key"
+      - "file:/certs/client-key.pem"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "--provider=cont"
+      - "-upstream"
+      - "http://main:18080/cont"
+      - "-prefix"
+      - "/cont"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-mode"
+      - "reference"
+      - "-transcode-envelope-store"
+      - "rediss://redis8:6379"
+      - "-transcode-envelope-store-user"
+      - "acluser"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-envelope-store-ca"
+      - "file:/certs/ca.pem"
+      - "-transcode-envelope-store-cert"
+      - "file:/certs/client.pem"
+      - "-transcode-envelope-store-key"
+      - "file:/certs/client-key.pem"
+      - "-transcode-envelope-store"
+      - "rediss://redis8:6379"
+      - "-transcode-envelope-store-user"
+      - "acluser"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-envelope-store-ca"
+      - "file:/certs/ca.pem"
+      - "-transcode-envelope-store-cert"
+      - "file:/certs/client.pem"
+      - "-transcode-envelope-store-key"
+      - "file:/certs/client-key.pem"
+      - "-transcode-continuity"
+      - "-transcode-route"
+      - "responses@/v1/responses=chat-completions@/v1/chat/completions"
+    volumes:
+      - ./internal/integration/envelope-reference-stores/fixtures:/certs:ro
+    depends_on:
+      - redis8
+
+  redis-outage:
+    image: redis:8-alpine
+    command: ["redis-server", "--requirepass", "outagepass"]
+
+  shaper-outage:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - ENVELOPE_KEY=0123456789abcdef0123456789abcdef
+      - STORE_PASSWORD=outagepass
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "env:ENVELOPE_KEY"
+      - "-model-table"
+      - "mp@p=m;via=responses"
+      - "--provider=p"
+      - "-upstream"
+      - "http://main:18080/outage"
+      - "-prefix"
+      - "/p"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-mode"
+      - "reference"
+      - "-transcode-envelope-store"
+      - "redis://redis-outage:6379"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-envelope-store-timeout"
+      - "200ms"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+    depends_on:
+      - redis-outage
+
+  shaper-valkey:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - ENVELOPE_KEY=0123456789abcdef0123456789abcdef
+      - STORE_PASSWORD=valkeypass
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "env:ENVELOPE_KEY"
+      - "-model-table"
+      - "mp@p=m;via=responses"
+      - "--provider=p"
+      - "-upstream"
+      - "http://main:18080/p"
+      - "-prefix"
+      - "/p"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-mode"
+      - "reference"
+      - "-transcode-envelope-store"
+      - "redis://valkey:6379"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+    depends_on:
+      - valkey
+
+  shaper-redis6:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - ENVELOPE_KEY=0123456789abcdef0123456789abcdef
+      - STORE_PASSWORD=redis6pass
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "env:ENVELOPE_KEY"
+      - "-model-table"
+      - "mp@p=m;via=responses"
+      - "--provider=p"
+      - "-upstream"
+      - "http://main:18080/p"
+      - "-prefix"
+      - "/p"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-mode"
+      - "reference"
+      - "-transcode-envelope-store"
+      - "redis://redis6:6379"
+      - "-transcode-envelope-store-auth"
+      - "env:STORE_PASSWORD"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+    depends_on:
+      - redis6
+
+  main:
+    build:
+      context: .
+      dockerfile: internal/integration/envelope-reference-stores/Dockerfile
+    volumes:
+      - ./internal/integration/envelope-reference-stores/fixtures:/fixtures:ro
+    depends_on:
+      shaper:
+        condition: service_started
+      shaper-b:
+        condition: service_started
+      shaper-valkey:
+        condition: service_started
+      shaper-redis6:
+        condition: service_started
+      shaper-outage:
+        condition: service_started
+      redis-outage:
+        condition: service_started
+      redis8:
+        condition: service_started
+      valkey:
+        condition: service_started
+      redis6:
+        condition: service_started
+
+networks:
+  default:
+    internal: true

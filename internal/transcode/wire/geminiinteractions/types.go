@@ -141,6 +141,10 @@ type Content struct {
 	Channels    Raw     `json:"channels,omitempty"`
 	SampleRate  Raw     `json:"sample_rate,omitempty"`
 	Name        Raw     `json:"name,omitempty"`
+	// Signature is the opaque signature the provider attaches to a content
+	// part. It is carried so a vendor-valid response decodes instead of being
+	// called corrupt wire; the conversion decides its loss policy.
+	Signature *string `json:"signature,omitempty"`
 }
 
 // ContentType reports whether a type names a content.

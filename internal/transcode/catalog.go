@@ -661,6 +661,41 @@ func TopLevelModelPresent(body []byte) (string, bool, error) {
 // ValidModelEffort reports whether s is in the closed effort vocabulary.
 func ValidModelEffort(s string) bool { _, ok := modelEffortSet[s]; return ok }
 
+// ValidAccountDomain reports whether s is a valid explicit account domain:
+// 1-256 characters of [A-Za-z0-9._:/-].
+func ValidAccountDomain(s string) bool {
+	if s == "" || len(s) > 256 {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == ':', r == '/', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// ValidReasoningGroup reports whether s is a valid reasoning-group identifier:
+// 1-128 characters of [A-Za-z0-9._-]. The group only ever matches against
+// operator configuration, never against model-name spelling.
+func ValidReasoningGroup(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // ValidModelModality reports whether s is in the closed modality vocabulary.
 func ValidModelModality(s string) bool { _, ok := modelModalitySet[s]; return ok }
 

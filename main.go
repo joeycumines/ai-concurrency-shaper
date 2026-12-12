@@ -19,6 +19,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -177,6 +178,7 @@ func buildProvider(p *config.Provider) (*proxy.Proxy, *metrics.Collector, *journ
 		proxy.WithAdaptiveHeadroomWindow(p.AdaptiveHeadroomWindow),
 		proxy.WithLimitAll(p.LimitAll),
 		proxy.WithAuthPolicy(p.AuthPolicy()),
+		proxy.WithPrincipalResolver(p.PrincipalResolver()),
 		proxy.WithTransport(transport),
 		proxy.WithJournal(j),
 		proxy.WithBreaker(p.Breaker()),
@@ -401,6 +403,9 @@ func run() error {
 	if err := cfg.ResolveAndValidate(); err != nil {
 		return err
 	}
+	// Releases the reference-store pools, principal resolvers, and keyring
+	// state once the servers have stopped.
+	defer cfg.Close()
 
 	// Embedded RC server and RC dialer lifecycle: close the dialers and stop
 	// the server after the HTTP servers shut down (runServerLifecycle below).
@@ -553,6 +558,17 @@ func run() error {
 		return fmt.Errorf("bind %s: %w", cfg.Server.Bind, err)
 	}
 	defer ln.Close()
+	inboundTLS, err := cfg.Server.InboundTLSConfig()
+	if err != nil {
+		return err
+	}
+	if inboundTLS != nil {
+		ln = tls.NewListener(ln, inboundTLS)
+		log.Printf(
+			"inbound-tls: TLS enabled (client certificates required: %v)",
+			inboundTLS.ClientAuth == tls.RequireAndVerifyClientCert,
+		)
+	}
 	log.Printf("listening on %s", ln.Addr().String())
 
 	// Opt-in Prometheus endpoint on a DEDICATED listener: it never shares the
@@ -596,7 +612,7 @@ func run() error {
 			// contiguous block across all providers, as the text format's
 			// grouping rule requires. A scrape that walked away cannot be
 			// written to anyway, so the error is deliberately discarded.
-			_ = metrics.WritePrometheusFleet(w, snaps)
+			_ = metrics.WritePrometheusFleetWithServer(w, cfg.ServerCollector(), snaps)
 		})
 		metricsSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 		log.Printf("metrics endpoint listening on %s/metrics", metricsLn.Addr().String())
@@ -606,6 +622,43 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Keyring reloads: SIGHUP where supported, plus the opt-in interval. The
+	// goroutine is tied to the shutdown context, and reloads are serialized by
+	// the coalescing mutex in Config.ReloadEnvelopeKeys.
+	reloadSignals := envelopeReloadSignals()
+	reloadCh := make(chan os.Signal, 1)
+	if len(reloadSignals) > 0 {
+		signal.Notify(reloadCh, reloadSignals...)
+		defer signal.Stop(reloadCh)
+	}
+	if len(reloadSignals) > 0 || cfg.Server.TranscodeEnvelopeKeyReloadInterval > 0 {
+		go func() {
+			var tick <-chan time.Time
+			if interval := cfg.Server.TranscodeEnvelopeKeyReloadInterval; interval > 0 {
+				ticker := time.NewTicker(interval)
+				defer ticker.Stop()
+				tick = ticker.C
+			}
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-reloadCh:
+				case <-tick:
+				}
+				performed, err := cfg.ReloadEnvelopeKeys(ctx)
+				switch {
+				case !performed:
+					log.Printf("transcode: envelope keyring reload already scheduled")
+				case err != nil:
+					log.Printf("transcode: envelope keyring reload: %v", err)
+				default:
+					log.Printf("transcode: envelope keyring reloaded")
+				}
+			}
+		}()
+	}
 
 	var tuiProgram *tea.Program
 	tuiDone := make(chan struct{})
@@ -652,6 +705,7 @@ func run() error {
 					for _, mc := range mets {
 						mc.Reset()
 					}
+					cfg.ServerCollector().Reset()
 				case <-ticker.C:
 					// Snapshot every provider's collector and merge that
 					// provider's breaker stats (as before) before sending.
@@ -669,8 +723,13 @@ func run() error {
 								NextRetry:           s.NextRetry,
 							}
 						}
+						update := tui.ProviderUpdate{Index: i, Snapshot: snap}
+						if i == 0 {
+							serverSnap := cfg.ServerCollector().Snapshot()
+							update.Server = &serverSnap
+						}
 						select {
-						case updCh <- tui.ProviderUpdate{Index: i, Snapshot: snap}:
+						case updCh <- update:
 						case <-ctx.Done():
 							return
 						}

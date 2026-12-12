@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -27,7 +29,7 @@ func TestReasoningEnvelopeKeepsExecCredentialArgumentsPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("TEST_ENVELOPE_KEY", strings.Repeat("k", 32))
+	t.Setenv("TEST_ENVELOPE_KEY", testKey("k"))
 	cfg, err := Parse([]string{
 		"-upstream", "https://upstream.example",
 		"-auth-source", "exec:" + string(command),
@@ -81,5 +83,66 @@ func TestReasoningEnvelopeKeepsExecCredentialArgumentsPrivate(t *testing.T) {
 	}
 	if envelopes != 1 {
 		t.Fatalf("reasoning envelopes = %d, want 1", envelopes)
+	}
+}
+
+// TestInitEnvelopeKeyFileSymlinkRules proves only a symlink at the LEAF key
+// path is refused: a symlinked ancestor directory (macOS /var, t.TempDir) is
+// followed normally.
+func TestInitEnvelopeKeyFileSymlinkRules(t *testing.T) {
+	realDir := t.TempDir()
+	ancestor := filepath.Join(t.TempDir(), "ancestor")
+	if err := os.Symlink(realDir, ancestor); err != nil {
+		t.Fatalf("create ancestor symlink: %v", err)
+	}
+	// A symlinked ancestor is fine.
+	path := filepath.Join(ancestor, "envelope.key")
+	keys, err := initEnvelopeKeyFile(path)
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("symlinked ancestor: %d keys, %v", len(keys), err)
+	}
+	// A leaf symlink is refused.
+	leafDir := t.TempDir()
+	target := filepath.Join(leafDir, "target.key")
+	if err := os.WriteFile(target, []byte(testKey("leaf")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	leaf := filepath.Join(leafDir, "envelope.key")
+	if err := os.Symlink(target, leaf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initEnvelopeKeyFile(leaf); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("leaf symlink error = %v, want a symlink refusal", err)
+	}
+}
+
+// TestInitEnvelopeKeyFileAcceptsOperatorEdits proves the framed checksum is
+// validated only in the lock path: an operator-prepended key line still loads
+// through the ordinary parser.
+func TestInitEnvelopeKeyFileAcceptsOperatorEdits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "envelope.key")
+	if _, err := initEnvelopeKeyFile(path); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Prepend a rotated-in key, leaving a stale checksum header behind.
+	edited := []byte(testKey("prepended") + "\n" + string(original))
+	if err := os.WriteFile(path, edited, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := initEnvelopeKeyFile(path)
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("edited keyfile: %d keys, %v", len(keys), err)
+	}
+	// A second creator keeps the operator's file untouched.
+	if _, err := initEnvelopeKeyFile(path); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, edited) {
+		t.Fatalf("the edited file was modified: %v", err)
 	}
 }

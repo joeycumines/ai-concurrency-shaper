@@ -27,9 +27,10 @@ import (
 // flattened by the converters (the nested function tools are fully
 // portable; the grouping itself is not).
 //
-// Strict is required on the wire for both the create request (the pinned
-// FunctionToolParam) and the response echo (the pinned ResponseFunctionTool):
-// a tool whose strict key is missing or null is malformed under the pin.
+// Strict is optional on the wire for both the create request (the published
+// FunctionToolParam) and the response echo (the published
+// ResponseFunctionTool): the vendor defaults an omitted value to false, and
+// real SDKs omit it. The render layer decides how to express an absent value.
 type Tool struct {
 	Type        string           `json:"type"`
 	Name        string           `json:"name,omitempty"`
@@ -40,9 +41,9 @@ type Tool struct {
 	Tools []Tool `json:"tools,omitempty"`
 }
 
-// Validate checks the tool shape and the required strict field. Namespace
-// tools validate their nested tools and do not require strict themselves
-// (the strict contract applies to function tools). A missing type is a
+// Validate checks the tool shape. Namespace tools validate their nested tools
+// and reject strict (the strict contract applies to function tools). A
+// missing type is a
 // typed malformed rejection under every policy: a tool with no type is
 // never a built-in (built-ins are known non-empty strings), so it must
 // never reach the builtin_tools loss path.
@@ -93,13 +94,9 @@ func (t Tool) Validate() error {
 				Message: "function tool cannot carry nested tools (they belong to namespace tools)",
 			}
 		}
-		if !t.Strict.Present || t.Strict.Null {
-			return &wire.DecodeError{
-				Kind:    wire.DecodeMissingRequired,
-				Path:    "tools[].strict",
-				Message: "responses function tool requires an explicit strict value",
-			}
-		}
+		// strict is optional in the published schema (OpenAI defaults an
+		// omitted value to false), and real SDKs omit it, so absence is
+		// admitted here; the render layer decides how to express it.
 		return nil
 	default:
 		// Built-in tools (web_search, file_search, code_interpreter,
@@ -171,11 +168,11 @@ func (t *Tool) UnmarshalJSON(data []byte) error {
 }
 
 // MarshalJSON emits the tool in its decode-union shape: function tools
-// always carry strict (the pinned contract marks it required on both the
-// create request and the response echo), namespace and built-in tools
-// never do. A blanket struct marshal would invent strict:false on echoed
-// built-in and namespace tools — bytes the strict decoder classifies as a
-// contradictory union for namespaces — so the marshal mirrors the union.
+// carry strict exactly when the source did (a decoded null renders false,
+// the vendor's meaning), namespace and built-in tools never do. A blanket
+// struct marshal would invent strict:false on echoed built-in and namespace
+// tools — bytes the strict decoder classifies as a contradictory union for
+// namespaces — so the marshal mirrors the union.
 func (t Tool) MarshalJSON() ([]byte, error) {
 	type toolFields struct {
 		Type        string          `json:"type"`
@@ -192,7 +189,7 @@ func (t Tool) MarshalJSON() ([]byte, error) {
 		Parameters:  t.Parameters,
 		Tools:       t.Tools,
 	}
-	if t.Type == "function" {
+	if t.Type == "function" && t.Strict.Present {
 		value := t.Strict.Value
 		fields.Strict = &value
 	}

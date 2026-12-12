@@ -41,32 +41,53 @@ func derefInt(v *int) int {
 // aggregates ALL entries of one conversion into a SINGLE line for the given
 // stage (request/response), so a route whose defaults approve several losses
 // does not flood the log/TUI with one line per loss. Each entry is classified:
-// an approved loss (the policy allows it) is logged as `feature at path`; a
-// Note (a sanctioned encoding recorded WITHOUT a policy decision, losses.go
-// Note) is logged as `note: feature at path: <detail>`, because the startup
-// summary only covers the policy's Allowed set. The header is `approved
-// loss(es)` when every entry is an approved loss, else `loss(es)/note(s)`.
-// Duplicate feature@path entries are deduped preserving first-seen order.
+// an approved loss (the policy allows it) is logged as `feature at path`,
+// followed by `[cause: <classification>]` when the loss carries an actionable
+// cause (for example an envelope miss); a Note (a sanctioned encoding recorded
+// WITHOUT a policy decision, losses.go Note) is logged as `note: feature at
+// path: <detail>`, because the startup summary only covers the policy's
+// Allowed set. The header is `approved loss(es)` when every entry is an
+// approved loss, else `loss(es)/note(s)`. Duplicate feature@path entries are
+// deduped preserving first-seen order.
 func (h *TranscodeHandler) logConversionReport(report ConversionReport, r *http.Request, stage string) {
 	flowFromContext(r.Context()).addReport(stage, report)
 	if len(report.Losses) == 0 {
 		return
 	}
-	seen := make(map[string]struct{}, len(report.Losses))
+	type reportEntryKey struct {
+		feature Feature
+		path    string
+		cause   string
+	}
+	seen := make(map[reportEntryKey]struct{}, len(report.Losses))
 	var entries []string
 	anyNote := false
 	for _, loss := range report.Losses {
-		key := fmt.Sprintf("%s at %s", loss.Feature, loss.Path)
-		if _, dup := seen[key]; dup {
+		// Dedupe on the raw feature/path/cause identity (preserving distinct
+		// causes at one path while keeping the feature@path dedup contract
+		// across Loss/Note), then render sanitized fields: a path or Note
+		// detail can carry client-influenced text, and one request must never
+		// forge a second "transcode:" log line.
+		rawKey := reportEntryKey{
+			feature: loss.Feature,
+			path:    loss.Path,
+			cause:   loss.Cause,
+		}
+		if _, dup := seen[rawKey]; dup {
 			continue
 		}
-		seen[key] = struct{}{}
+		seen[rawKey] = struct{}{}
+		key := fmt.Sprintf("%s at %s", logSafeText(string(loss.Feature)), logSafeText(loss.Path))
 		if loss.Kind == LossRecord {
-			entries = append(entries, key)
+			entry := key
+			if loss.Cause != "" {
+				entry += fmt.Sprintf(" [cause: %s]", logSafeText(loss.Cause))
+			}
+			entries = append(entries, entry)
 		} else {
 			anyNote = true
 			if loss.Detail != "" {
-				entries = append(entries, fmt.Sprintf("note: %s: %s", key, loss.Detail))
+				entries = append(entries, fmt.Sprintf("note: %s: %s", key, logSafeText(loss.Detail)))
 			} else {
 				entries = append(entries, fmt.Sprintf("note: %s", key))
 			}
@@ -87,8 +108,8 @@ func (h *TranscodeHandler) logConversionReport(report ConversionReport, r *http.
 	}
 	log.Printf(
 		"transcode: %s %s: %s %s: %s",
-		r.Method,
-		r.URL.Path,
+		logSafeText(r.Method),
+		logSafeText(r.URL.Path),
 		stage,
 		header,
 		strings.Join(entries, ", "),

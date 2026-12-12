@@ -90,6 +90,22 @@ func RenderMessagesRequest(
 			Type:         request.Thinking.Type,
 			BudgetTokens: request.Thinking.BudgetTokens,
 		}
+		// A client-sourced block_binding wins; otherwise the provider flag
+		// supplies one for the arms that accept it.
+		behavior := request.Thinking.BlockBinding
+		if behavior == "" && context != nil &&
+			(request.Thinking.Type == "enabled" || request.Thinking.Type == "adaptive") {
+			behavior = context.AnthropicBlockBinding
+			if behavior == "off" {
+				behavior = ""
+			}
+		}
+		if behavior != "" {
+			out.Thinking.BlockBinding = &anthropicmessages.ThinkingBlockBinding{PrefixMismatchBehavior: behavior}
+			if context != nil {
+				context.UpstreamAnthropicBetas = append(context.UpstreamAnthropicBetas, anthropicThinkingBindingBeta)
+			}
+		}
 		// The Messages target carries the client's thinking display
 		// preference natively.
 		if request.Thinking.Display != "" {
@@ -152,6 +168,9 @@ func messagesMaxTokens(
 		name,
 	)
 }
+
+// anthropicThinkingBindingBeta gates thinking.block_binding upstream.
+const anthropicThinkingBindingBeta = "thinking-binding-controls-2026-08-01"
 
 // renderMessagesTurns fills the system field and the message list. System and
 // developer turns that precede the first dialog turn become the system field.

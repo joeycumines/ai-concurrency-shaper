@@ -140,7 +140,15 @@ func NewTranscodeHandler(
 		)
 	}
 	return &TranscodeHandler{
-		cfg:       cfg,
+		cfg: cfg,
+		accountDomain: AccountDomain(
+			cfg.Upstream,
+			cfg.Mapping.UpstreamPath,
+			cfg.Mapping.UpstreamProtocol,
+			cfg.Mapping.Auth,
+			cfg.Mapping.ReasoningAccountDomain,
+			cfg.Mapping.ReasoningAccountSourceSpec,
+		),
 		roundTrip: roundTrip,
 		outcomeFn: outcomeFn,
 	}
@@ -303,7 +311,8 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// body limit — or whose echo exceeds the echo bound — is a 413, not a
 		// generic conversion 400.
 		status := http.StatusBadRequest
-		if errors.Is(err, errDecodedRequestTooLarge) || errors.Is(err, errEchoTooLarge) {
+		if errors.Is(err, errDecodedRequestTooLarge) || errors.Is(err, errEchoTooLarge) ||
+			errors.Is(err, errEnvelopeBudgetExceeded) {
 			status = http.StatusRequestEntityTooLarge
 		}
 		h.logRequestError(r, fmt.Errorf("[%s] convert request: %s", ProvenanceLocalRequestConversionError, h.boundErrorMessage(err.Error())))
@@ -544,6 +553,16 @@ type HandlerConfig struct {
 	// records are unredacted: treat the directory as secret-bearing.
 	FlowLogDir string
 
+	// TransformationObserver, when non-nil, receives one event per upstream
+	// reasoning transformation (dialect and closed reason).
+	TransformationObserver func(dialect, reason string)
+
+	// EnvelopeObserver, when non-nil, receives one event per reasoning
+	// envelope operation, backing the per-provider operations, misses,
+	// rejections, and bytes metrics. The per-request loss record is
+	// independent of it.
+	EnvelopeObserver EnvelopeObserver
+
 	// Continuity, when non-nil, is the opt-in bounded per-conversation
 	// store behind the statefulness decision (OFF by default: nil means no
 	// retention, and previous_response_id keeps its existing observable
@@ -562,6 +581,17 @@ type HandlerConfig struct {
 	// behaves as an empty store.
 	GeminiSignatures     *GeminiSignatureStore
 	GeminiSignatureScope string
+}
+
+// ClientProtocol returns the dialect this handler speaks to its client.
+func (h *TranscodeHandler) ClientProtocol() ClientProtocol {
+	return h.cfg.Mapping.ClientProtocol
+}
+
+// ForwardsInbound reports whether the mapping authenticates the target
+// request with the client's own credential.
+func (h *TranscodeHandler) ForwardsInbound() bool {
+	return h.cfg.Mapping.Auth.ForwardsInbound()
 }
 
 // RoundTrip executes an outbound HTTP request through the proxy engine.
@@ -603,9 +633,12 @@ type OutcomeFunc func(Outcome)
 // transport-level request-body half-close mechanism.
 
 type TranscodeHandler struct {
-	cfg       HandlerConfig
-	roundTrip RoundTrip
-	outcomeFn OutcomeFunc
+	cfg HandlerConfig
+	// accountDomain is the exchange's account axis, derived once from the
+	// frozen auth policy and the upstream target.
+	accountDomain string
+	roundTrip     RoundTrip
+	outcomeFn     OutcomeFunc
 }
 
 // NewTranscodeHandler returns a handler for the given configuration. The

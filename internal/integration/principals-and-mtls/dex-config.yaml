@@ -1,0 +1,24 @@
+# Dex identity provider for the principals-and-mTLS suite. Test-only values:
+# the client secret and the password hash guard nothing.
+issuer: http://dex:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  # The driver reads the redirect instead of following it, so no approval
+  # screen is needed.
+  skipApprovalScreen: true
+staticClients:
+  - id: shaper-client
+    name: shaper
+    secret: shaper-secret
+    redirectURIs:
+      - http://main:18082/callback
+enablePasswordDB: true
+staticPasswords:
+  # bcrypt of "password".
+  - email: alice@example.com
+    hash: "$2y$10$oKzx6vSSeJTHT8SXRNYdlOWqVgfLuWAmiYLYr1kFuCUnFwEw.TA6m"
+    username: alice
+    userID: alice-1

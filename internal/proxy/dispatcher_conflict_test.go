@@ -168,6 +168,61 @@ func TestDispatcher_ProfileTierDivergenceRefusedInEveryOrder(t *testing.T) {
 	)
 }
 
+// groupedProfileTarget is a profile claimant whose mapping declares a
+// target-compatibility group.
+func groupedProfileTarget(
+	up transcode.UpstreamProtocol,
+	group string,
+	modelMap transcode.ModelMap,
+	profiles map[string]transcode.ProfileMapping,
+	called *string,
+) targetTranscodeHandler {
+	target := profileDispatchTarget(up, modelMap, profiles, called)
+	target.mapping.Mapping.ReasoningGroup = group
+	return target
+}
+
+// Two claimants resolve the same profile target model but assign different
+// reasoning groups: the route cannot say which compatibility group the
+// envelope target means, so it refuses deterministically.
+func TestDispatcher_ProfileReasoningGroupDivergenceRefusedInEveryOrder(t *testing.T) {
+	respMap := transcode.ModelMap{Exact: map[string]transcode.ModelMapping{
+		"shared-model": {ClientModel: "shared-model", UpstreamModel: "shared-model", ClientResponseModel: "shared-model", Via: transcode.NativeResponses},
+	}}
+	profiles := map[string]transcode.ProfileMapping{"fast": {Model: "shared-model"}}
+	text := requireSymmetricRefusal(t, "fast",
+		func(called *string) targetTranscodeHandler {
+			return groupedProfileTarget(transcode.UpstreamChatCompletions, "group-a", respMap, profiles, called)
+		},
+		func(called *string) targetTranscodeHandler {
+			return groupedProfileTarget(transcode.UpstreamResponses, "group-b", respMap, profiles, called)
+		},
+	)
+	if !strings.Contains(text, "group-a") || !strings.Contains(text, "group-b") {
+		t.Fatalf("refusal %q does not name both reasoning groups", text)
+	}
+}
+
+// A model-table reasoning_group fact is part of the resolved group, so two
+// claimants whose model maps disagree on it refuse even when the mappings
+// declare no group.
+func TestDispatcher_ModelTableReasoningGroupDivergenceRefusedInEveryOrder(t *testing.T) {
+	grouped := func(group string) transcode.ModelMap {
+		return transcode.ModelMap{Exact: map[string]transcode.ModelMapping{
+			"shared-model": {ClientModel: "shared-model", UpstreamModel: "shared-model", ClientResponseModel: "shared-model", Via: transcode.NativeResponses, ReasoningGroup: group},
+		}}
+	}
+	profiles := map[string]transcode.ProfileMapping{"fast": {Model: "shared-model"}}
+	requireSymmetricRefusal(t, "fast",
+		func(called *string) targetTranscodeHandler {
+			return profileDispatchTarget(transcode.UpstreamChatCompletions, grouped("group-a"), profiles, called)
+		},
+		func(called *string) targetTranscodeHandler {
+			return profileDispatchTarget(transcode.UpstreamResponses, grouped("group-b"), profiles, called)
+		},
+	)
+}
+
 // Agreeing profile definitions whose target model the two mappings declare
 // with conflicting explicit dialects leave the dialect undecidable.
 func TestDispatcher_ConflictingExplicitDialectForProfileTargetRefusedInEveryOrder(t *testing.T) {
