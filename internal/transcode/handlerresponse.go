@@ -184,6 +184,10 @@ func (h *TranscodeHandler) convertResponse(
 	if err != nil {
 		return nil, conversionProvenance(err), err
 	}
+	response.Items, err = sealMessagePhases(response.Items, context, &decodeReport)
+	if err != nil {
+		return nil, conversionProvenance(err), err
+	}
 	converted, report, err := h.renderClientResponse(response, context)
 	if err != nil {
 		return nil, conversionProvenance(err), err

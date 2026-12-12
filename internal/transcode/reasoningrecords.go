@@ -27,6 +27,8 @@ const (
 	// reasoningResponsesCompaction is a server-side compaction item of a
 	// Responses upstream.
 	reasoningResponsesCompaction reasoningFamily = "responses_compaction"
+	// reasoningResponsesMessagePhase is the per-message Responses output phase.
+	reasoningResponsesMessagePhase reasoningFamily = "responses_message_phase"
 )
 
 // geminiSignature is the artifact of a signed Gemini part or call.
@@ -130,6 +132,19 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			}
 		}
 		unit.setField(1, tag, raw)
+
+	case reasoningResponsesMessagePhase:
+		var record struct {
+			Ordinal int    `json:"ordinal"`
+			Phase   string `json:"phase"`
+		}
+		if err := json.Unmarshal(data, &record); err != nil {
+			return unit, fmt.Errorf("responses message phase: %w", err)
+		}
+		unit.Kind = ReplayResponsesMessagePhase
+		ordinal := record.Ordinal
+		unit.Anchor.MsgOrdinal = &ordinal
+		unit.setField(1, EnvelopeEncodingUTF8, []byte(record.Phase))
 
 	case reasoningResponsesCompaction:
 		var item struct {
@@ -313,6 +328,15 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 		}
 		return nil, "", &geminiCallSignature{CallID: unit.Anchor.CallID, Signature: packed}, nil
 
+	case ReplayResponsesMessagePhase:
+		phase, _ := unit.field(1)
+		ordinal := 0
+		if unit.Anchor.MsgOrdinal != nil {
+			ordinal = *unit.Anchor.MsgOrdinal
+		}
+		encoded, err := json.Marshal(map[string]any{"ordinal": ordinal, "phase": string(phase)})
+		return encoded, reasoningResponsesMessagePhase, nil, err
+
 	case ReplayResponsesCompaction:
 		item := map[string]any{"type": "compaction"}
 		if id, _ := unit.field(1); id != nil {
@@ -374,6 +398,46 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 	default:
 		return nil, "", nil, fmt.Errorf("unregistered reasoning record kind %d", unit.Kind)
 	}
+}
+
+// sealMessagePhases gives every assistant message phase its own sealed
+// carrier right after the message, so a non-Responses client can replay it and
+// a Responses target can put the phase back on the matching message.
+func sealMessagePhases(items []CanonicalResponseItem, context *ExchangeContext, report *ConversionReport) ([]CanonicalResponseItem, error) {
+	out := make([]CanonicalResponseItem, 0, len(items))
+	ordinal := 0
+	for _, item := range items {
+		message, ok := item.(*CanonicalMessageItem)
+		if !ok || message.Role != CanonicalAssistant {
+			out = append(out, item)
+			continue
+		}
+		current := ordinal
+		ordinal++
+		out = append(out, item)
+		if !message.Phase.Set {
+			continue
+		}
+		artifact, err := json.Marshal(map[string]any{"ordinal": current, "phase": message.Phase.Value})
+		if err != nil {
+			return nil, err
+		}
+		token, sealed := context.sealReasoning(reasoningResponsesMessagePhase, artifact)
+		if !sealed {
+			if err := report.Lose(context.lossPolicy(), FeatureOutputPhase, fmt.Sprintf("output[].phase[%d]", current),
+				"the message phase cannot be reproduced for this client"); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		carrier := sealedReasoningItem(context.IDs.New("rs_"), token)
+		raw, err := json.Marshal(carrier)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &CanonicalReasoningItem{Raw: raw})
+	}
+	return out, nil
 }
 
 // sealCompactionItems replaces every server-side compaction item with this

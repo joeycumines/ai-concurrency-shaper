@@ -246,3 +246,65 @@ func TestResponsesInputTransformationsNoted(t *testing.T) {
 		t.Fatalf("notes = %d, want 2: %+v", notes, report.Losses)
 	}
 }
+
+// TestMessagePhaseSealsAndRestores proves a per-message phase crosses as a
+// sealed carrier and comes back onto the matching message, so a mixed
+// commentary/final_answer history round-trips.
+func TestMessagePhaseSealsAndRestores(t *testing.T) {
+	codec := mustEphemeralCodec(t)
+	context := testExchangeContext()
+	context.ReasoningCodec = codec
+	items := []CanonicalResponseItem{
+		&CanonicalMessageItem{Role: CanonicalAssistant, Phase: Optional[string]{Value: "commentary", Set: true}, Parts: []CanonicalPart{CanonicalText{Text: "one"}}},
+		&CanonicalMessageItem{Role: CanonicalAssistant, Phase: Optional[string]{Value: "final_answer", Set: true}, Parts: []CanonicalPart{CanonicalText{Text: "two"}}},
+	}
+	var report ConversionReport
+	sealed, err := sealMessagePhases(items, context, &report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sealed) != 4 {
+		t.Fatalf("sealed items = %d, want each message followed by its carrier", len(sealed))
+	}
+	var restored []CanonicalReasoning
+	for _, item := range sealed {
+		reasoning, ok := item.(*CanonicalReasoningItem)
+		if !ok {
+			continue
+		}
+		var carrier struct {
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if err := json.Unmarshal(reasoning.Raw, &carrier); err != nil {
+			t.Fatal(err)
+		}
+		family, data, err := openArtifact(t, codec, ExchangeScope{}, carrier.EncryptedContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if family != reasoningResponsesMessagePhase {
+			t.Fatalf("family = %q, want the message-phase family", family)
+		}
+		restored = append(restored, CanonicalReasoning{Kind: family, Data: data})
+	}
+	if len(restored) != 2 {
+		t.Fatalf("restored carriers = %d, want 2", len(restored))
+	}
+	// The carriers follow their messages in the replayed history.
+	request := CanonicalRequest{Turns: []CanonicalTurn{
+		{Role: CanonicalAssistant, Parts: []CanonicalPart{CanonicalText{Text: "one"}}},
+		{Role: CanonicalAssistant, Parts: []CanonicalPart{restored[0]}},
+		{Role: CanonicalAssistant, Parts: []CanonicalPart{CanonicalText{Text: "two"}}},
+		{Role: CanonicalAssistant, Parts: []CanonicalPart{restored[1]}},
+	}}
+	rendered, _, err := RenderResponsesRequest(request, testExchangeContext())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(rendered)
+	commentary := strings.Index(body, `"phase":"commentary"`)
+	finalAnswer := strings.Index(body, `"phase":"final_answer"`)
+	if commentary < 0 || finalAnswer < 0 || commentary > finalAnswer {
+		t.Fatalf("phases missing or misordered: %s", body)
+	}
+}

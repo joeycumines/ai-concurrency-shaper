@@ -235,6 +235,27 @@ func RenderResponsesRequest(
 			"the source request has no turn that can be represented in the Responses input",
 		)
 	}
+	// A restored message-phase record is keyed by the assistant message's
+	// ordinal, so a mixed commentary/final_answer history keeps each value.
+	// The carrier FOLLOWS its message in the replayed history, so the records
+	// are collected in a pre-pass.
+	phaseByOrdinal := make(map[int]string)
+	for _, entry := range conversationTurns {
+		for _, part := range entry.turn.Parts {
+			reasoning, ok := part.(CanonicalReasoning)
+			if !ok {
+				continue
+			}
+			var record struct {
+				Ordinal *int   `json:"ordinal"`
+				Phase   string `json:"phase"`
+			}
+			if json.Unmarshal(reasoning.Data, &record) == nil && record.Ordinal != nil {
+				phaseByOrdinal[*record.Ordinal] = record.Phase
+			}
+		}
+	}
+	messageOrdinal := 0
 	for _, entry := range conversationTurns {
 		turn := entry.turn
 		// turnPath names the canonical turn the operator sent, matching the
@@ -287,13 +308,23 @@ func RenderResponsesRequest(
 				return nil
 			}
 			// A phased assistant message is a previous-output message: the
-			// phase travels only on that item shape.
-			if turn.Phase.Set && turn.Role == CanonicalAssistant {
+			// phase travels only on that item shape. A sealed phase record
+			// restored from the client's carrier wins over the turn's own.
+			messagePhase := Optional[string]{}
+			if turn.Role == CanonicalAssistant {
+				if phase, ok := phaseByOrdinal[messageOrdinal]; ok {
+					messagePhase = Optional[string]{Value: phase, Set: true}
+				} else {
+					messagePhase = turn.Phase
+				}
+				messageOrdinal++
+			}
+			if messagePhase.Set && turn.Role == CanonicalAssistant {
 				item := &ResponsesPreviousOutputMessage{
 					ID:      context.IDs.New("msg_"),
 					Type:    "message",
 					Role:    "assistant",
-					Phase:   turn.Phase.Value,
+					Phase:   messagePhase.Value,
 					Content: ResponsesOutputContentParts{},
 				}
 				for _, part := range contentParts {
@@ -372,6 +403,19 @@ func RenderResponsesRequest(
 			case CanonicalReasoning:
 				if err := flushContent(); err != nil {
 					return nil, report, err
+				}
+				// A restored message-phase record is not an input item: it is
+				// applied to its message by ordinal.
+				var phaseRecord struct {
+					Ordinal *int   `json:"ordinal"`
+					Phase   string `json:"phase"`
+				}
+				if json.Unmarshal(value.Data, &phaseRecord) == nil && phaseRecord.Ordinal != nil {
+					phaseByOrdinal[*phaseRecord.Ordinal] = phaseRecord.Phase
+					// The turn carried meaning even though the record itself is
+					// applied to another message.
+					produced++
+					continue
 				}
 				// A restored server-side compaction item is not a reasoning
 				// item: it goes back as the compaction input the upstream
