@@ -432,7 +432,9 @@ var enginePins = map[string]engineOutcome{
 	"interactions_to_chat_legacy/json":     {status: 502},
 	"interactions_to_chat_legacy/stream":   {status: 200, errorEvent: true, emptyText: true},
 	"messages_to_responses_engine/stream":  {status: 200, errorEvent: true, emptyText: true},
-	"responses_to_messages_engine/stream":  {status: 200, errorEvent: true, emptyText: true},
+	// The unsigned thinking block now crosses, so this stream completes with
+	// text instead of a dialect error event.
+	"responses_to_messages_engine/stream": {status: 200},
 }
 
 // expectEngine resolves one case's pin.
