@@ -401,6 +401,8 @@ func canonicalAssistantTurnToChatMessage(
 	// Reasoning restored from sealed chat records, per provider member.
 	var restoredReasoningContent, restoredReasoning *string
 	var restoredDetails json.RawMessage
+	var restoredMessageExtra json.RawMessage
+	restoredCallExtra := make(map[string]json.RawMessage)
 	for i, part := range turn.Parts {
 		switch value := part.(type) {
 		case CanonicalText:
@@ -433,6 +435,39 @@ func canonicalAssistantTurnToChatMessage(
 			continue
 
 		case CanonicalReasoning:
+			if value.Kind == reasoningChatExtraContentSignature {
+				if replay.chatReplayMode != "google_extra_content" {
+					if err := replay.report.Lose(replay.policy, FeatureProviderReasoningText,
+						fmt.Sprintf("%s.parts[%d]", turnPath, i),
+						"the replayed thought signature is dropped because chat reasoning replay is off or in another mode"); err != nil {
+						return ChatMessage{}, err
+					}
+					continue
+				}
+				var record struct {
+					Level     string `json:"level"`
+					CallID    string `json:"call_id"`
+					Signature string `json:"signature"`
+				}
+				if err := json.Unmarshal(value.Data, &record); err != nil {
+					return ChatMessage{}, fmt.Errorf("%s.parts[%d]: %w", turnPath, i, errInvalidReasoning)
+				}
+				extra, err := json.Marshal(map[string]any{
+					"google": map[string]string{"thought_signature": record.Signature},
+				})
+				if err != nil {
+					return ChatMessage{}, err
+				}
+				if record.Level == "message" {
+					restoredMessageExtra = extra
+				} else {
+					if restoredCallExtra == nil {
+						restoredCallExtra = make(map[string]json.RawMessage)
+					}
+					restoredCallExtra[record.CallID] = extra
+				}
+				continue
+			}
 			if value.Kind == reasoningChatReasoningDetails {
 				if replay.chatReplayMode != "reasoning_details" {
 					if err := replay.report.Lose(replay.policy, FeatureProviderReasoningText,
@@ -521,7 +556,8 @@ func canonicalAssistantTurnToChatMessage(
 	// locally instead; the Messages decoder synthesizes an empty text part for
 	// exactly this shape, so a decoder-produced request never reaches here.
 	if len(blocks) == 0 && len(toolCalls) == 0 && refusal == nil &&
-		restoredReasoningContent == nil && restoredReasoning == nil && len(restoredDetails) == 0 {
+		restoredReasoningContent == nil && restoredReasoning == nil && len(restoredDetails) == 0 &&
+		len(restoredMessageExtra) == 0 && len(restoredCallExtra) == 0 {
 		return ChatMessage{}, &UnrepresentableError{
 			Protocol: "chat",
 			Path:     turnPath,
@@ -536,14 +572,22 @@ func canonicalAssistantTurnToChatMessage(
 	if len(blocks) > 0 {
 		message.Content = &content
 	}
+	for i := range toolCalls {
+		if id := toolCalls[i].ID; id != nil {
+			if extra, ok := restoredCallExtra[*id]; ok {
+				toolCalls[i].ExtraContent = extra
+			}
+		}
+	}
 	if len(toolCalls) > 0 || refusal != nil || restoredReasoningContent != nil ||
-		restoredReasoning != nil || len(restoredDetails) > 0 {
+		restoredReasoning != nil || len(restoredDetails) > 0 || len(restoredMessageExtra) > 0 {
 		message.ChatAssistantMessage = &ChatAssistantMessage{
 			ToolCalls:        toolCalls,
 			Refusal:          refusal,
 			Reasoning:        restoredReasoning,
 			ReasoningContent: restoredReasoningContent,
 			ReasoningDetails: restoredDetails,
+			ExtraContent:     restoredMessageExtra,
 		}
 	}
 	return message, nil

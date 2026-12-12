@@ -152,6 +152,10 @@ type ChatReplayFacts struct {
 	NextCallID    string
 	// ReasoningDetails is the canonical structured reasoning array.
 	ReasoningDetails []byte
+	// ExtraContentMessage is the message-level Gemini-compat signature.
+	ExtraContentMessage string
+	// ExtraContentCalls maps a tool call id to its Gemini-compat signature.
+	ExtraContentCalls map[string]string
 }
 
 // DecodeChatResponseWithPolicy converts a chat reply without replay facts.
@@ -545,6 +549,20 @@ func decodeChatResponse(
 		for _, call := range calls {
 			facts.NextCallID = call.CallID
 			break
+		}
+		if extra := message.ChatAssistantMessage.ExtraContent; len(extra) > 0 {
+			facts.ExtraContentMessage = googleThoughtSignature(extra)
+		}
+		for _, call := range message.ChatAssistantMessage.ToolCalls {
+			if len(call.ExtraContent) == 0 || call.ID == nil {
+				continue
+			}
+			if signature := googleThoughtSignature(call.ExtraContent); signature != "" {
+				if facts.ExtraContentCalls == nil {
+					facts.ExtraContentCalls = make(map[string]string)
+				}
+				facts.ExtraContentCalls[*call.ID] = signature
+			}
 		}
 		if details := message.ChatAssistantMessage.ReasoningDetails; len(details) > 0 {
 			canonical, err := CanonicalJSON(details)

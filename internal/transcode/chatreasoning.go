@@ -1,6 +1,9 @@
 package transcode
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // derefStr returns the value of s, or "" when s is nil.
 func derefStr(s *string) string {
@@ -120,6 +123,19 @@ func (s *chatResponsesStreamState) probeThink(content string, final bool) string
 		s.thinkProbe.Reset()
 		return probe
 	}
+}
+
+// googleThoughtSignature reads extra_content.google.thought_signature.
+func googleThoughtSignature(raw json.RawMessage) string {
+	var extra struct {
+		Google struct {
+			ThoughtSignature string `json:"thought_signature"`
+		} `json:"google"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &extra) != nil {
+		return ""
+	}
+	return extra.Google.ThoughtSignature
 }
 
 // chatReplayMode returns the active chat replay mode, or empty for off.

@@ -1118,3 +1118,75 @@ func TestChatReasoningDetailsReplay(t *testing.T) {
 		t.Fatalf("the details were not restored: %s", rendered)
 	}
 }
+
+// TestChatExtraContentSignatureReplay proves a Gemini-compat thought signature
+// is sealed, restored onto the outbound call, and written into the signature
+// store at logical completion.
+func TestChatExtraContentSignatureReplay(t *testing.T) {
+	body := `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",` +
+		`"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,` +
+		`"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"},` +
+		`"extra_content":{"google":{"thought_signature":"opaque-sig"}}}]}}],` +
+		`"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	codec := mustEphemeralCodec(t)
+	store := NewGeminiSignatureStore(GeminiSignatureConfig{})
+	context := &ExchangeContext{
+		IDs:                 NewExchangeIDs(),
+		LossPolicy:          allLossesPolicy(),
+		ReasoningCodec:      codec,
+		ChatReasoningReplay: "google_extra_content",
+		GeminiSignatures:    store,
+	}
+	var facts ChatReplayFacts
+	response, report, err := decodeChatResponse([]byte(body), &facts, context.Capabilities, context.LossPolicy, context.ToolNames)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if err := sealChatReasoning(&response, facts, context, &report); err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+
+	// The call-level signature is in the store at logical completion.
+	storedKey := store.Key(context.GeminiSignatureScope, "call_1", "", "lookup", json.RawMessage(`{}`))
+	if got, ok := store.Get(storedKey); !ok || got != "opaque-sig" {
+		t.Fatalf("store = %q, %v; want the call signature", got, ok)
+	}
+
+	// The record restores onto the replayed call.
+	var family reasoningFamily
+	var data []byte
+	for _, item := range response.Items {
+		reasoningItem, ok := item.(*CanonicalReasoningItem)
+		if !ok {
+			continue
+		}
+		var carrier struct {
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if err := json.Unmarshal(reasoningItem.Raw, &carrier); err != nil {
+			continue
+		}
+		openedFamily, openedData, err := openArtifact(t, codec, ExchangeScope{}, carrier.EncryptedContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		family, data = openedFamily, openedData
+	}
+	if family != reasoningChatExtraContentSignature {
+		t.Fatalf("family = %q", family)
+	}
+	request := CanonicalRequest{Turns: []CanonicalTurn{{
+		Role: CanonicalAssistant,
+		Parts: []CanonicalPart{
+			CanonicalFunctionCall{CallID: "call_1", Name: "lookup", Arguments: json.RawMessage(`{}`)},
+			CanonicalReasoning{Kind: family, Data: data},
+		},
+	}}}
+	rendered, _, err := RenderChatRequest(request, context, context.Capabilities)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"thought_signature":"opaque-sig"`) {
+		t.Fatalf("the signature was not restored: %s", rendered)
+	}
+}

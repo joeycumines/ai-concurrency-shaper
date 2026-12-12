@@ -236,9 +236,7 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		return fmt.Errorf("-transcode-responses-reasoning-id-policy: want preserve or omit, got %q", p.TranscodeResponsesReasoningIDPolicy)
 	}
 	switch p.TranscodeChatReasoningReplay {
-	case "", "off", "reasoning_content", "reasoning", "reasoning_details":
-	case "google_extra_content":
-		return fmt.Errorf("-transcode-chat-reasoning-replay %q is not implemented yet", p.TranscodeChatReasoningReplay)
+	case "", "off", "reasoning_content", "reasoning", "reasoning_details", "google_extra_content":
 	default:
 		return fmt.Errorf("-transcode-chat-reasoning-replay: want off, reasoning_content, reasoning, reasoning_details, or google_extra_content, got %q", p.TranscodeChatReasoningReplay)
 	}

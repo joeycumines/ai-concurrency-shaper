@@ -349,6 +349,9 @@ type MessageToolCall struct {
 	Type     string           `json:"type"`
 	ID       *string          `json:"id,omitempty"`
 	Function ToolCallFunction `json:"function"`
+	// ExtraContent is the provider extension carrying Gemini-compat thought
+	// signatures, used only by the google_extra_content replay mode.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 // ToolCallDelta is a streaming tool-call fragment: the official chunk delta
@@ -386,6 +389,9 @@ type ChatAssistantMessage struct {
 	// ReasoningDetails is the OpenRouter-style structured reasoning array,
 	// carried only by the reasoning_details replay mode.
 	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
+	// ExtraContent is the provider extension carrying Gemini-compat thought
+	// signatures, used only by the google_extra_content replay mode.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 
 	// Opaque provider-extension fields observed on real assistant messages
 	// (e.g. the yolo gateway's token_ids, routed_experts, stop_reason) plus

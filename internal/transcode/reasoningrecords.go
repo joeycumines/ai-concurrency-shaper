@@ -40,6 +40,8 @@ const (
 	// reasoningChatReasoningDetails is a chat upstream's structured reasoning
 	// array, sealed as one canonical document.
 	reasoningChatReasoningDetails reasoningFamily = "chat_reasoning_details"
+	// reasoningChatExtraContentSignature is a Gemini-compat thought signature.
+	reasoningChatExtraContentSignature reasoningFamily = "chat_extra_content_signature"
 	// reasoningInteractionProviderStep is a built-in provider step sealed whole,
 	// anchored by step type and id.
 	reasoningInteractionProviderStep reasoningFamily = "interaction_provider_step"
@@ -185,6 +187,19 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			}
 		}
 		unit.setField(1, tag, raw)
+
+	case reasoningChatExtraContentSignature:
+		var record struct {
+			Signature string `json:"signature"`
+			Level     string `json:"level"`
+		}
+		if err := json.Unmarshal(data, &record); err != nil {
+			return unit, fmt.Errorf("chat extra content signature: %w", err)
+		}
+		unit.Kind = ReplayChatExtraContentSignature
+		tag, raw := UnpackOpaqueString(record.Signature)
+		unit.setField(1, tag, raw)
+		unit.setField(2, EnvelopeEncodingUTF8, []byte(record.Level))
 
 	case reasoningChatReasoningDetails:
 		unit.Kind = ReplayChatReasoningDetails
@@ -447,6 +462,18 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 			return nil, "", nil, packErr
 		}
 		return nil, "", &geminiCallSignature{CallID: unit.Anchor.CallID, Signature: packed}, nil
+
+	case ReplayChatExtraContentSignature:
+		signature, tag := unit.field(1)
+		level, _ := unit.field(2)
+		packed, packErr := PackOpaqueString(tag, signature)
+		if packErr != nil {
+			return nil, "", nil, packErr
+		}
+		encoded, err := json.Marshal(map[string]string{
+			"level": string(level), "call_id": unit.Anchor.CallID, "signature": packed,
+		})
+		return encoded, reasoningChatExtraContentSignature, nil, err
 
 	case ReplayChatReasoningDetails:
 		details, _ := unit.field(1)
