@@ -578,9 +578,9 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	); err != nil {
 		return nil, err
 	}
-	// Anthropic-Beta is stripped by authentication, so the exchange's own
-	// members are merged afterwards -- never a blind Set that drops the
-	// client's betas.
+	// Authentication strips Anthropic-Beta before this point, so the merge
+	// combines the exchange-required members with any a later stage set --
+	// it never forwards the client's own betas, which the auth policy removed.
 	mergeAnthropicBetas(outReq.Header, context.UpstreamAnthropicBetas)
 
 	return outReq, nil
@@ -622,7 +622,9 @@ func resolveExchangeScope(context *ExchangeContext, mapping Mapping, accountDoma
 }
 
 // mergeAnthropicBetas merges members into every existing Anthropic-Beta value,
-// splitting on commas and deduplicating while preserving first occurrence.
+// splitting on commas and deduplicating while preserving first occurrence. It
+// runs after authentication stripped the client's header, so the members it
+// preserves are those set by the exchange or a later stage.
 func mergeAnthropicBetas(header http.Header, betas []string) {
 	if len(betas) == 0 || header == nil {
 		return

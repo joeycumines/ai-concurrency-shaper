@@ -86,13 +86,15 @@ type anthropicStreamBlock struct {
 	args        strings.Builder
 	signature   strings.Builder
 	redacted    string
-	// encrypted is the compaction payload; hasContent distinguishes a null
-	// compaction content from an absent one.
-	encrypted  string
-	hasContent bool
-	shown      bool // thinking text is streamed as a reasoning summary
-	summarized bool // its summary part was announced
-	closed     bool
+	// encrypted is the compaction payload; compactionContent retains the raw
+	// content member so null and absent stay distinct, and contentStreamed
+	// marks text deltas that supersede it.
+	encrypted         string
+	compactionContent json.RawMessage
+	contentStreamed   bool
+	shown             bool // thinking text is streamed as a reasoning summary
+	summarized        bool // its summary part was announced
+	closed            bool
 }
 
 // wireError types a stream failure as an upstream wire error, so a budget
@@ -308,7 +310,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 			tracked.encrypted = *block.EncryptedContent
 		}
 		if len(block.CompactionContent) > 0 {
-			tracked.hasContent = true
+			tracked.compactionContent = append(json.RawMessage(nil), block.CompactionContent...)
 			var content string
 			if err := json.Unmarshal(block.CompactionContent, &content); err == nil {
 				tracked.text.WriteString(content)
@@ -507,6 +509,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockDelta(
 				return nil, s.wireError(err)
 			}
 			tracked.text.WriteString(text)
+			tracked.contentStreamed = true
 			return nil, nil
 		}
 		out, err := s.textDelta(tracked, derefString(delta.Text))
@@ -791,13 +794,16 @@ func (s *anthropicUpstreamResponsesStreamState) thinkingStop(tracked *anthropicS
 // compactionStop seals a completed server-side compaction block.
 func (s *anthropicUpstreamResponsesStreamState) compactionStop(tracked *anthropicStreamBlock) ([]ResponsesSSEEvent, error) {
 	block := anthropicmessages.ContentBlock{Type: anthropicmessages.ContentBlockTypeCompaction}
-	if tracked.hasContent {
+	switch {
+	case tracked.contentStreamed:
 		content, err := json.Marshal(tracked.text.String())
 		if err != nil {
 			return nil, err
 		}
 		block.CompactionContent = content
-	} else {
+	case len(tracked.compactionContent) > 0:
+		block.CompactionContent = tracked.compactionContent
+	default:
 		// An absent content member encodes JSON null.
 		block.CompactionContent = json.RawMessage("null")
 	}

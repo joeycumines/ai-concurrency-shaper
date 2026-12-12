@@ -338,6 +338,7 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 		hasCarrier = tamperCarrier(conv)
 	}
 	if !hasCarrier {
+		t.Logf("carrier turn %s %s %s delivered no re-embeddable carrier; the tamper phase is skipped", key.cell, key.profile, streamName(key.stream))
 		return
 	}
 

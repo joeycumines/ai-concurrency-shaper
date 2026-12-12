@@ -652,7 +652,6 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 				context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeReject, Reason: envelopeRejectionReason(err), Bytes: len(reasoning.Token)})
 				return fmt.Errorf("%s: %w", path, err)
 			}
-			run.retained = true
 			context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeOK, Bytes: len(reasoning.Token)})
 			restored, callSignatures, err := restoreReasoningUnits(units)
 			if err != nil {
@@ -660,6 +659,12 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			}
 			for id, signature := range callSignatures {
 				signatures[id] = signature
+			}
+			for _, restoredPart := range restored {
+				// Only a thinking artifact makes this turn a retained run.
+				if restoredReasoning, ok := restoredPart.(CanonicalReasoning); ok && restoredReasoning.Kind == reasoningAnthropicBlock {
+					run.retained = true
+				}
 			}
 			parts = append(parts, restored...)
 		}
@@ -754,7 +759,9 @@ func applyThinkingCascade(
 		if dropTurns[i] {
 			kept := turn.Parts[:0]
 			for _, part := range turn.Parts {
-				if _, ok := part.(CanonicalReasoning); ok {
+				// Only Anthropic thinking blocks belong to the run: a restored
+				// compaction carrier or message-phase record is not thinking.
+				if reasoning, ok := part.(CanonicalReasoning); ok && reasoning.Kind == reasoningAnthropicBlock {
 					if err := report.loseWithCause(
 						context.lossPolicy(),
 						FeatureAuthenticatedThinking,

@@ -235,27 +235,6 @@ func RenderResponsesRequest(
 			"the source request has no turn that can be represented in the Responses input",
 		)
 	}
-	// A restored message-phase record is keyed by the assistant message's
-	// ordinal, so a mixed commentary/final_answer history keeps each value.
-	// The carrier FOLLOWS its message in the replayed history, so the records
-	// are collected in a pre-pass.
-	phaseByOrdinal := make(map[int]string)
-	for _, entry := range conversationTurns {
-		for _, part := range entry.turn.Parts {
-			reasoning, ok := part.(CanonicalReasoning)
-			if !ok {
-				continue
-			}
-			var record struct {
-				Ordinal *int   `json:"ordinal"`
-				Phase   string `json:"phase"`
-			}
-			if json.Unmarshal(reasoning.Data, &record) == nil && record.Ordinal != nil {
-				phaseByOrdinal[*record.Ordinal] = record.Phase
-			}
-		}
-	}
-	messageOrdinal := 0
 	// Sibling upstream ids restored with a reasoning item are applied to the
 	// items that follow it, in order.
 	var pendingPaired []string
@@ -318,38 +297,43 @@ func RenderResponsesRequest(
 				return nil
 			}
 			// A phased assistant message is a previous-output message: the
-			// phase travels only on that item shape. A sealed phase record
-			// restored from the client's carrier wins over the turn's own.
-			messagePhase := Optional[string]{}
-			if turn.Role == CanonicalAssistant {
-				if phase, ok := phaseByOrdinal[messageOrdinal]; ok {
-					messagePhase = Optional[string]{Value: phase, Set: true}
-				} else {
-					messagePhase = turn.Phase
-				}
-				messageOrdinal++
-			}
+			// phase travels only on that item shape.
+			messagePhase := turn.Phase
 			if messagePhase.Set && turn.Role == CanonicalAssistant {
+				// A nil exchange context is legal for the renderers: the id is
+				// then a stable placeholder rather than a panic.
+				id := "msg_0"
+				if context != nil && context.IDs != nil {
+					id = context.IDs.New("msg_")
+				}
 				item := &ResponsesPreviousOutputMessage{
-					ID:      context.IDs.New("msg_"),
+					ID:      id,
 					Type:    "message",
 					Role:    "assistant",
 					Phase:   messagePhase.Value,
 					Content: ResponsesOutputContentParts{},
 				}
 				for _, part := range contentParts {
-					text, ok := part.(CanonicalText)
-					if !ok {
-						return fmt.Errorf("%s: a phased message carries only text", turnPath)
+					switch value := part.(type) {
+					case CanonicalText:
+						item.Content = append(item.Content, &ResponsesOutputText{
+							Type: "output_text", Text: value.Text, Annotations: []ResponsesAnnotation{},
+						})
+					case CanonicalRefusal:
+						item.Content = append(item.Content, &ResponsesOutputRefusal{Type: "refusal", Refusal: value.Text})
+					default:
+						return &UnrepresentableError{
+							Protocol: "responses",
+							Path:     turnPath,
+							Detail:   "a phased message carries only text and refusal",
+						}
 					}
-					item.Content = append(item.Content, &ResponsesOutputText{
-						Type: "output_text", Text: text.Text, Annotations: []ResponsesAnnotation{},
-					})
 				}
 				contentParts = nil
 				if len(item.Content) == 0 {
 					return nil
 				}
+				takePairedID(&item.ID)
 				input = append(input, item)
 				produced++
 				return nil
@@ -362,7 +346,9 @@ func RenderResponsesRequest(
 			if item.Content.Text == nil && len(item.Content.Parts) == 0 {
 				return nil
 			}
-			if len(item.Content.Parts) > 0 {
+			// Paired ids belong to assistant output items only: a user turn
+			// must never consume one.
+			if len(item.Content.Parts) > 0 && turn.Role == CanonicalAssistant {
 				takePairedID(&item.ID)
 			}
 			input = append(input, item)
@@ -426,9 +412,26 @@ func RenderResponsesRequest(
 					Phase   string `json:"phase"`
 				}
 				if json.Unmarshal(value.Data, &phaseRecord) == nil && phaseRecord.Ordinal != nil {
-					phaseByOrdinal[*phaseRecord.Ordinal] = phaseRecord.Phase
-					// The turn carried meaning even though the record itself is
-					// applied to another message.
+					// The carrier FOLLOWS its message, so the record applies to
+					// the item just emitted; a record with nothing to attach to
+					// is a named loss, never a silent shift onto a later item.
+					applied := false
+					if len(input) > 0 {
+						switch last := input[len(input)-1].(type) {
+						case *ResponsesPreviousOutputMessage:
+							last.Phase = phaseRecord.Phase
+							applied = true
+						case *ResponsesEasyInputMessage:
+							last.Phase = phaseRecord.Phase
+							applied = true
+						}
+					}
+					if !applied {
+						if err := report.Lose(context.lossPolicy(), FeatureOutputPhase, turnPath+".phase",
+							"the sealed message phase has no replayed message to attach to"); err != nil {
+							return nil, report, err
+						}
+					}
 					produced++
 					continue
 				}
@@ -491,6 +494,14 @@ func RenderResponsesRequest(
 				"%s has no content that the Responses input can carry after scrubbing proxy-synthesized thinking",
 				turnPath,
 			)
+		}
+	}
+	if len(pendingPaired) > 0 {
+		// A recorded sibling id with no matching replayed item is dropped
+		// observably rather than attached to an unrelated item.
+		if err := report.Lose(context.lossPolicy(), FeatureAuthenticatedThinking, "input[]",
+			"a recorded paired item id had no matching replayed item"); err != nil {
+			return nil, report, err
 		}
 	}
 

@@ -54,6 +54,11 @@ func (s *anthropicResponsesStreamState) outputItemAdded(
 		}
 		return nil, nil
 
+	case *ResponsesCompactionOutputItem:
+		// A compaction item carries nothing until it is done: the seal happens
+		// at output_item.done.
+		return nil, nil
+
 	case *ResponsesFunctionCallOutputItem:
 		// Buffer the tool block start until call ID and name are known.
 		if err := s.budget.addToolCall(); err != nil {

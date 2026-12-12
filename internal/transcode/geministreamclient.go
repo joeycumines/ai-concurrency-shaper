@@ -286,6 +286,9 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 			if (item.EncryptedContent != "" || len(item.Content) > 0) && !s.ctx.sealsReasoning() {
 				return nil, s.loseReasoning(item)
 			}
+		case *ResponsesCompactionOutputItem:
+			// The compaction artifact is opaque: it is sealed at done, or
+			// recorded as a named loss.
 		}
 		return nil, nil
 	case ResponseOutputItemDoneEvent:
@@ -308,6 +311,21 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 			// state, not model output; the non-streaming render records it
 			// under the same policy-gated loss rather than dropping it.
 			return nil, s.loseFunctionCallOutput()
+		case *ResponsesCompactionOutputItem:
+			raw, err := json.Marshal(item)
+			if err != nil {
+				return nil, err
+			}
+			token, ok := s.ctx.sealReasoning(reasoningResponsesCompaction, raw)
+			if !ok {
+				return nil, s.report.Lose(s.policy, FeatureAuthenticatedThinking, "output[].compaction",
+					"the provider's compaction item cannot be reproduced for this client")
+			}
+			if err := s.budget.addSemanticBytes(int64(len(token))); err != nil {
+				return nil, s.wireError(err)
+			}
+			s.sentPart = true
+			return []geminiResponse{s.chunk([]geminiPart{geminiEnvelopePart(token)}, "", nil)}, nil
 		}
 		return nil, nil
 	case ResponseCompletedEvent:
