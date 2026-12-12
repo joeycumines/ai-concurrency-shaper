@@ -465,3 +465,42 @@ func TestRenderGeminiRequestEmptyContentRejects(t *testing.T) {
 		t.Fatalf("err = %v, want no-content rejection", err)
 	}
 }
+
+// TestRenderGeminiInlineSignatureAnchor proves a restored signed inline part
+// attaches to the replayed part with the same payload, and that a mutated
+// payload is a named anchor-mismatch loss instead of a wrong attachment or a
+// duplicate part.
+func TestRenderGeminiInlineSignatureAnchor(t *testing.T) {
+	inline := "iVBORw0KGgo="
+	render := func(replayed, signedInline string, policy LossPolicy) (string, ConversionReport) {
+		signed, err := json.Marshal(geminiSignature{
+			Signature: "opaque-signature", InlineData: signedInline, InlineMimeType: "image/png",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := baseUserRequest()
+		request.Turns = append(request.Turns, CanonicalTurn{Role: CanonicalUser, Parts: []CanonicalPart{
+			CanonicalImage{MediaType: "image/png", Base64: replayed},
+			CanonicalReasoning{Kind: reasoningGeminiPart, Data: signed},
+		}})
+		context := geminiX2GContext(policy, nil)
+		body, report, err := RenderGeminiRequest(request, context)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		return string(body), report
+	}
+
+	body, _ := render(inline, inline, permissivePolicy())
+	if count := strings.Count(body, `"inlineData"`); count != 1 {
+		t.Fatalf("inlineData parts = %d, want the replayed part only: %s", count, body)
+	}
+	if !strings.Contains(body, `"thoughtSignature":"opaque-signature"`) {
+		t.Fatalf("the signature did not attach to the matching part: %s", body)
+	}
+
+	if _, report := render(inline, "AAAAAAAAAAA=", permissivePolicy()); !reportHasFeature(report, FeatureAuthenticatedThinking) {
+		t.Fatalf("a mutated inline part was not a named loss: %+v", report.Losses)
+	}
+}

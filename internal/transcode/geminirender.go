@@ -242,6 +242,30 @@ func RenderGeminiRequest(
 				if err := json.Unmarshal(p.Data, &signed); err != nil {
 					return nil, report, fmt.Errorf("%s: %w", path, errInvalidReasoning)
 				}
+				if signed.InlineData != "" {
+					// A signed inline part is anchored by its payload hash: the
+					// signature attaches to the replayed part that still matches,
+					// and a mutated part is a named loss instead.
+					want := inlineDataSHA256(signed.InlineData)
+					matched := false
+					for k := range content.Parts {
+						if content.Parts[k].InlineData == nil {
+							continue
+						}
+						if inlineDataSHA256(content.Parts[k].InlineData.Data) == want {
+							content.Parts[k].ThoughtSignature = &signed.Signature
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						if err := report.Lose(policy, FeatureAuthenticatedThinking, path,
+							"the signed inline part no longer matches the replayed content [cause: anchor_mismatch]"); err != nil {
+							return nil, report, err
+						}
+					}
+					continue
+				}
 				if signed.TextInContent {
 					parts, matched := consumeGeminiTextSuffix(content.Parts, derefString(signed.Text))
 					if !matched {
