@@ -10,7 +10,11 @@ import (
 // -opencode stealth preset, asserting the preset headers reach the upstream.
 func TestOpencodeV1Headless(t *testing.T) {
 	simReset(t)
-	simScript(t, "anthropic-fable-strict", []map[string]any{{"text": "v1 answer"}})
+	// An omitted-display thinking block (empty text, populated signature)
+	// crosses the exchange.
+	simScript(t, "anthropic-fable-strict", []map[string]any{{
+		"text": "v1 answer", "thinking": map[string]any{"text": "hidden", "display": "omitted"},
+	}})
 	result := sshRun(t, "opencode-v1",
 		`cd /workspace && opencode run -m shaper-messages/model-opencode-v1-messages "Say hello"`,
 		180*time.Second)

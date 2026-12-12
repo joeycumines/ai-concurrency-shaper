@@ -11,7 +11,9 @@ import (
 func TestCopilotHeadless(t *testing.T) {
 	t.Run("anthropic_provider", func(t *testing.T) {
 		simReset(t)
-		simScript(t, "anthropic-fable-strict", []map[string]any{{"text": "copilot anthropic answer"}})
+		simScript(t, "anthropic-fable-strict", []map[string]any{{
+			"text": "copilot anthropic answer", "thinking": map[string]any{"text": "hidden", "display": "omitted"},
+		}})
 		result := sshRun(t, "copilot",
 			`cd /workspace && COPILOT_PROVIDER_TYPE=anthropic COPILOT_PROVIDER_BASE_URL=http://shaper:8080/copilot-messages COPILOT_PROVIDER_API_KEY=test-key copilot -p "Say hello" --model model-copilot-messages --allow-all-tools`,
 			180*time.Second)
