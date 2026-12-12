@@ -198,6 +198,9 @@ func renderMessagesTurns(
 	sawClientDialog := false
 	sawRetainedDialog := false
 	for i, turn := range request.Turns {
+		if err := loseTurnPhase(context.lossPolicy(), report, turn, fmt.Sprintf("turns[%d]", i)); err != nil {
+			return err
+		}
 		// Paths name the CANONICAL turn, matching the Chat, Responses and
 		// Gemini renderers: out.Messages receives only user and assistant
 		// turns, so a wire index would disagree with the canonical one as soon

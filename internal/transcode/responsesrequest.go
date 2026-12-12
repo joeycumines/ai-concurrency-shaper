@@ -445,20 +445,27 @@ func checkEchoSize(echo *ResponsesRequestEcho) error {
 // loseInputPhase applies the input-message phase decision at decode time.
 // The canonical IR cannot carry a phase and no target dialect can reproduce
 // it, so its presence is a loss/reject decision regardless of the target
-func loseInputPhase(
+// phaseOf converts an optional wire phase into the presence-aware canonical form.
+func phaseOf(phase string) Optional[string] {
+	return Optional[string]{Value: phase, Set: phase != ""}
+}
+
+// loseTurnPhase records the message phase a target cannot reproduce. The
+// Responses target reproduces it and never calls this.
+func loseTurnPhase(
 	policy LossPolicy,
 	report *ConversionReport,
-	phase string,
-	index int,
+	turn CanonicalTurn,
+	path string,
 ) error {
-	if phase == "" {
+	if !turn.Phase.Set {
 		return nil
 	}
 	return report.Lose(
 		policy,
 		FeatureOutputPhase,
-		fmt.Sprintf("input[%d].phase", index),
-		"the input message phase cannot be reproduced in any target dialect",
+		path+".phase",
+		"the message phase cannot be reproduced in this target dialect",
 	)
 }
 

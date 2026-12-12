@@ -127,6 +127,9 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 	names := map[string]string{}
 	var steps []geminiinteractions.Step
 	for i, turn := range request.Turns {
+		if err := loseTurnPhase(policy, report, turn, fmt.Sprintf("turns[%d]", i)); err != nil {
+			return nil, err
+		}
 		kind := "user_input"
 		switch turn.Role {
 		case CanonicalSystem, CanonicalDeveloper:

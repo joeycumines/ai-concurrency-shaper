@@ -164,6 +164,9 @@ func RenderGeminiRequest(
 		if turn.Role == CanonicalSystem || turn.Role == CanonicalDeveloper {
 			continue
 		}
+		if err := loseTurnPhase(policy, &report, turn, fmt.Sprintf("turns[%d]", i)); err != nil {
+			return nil, report, err
+		}
 		var role string
 		switch turn.Role {
 		case CanonicalUser:

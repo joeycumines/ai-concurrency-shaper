@@ -60,9 +60,6 @@ func responsesInputToTurns(
 					return nil, err
 				}
 			}
-			if err := loseInputPhase(policy, report, value.Phase, i); err != nil {
-				return nil, err
-			}
 			role := canonicalRoleFromResponsesInputRole(value.Role)
 			parts, err := responsesInputContentToParts(value.Content)
 			if err != nil {
@@ -74,16 +71,13 @@ func responsesInputToTurns(
 			if err := annotatedInputPartLosses(value.Content.Parts, fmt.Sprintf("input[%d].content", i), policy, report, &replayedLogprobsNoted); err != nil {
 				return nil, err
 			}
-			turns = append(turns, CanonicalTurn{Role: role, Parts: parts})
+			turns = append(turns, CanonicalTurn{Role: role, Parts: parts, Phase: phaseOf(value.Phase)})
 
 		case *ResponsesPreviousOutputMessage:
 			if value.ID != "" {
 				if err := noteItemIdentity(); err != nil {
 					return nil, err
 				}
-			}
-			if err := loseInputPhase(policy, report, value.Phase, i); err != nil {
-				return nil, err
 			}
 			if err := annotatedInputLosses(value.Content, i, policy, report, &replayedLogprobsNoted); err != nil {
 				return nil, err
@@ -95,6 +89,7 @@ func responsesInputToTurns(
 			turns = append(turns, CanonicalTurn{
 				Role:  CanonicalAssistant,
 				Parts: parts,
+				Phase: phaseOf(value.Phase),
 			})
 
 		case *ResponsesFunctionCallInput:

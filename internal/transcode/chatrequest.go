@@ -128,6 +128,9 @@ func RenderChatRequest(
 	for _, turn := range request.Turns {
 		retained := turnIndex < request.RetainedTurns
 		turnPath := fmt.Sprintf("turns[%d]", turnIndex)
+		if err := loseTurnPhase(context.lossPolicy(), &report, turn, turnPath); err != nil {
+			return nil, report, err
+		}
 		index := turnIndex
 		turnIndex++
 		switch turn.Role {
