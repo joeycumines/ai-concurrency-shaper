@@ -222,7 +222,6 @@ func (c *Config) resolvePrincipalResolvers() error {
 		_ = resolver.Close()
 	}
 	c.principalResolvers = nil
-	c.serverCollector = metrics.NewServerCollector()
 	shared := map[string]transcode.PrincipalResolver{}
 	for _, p := range c.Providers {
 		settings := principalDefaults(p.effectivePrincipalSettings(c.Server.Principal))

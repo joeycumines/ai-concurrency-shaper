@@ -248,3 +248,15 @@ func TestPrometheusScrapesCleanly(t *testing.T) {
 		t.Fatalf("the shaper target is not up: %+v", samples)
 	}
 }
+
+// TestReferenceStoreFamiliesScraped proves the reference-store operation and
+// gauge families reach Prometheus over the in-process store.
+func TestReferenceStoreFamiliesScraped(t *testing.T) {
+	status, body := post(t, shaperURL+"/ref/v1/messages",
+		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("reference turn: %d %s", status, body)
+	}
+	waitForFamily(t, `shaper_reasoning_reference_store_operations_total{op="put",outcome="ok"}`)
+	waitForFamily(t, `shaper_reasoning_reference_store_entries{backend="memory"}`)
+}

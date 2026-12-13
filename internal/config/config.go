@@ -749,6 +749,9 @@ func (c *Config) resolveAndValidate() error {
 		}
 	}
 
+	// The server collector exists before the stores are created: their
+	// operation counters and gauges register with it.
+	c.serverCollector = metrics.NewServerCollector()
 	// Envelope codecs are assigned after every provider resolves: a provider
 	// with an explicit key must recognise another provider's key identifier as
 	// a sibling, which is only knowable once every key list has been loaded.
