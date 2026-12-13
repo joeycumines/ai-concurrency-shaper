@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -187,8 +188,13 @@ func (s *chatResponsesStreamState) sealStreamReasoning() ([]ResponsesSSEEvent, e
 // format take the last non-empty value; other members keep the first value;
 // and a shared index must agree on its identity.
 func (s *chatResponsesStreamState) mergeReasoningDetailsFragment(raw json.RawMessage) error {
+	// A delta may carry one entry object or an array of them.
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		trimmed = append(append([]byte("["), trimmed...), ']')
+	}
 	var entries []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &entries); err != nil {
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
 		return s.wireError(fmt.Errorf("reasoning_details: %w", err))
 	}
 	if s.detailsMerged == nil {

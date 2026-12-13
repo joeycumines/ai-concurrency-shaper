@@ -175,12 +175,14 @@ func (s *chatResponsesStreamState) convertDelta(
 	delta *ChatStreamDelta,
 ) ([]ResponsesSSEEvent, error) {
 	var events []ResponsesSSEEvent
-	if len(delta.ReasoningDetails) > 0 {
+	// The structured reasoning and Google signatures are only interpreted by
+	// their own replay modes; every other mode tolerates and discards them.
+	if len(delta.ReasoningDetails) > 0 && s.ctx.chatReplayMode() == "reasoning_details" {
 		if err := s.mergeReasoningDetailsFragment(delta.ReasoningDetails); err != nil {
 			return nil, err
 		}
 	}
-	if len(delta.ExtraContent) > 0 {
+	if len(delta.ExtraContent) > 0 && s.ctx.chatReplayMode() == "google_extra_content" {
 		if signature := googleThoughtSignature(delta.ExtraContent); signature != "" {
 			s.extraMessage = signature
 		}
