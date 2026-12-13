@@ -23,9 +23,11 @@ var vendorPins = map[string]vendorPin{
 	// The pre-rework Gemini client stream renders a final chunk whose
 	// content carries parts: null; the real Gemini CLI crashes on it
 	// (TypeError: null is not an object (evaluating 'content.parts.length')).
-	"gemini-cli/cross_messages": {},
 	// The pre-rework proxy cannot serve these cross directions.
-	"copilot_to_interactions":    {exitOK: false},
+	"copilot_to_interactions": {exitOK: false},
+	// OBSERVED FLAKY: the Gemini CLI's exit code races its own startup/shutdown
+	// bookkeeping; both outcomes were observed on identical code, so the
+	// original pin is kept.
 	"gemini-cli_to_chat":         {exitOK: false},
 	"gemini-cli_to_responses":    {exitOK: false},
 	"gemini-cli_to_interactions": {exitOK: false},

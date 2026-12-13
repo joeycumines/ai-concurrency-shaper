@@ -535,6 +535,11 @@ func (s *geminiStreamClientState) terminalChunk(response ResponseEnvelope, statu
 
 // chunk assembles one stream chunk around the response identity.
 func (s *geminiStreamClientState) chunk(parts []geminiPart, finish string, usage *geminiUsage) geminiResponse {
+	if parts == nil {
+		// The SDK contract requires an array: the real Gemini CLI crashes on
+		// a null parts member (TypeError on content.parts.length).
+		parts = []geminiPart{}
+	}
 	return geminiResponse{
 		Candidates: []geminiCandidate{{
 			Content:      geminiContent{Role: "model", Parts: parts},
