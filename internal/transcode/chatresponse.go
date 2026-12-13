@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
@@ -148,36 +147,9 @@ type chatUsageShadow struct {
 // reasoning dropped when the policy allows losing provider_reasoning_text, or
 // an UnsupportedFeatureError otherwise — never a silent drop (stream
 // disposition parity).
-// ChatReplayFacts is what a chat decode observed for the replay layer.
-type ChatReplayFacts struct {
-	ReasoningText string
-	SourceField   string
-	NextCallID    string
-	// ReasoningDetails is the canonical structured reasoning array.
-	ReasoningDetails []byte
-	// ExtraContentMessage is the message-level Gemini-compat signature.
-	ExtraContentMessage string
-	// ExtraContentCalls maps a tool call id to its Gemini-compat signature.
-	ExtraContentCalls map[string]string
-	// InputTransformations is the upstream's raw transformation report.
-	InputTransformations json.RawMessage
-}
-
-// DecodeChatResponseWithPolicy converts a chat reply without replay facts.
+// DecodeChatResponseWithPolicy converts a chat reply.
 func DecodeChatResponseWithPolicy(
 	body []byte,
-	capabilities ChatCapabilities,
-	policy LossPolicy,
-	names *ToolNames,
-) (CanonicalResponse, ConversionReport, error) {
-	return decodeChatResponse(body, nil, capabilities, policy, names)
-}
-
-// decodeChatResponse converts a chat reply and fills the replay facts when
-// the caller asks for them.
-func decodeChatResponse(
-	body []byte,
-	facts *ChatReplayFacts,
 	capabilities ChatCapabilities,
 	policy LossPolicy,
 	names *ToolNames,
@@ -544,43 +516,6 @@ func decodeChatResponse(
 		items = append(items, call)
 	}
 	response.Items = items
-	if facts != nil {
-		facts.InputTransformations = shadow.InputTransformations
-	}
-	if facts != nil && message != nil && message.ChatAssistantMessage != nil {
-		reasoningText, reasoningPath, _ := resolveChatReasoningSpelling(
-			message.ChatAssistantMessage.Reasoning, message.ChatAssistantMessage.ReasoningContent,
-			"choices[].message.reasoning", "choices[].message.reasoning_content",
-		)
-		facts.ReasoningText = reasoningText
-		facts.SourceField = strings.TrimPrefix(reasoningPath, "choices[].message.")
-		for _, call := range calls {
-			facts.NextCallID = call.CallID
-			break
-		}
-		if extra := message.ChatAssistantMessage.ExtraContent; len(extra) > 0 {
-			facts.ExtraContentMessage = googleThoughtSignature(extra)
-		}
-		for _, call := range message.ChatAssistantMessage.ToolCalls {
-			if len(call.ExtraContent) == 0 || call.ID == nil {
-				continue
-			}
-			if signature := googleThoughtSignature(call.ExtraContent); signature != "" {
-				if facts.ExtraContentCalls == nil {
-					facts.ExtraContentCalls = make(map[string]string)
-				}
-				facts.ExtraContentCalls[*call.ID] = signature
-			}
-		}
-		if details := message.ChatAssistantMessage.ReasoningDetails; len(details) > 0 {
-			canonical, err := CanonicalJSON(details)
-			if err != nil {
-				return CanonicalResponse{}, report, upstreamWireError(
-					UpstreamChatCompletions, 0, fmt.Errorf("reasoning_details: %w", err))
-			}
-			facts.ReasoningDetails = canonical
-		}
-	}
 	if err := ValidateCanonicalResponse(response); err != nil {
 		return CanonicalResponse{}, ConversionReport{}, err
 	}

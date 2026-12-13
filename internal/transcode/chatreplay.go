@@ -5,11 +5,85 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 	"sort"
+	"strings"
 )
 
 // Chat reasoning replay: the mode in force decides which provider reasoning
 // member is captured into a sealed record and restored on the next request.
+
+// ChatReplayFacts is what a chat reply carries for the replay layer.
+type ChatReplayFacts struct {
+	ReasoningText string
+	SourceField   string
+	NextCallID    string
+	// ReasoningDetails is the canonical structured reasoning array.
+	ReasoningDetails []byte
+	// ExtraContentMessage is the message-level Gemini-compat signature.
+	ExtraContentMessage string
+	// ExtraContentCalls maps a tool call id to its Gemini-compat signature.
+	ExtraContentCalls map[string]string
+	// InputTransformations is the upstream's raw transformation report.
+	InputTransformations json.RawMessage
+}
+
+// chatReplayFacts extracts the replay-relevant members of a chat reply, so the
+// decoder itself stays free of replay concerns.
+func chatReplayFacts(body []byte) (ChatReplayFacts, error) {
+	var facts ChatReplayFacts
+	var envelope struct {
+		InputTransformations json.RawMessage `json:"input_transformations"`
+		Choices              []struct {
+			Message *ChatAssistantMessage `json:"message"`
+		} `json:"choices"`
+	}
+	if err := wire.DecodeTolerant(body, &envelope); err != nil {
+		return facts, upstreamWireError(UpstreamChatCompletions, 0, err)
+	}
+	facts.InputTransformations = envelope.InputTransformations
+	for _, choice := range envelope.Choices {
+		message := choice.Message
+		if message == nil {
+			continue
+		}
+		reasoningText, reasoningPath, _ := resolveChatReasoningSpelling(
+			message.Reasoning, message.ReasoningContent,
+			"choices[].message.reasoning", "choices[].message.reasoning_content",
+		)
+		if reasoningText != "" {
+			facts.ReasoningText = reasoningText
+			facts.SourceField = strings.TrimPrefix(reasoningPath, "choices[].message.")
+		}
+		if len(message.ReasoningDetails) > 0 {
+			canonical, err := CanonicalJSON(message.ReasoningDetails)
+			if err != nil {
+				return facts, upstreamWireError(UpstreamChatCompletions, 0, fmt.Errorf("reasoning_details: %w", err))
+			}
+			facts.ReasoningDetails = canonical
+		}
+		if len(message.ExtraContent) > 0 {
+			facts.ExtraContentMessage = googleThoughtSignature(message.ExtraContent)
+		}
+		for _, call := range message.ToolCalls {
+			if call.ID != nil {
+				facts.NextCallID = *call.ID
+			}
+			if len(call.ExtraContent) == 0 || call.ID == nil {
+				continue
+			}
+			if signature := googleThoughtSignature(call.ExtraContent); signature != "" {
+				if facts.ExtraContentCalls == nil {
+					facts.ExtraContentCalls = make(map[string]string)
+				}
+				facts.ExtraContentCalls[*call.ID] = signature
+			}
+		}
+		break
+	}
+	return facts, nil
+}
 
 // sealChatReasoning captures the active mode's reasoning text as a
 // chat_reasoning_text record and appends its carrier to the response.

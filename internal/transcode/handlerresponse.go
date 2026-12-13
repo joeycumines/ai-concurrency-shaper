@@ -331,20 +331,15 @@ func (h *TranscodeHandler) storeGeminiCallSignatures(context *ExchangeContext, r
 // convertResponse decodes the upstream JSON response into the canonical IR
 // and renders the client response envelope. The output dialect is determined
 // by the CLIENT protocol, never by the upstream protocol.
-func (h *TranscodeHandler) convertResponse(
-	r *http.Request,
-	body []byte,
-	context *ExchangeContext,
-) ([]byte, ExchangeProvenance, error) {
-	return h.convertResponseFollowing(r, body, context, nil)
-}
-
 // decodeUpstreamResponse decodes a reply of the mapping's upstream dialect.
 func (h *TranscodeHandler) decodeUpstreamResponse(body []byte, context *ExchangeContext) (CanonicalResponse, ConversionReport, error) {
 	switch upstream := h.cfg.Mapping.UpstreamProtocol; upstream {
 	case UpstreamChatCompletions:
-		var facts ChatReplayFacts
-		response, report, err := decodeChatResponse(body, &facts, context.Capabilities, context.LossPolicy, context.ToolNames)
+		facts, factsErr := chatReplayFacts(body)
+		if factsErr != nil {
+			return CanonicalResponse{}, ConversionReport{}, factsErr
+		}
+		response, report, err := DecodeChatResponseWithPolicy(body, context.Capabilities, context.LossPolicy, context.ToolNames)
 		if err != nil {
 			return response, report, err
 		}

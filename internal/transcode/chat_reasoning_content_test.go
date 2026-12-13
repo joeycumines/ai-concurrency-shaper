@@ -992,10 +992,13 @@ func TestChatReasoningReplayMode(t *testing.T) {
 		ChatReasoningReplay: "reasoning_content",
 		Capabilities:        ChatCapabilities{ProviderReasoningText: true},
 	}
-	var facts ChatReplayFacts
-	response, report, err := decodeChatResponse([]byte(body), &facts, context.Capabilities, context.LossPolicy, context.ToolNames)
+	response, report, err := DecodeChatResponseWithPolicy([]byte(body), context.Capabilities, context.LossPolicy, context.ToolNames)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
+	}
+	facts, err := chatReplayFacts([]byte(body))
+	if err != nil {
+		t.Fatalf("facts: %v", err)
 	}
 	if err := sealChatReasoning(&response, facts, context, &report); err != nil {
 		t.Fatalf("seal: %v", err)
@@ -1075,10 +1078,13 @@ func TestChatReasoningDetailsReplay(t *testing.T) {
 		ChatReasoningReplay: "reasoning_details",
 		Capabilities:        ChatCapabilities{},
 	}
-	var facts ChatReplayFacts
-	response, report, err := decodeChatResponse([]byte(body), &facts, context.Capabilities, context.LossPolicy, context.ToolNames)
+	response, report, err := DecodeChatResponseWithPolicy([]byte(body), context.Capabilities, context.LossPolicy, context.ToolNames)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
+	}
+	facts, err := chatReplayFacts([]byte(body))
+	if err != nil {
+		t.Fatalf("facts: %v", err)
 	}
 	if len(facts.ReasoningDetails) == 0 {
 		t.Fatal("the details were not captured")
@@ -1137,10 +1143,13 @@ func TestChatExtraContentSignatureReplay(t *testing.T) {
 		ChatReasoningReplay: "google_extra_content",
 		GeminiSignatures:    store,
 	}
-	var facts ChatReplayFacts
-	response, report, err := decodeChatResponse([]byte(body), &facts, context.Capabilities, context.LossPolicy, context.ToolNames)
+	response, report, err := DecodeChatResponseWithPolicy([]byte(body), context.Capabilities, context.LossPolicy, context.ToolNames)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
+	}
+	facts, err := chatReplayFacts([]byte(body))
+	if err != nil {
+		t.Fatalf("facts: %v", err)
 	}
 	if err := sealChatReasoning(&response, facts, context, &report); err != nil {
 		t.Fatalf("seal: %v", err)
