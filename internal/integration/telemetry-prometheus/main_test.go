@@ -77,8 +77,9 @@ func runHarnessctl(args ...string) error {
 // scriptedUpstream answers chat completions with reasoning so the shaper
 // produces envelope records.
 type scriptedUpstream struct {
-	mu       sync.Mutex
-	requests int
+	mu        sync.Mutex
+	requests  int
+	continued bool
 }
 
 func newScriptedUpstream() *scriptedUpstream { return &scriptedUpstream{} }
@@ -87,6 +88,18 @@ func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.ReadAll(r.Body)
 	u.mu.Lock()
 	u.requests++
+	hop := ""
+	if strings.HasPrefix(r.URL.Path, "/g/") {
+		// The first Gemini hop asks for one more; the next one does not.
+		if !u.continued {
+			u.continued = true
+			hop = `,"continuationToken":"next-hop"`
+		}
+		u.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"answer"}]},"finishReason":"STOP","index":0`+hop+`}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5},"modelVersion":"gemini-2.5-flash"}`)
+		return
+	}
 	u.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = io.WriteString(w, `{
@@ -270,4 +283,15 @@ func TestPrincipalRejectionFamilyScraped(t *testing.T) {
 		t.Fatalf("untrusted caller: %d %s", status, body)
 	}
 	waitForFamily(t, `shaper_principal_auth_rejections_total{mode="trusted_header",reason="untrusted_proxy"}`)
+}
+
+// TestContinuationHopFamilyScraped proves the hop metric reaches Prometheus
+// through a Gemini upstream that asks for one more hop.
+func TestContinuationHopFamilyScraped(t *testing.T) {
+	status, body := post(t, shaperURL+"/g/v1/messages",
+		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"continue"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("continuation turn: %d %s", status, body)
+	}
+	waitForFamily(t, `shaper_continuation_hops_total{outcome="completed"}`)
 }

@@ -229,6 +229,7 @@ func New(opts ...Option) (*Proxy, error) {
 				GeminiSignatureScope:   m.GeminiSignatureScope,
 				EnvelopeObserver:       envelopeMetrics{p.m},
 				TransformationObserver: p.m.IncReasoningTransformation,
+				ContinuationObserver:   p.m.IncContinuationHop,
 			},
 			p.RoundTrip,
 			nil,
