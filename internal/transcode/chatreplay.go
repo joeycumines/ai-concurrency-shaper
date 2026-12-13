@@ -311,14 +311,24 @@ func (s *chatResponsesStreamState) sealStreamCarrier(family reasoningFamily, art
 	if err := s.budget.addItem(); err != nil {
 		return nil, s.wireError(err)
 	}
+	// The carrier is a separate item: close whatever block is still open first.
+	closes, err := s.closeOpenMessageItem()
+	if err != nil {
+		return nil, err
+	}
+	reasoningCloses, err := s.closeOpenReasoningItem()
+	if err != nil {
+		return nil, err
+	}
 	item := sealedReasoningItem(s.ctx.IDs.New("rs_"), token)
 	outputIndex := s.itemIndex
 	s.itemIndex++
 	s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, openPartIndex: -1, item: item})
-	return []ResponsesSSEEvent{
+	events := append(closes, reasoningCloses...)
+	return append(events,
 		s.builder.OutputItemAdded(outputIndex, item),
 		s.builder.OutputItemDone(outputIndex, item),
-	}, nil
+	), nil
 }
 
 // sealStreamExtraContent seals the streamed Google thought signatures.
