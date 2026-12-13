@@ -32,6 +32,14 @@ func (s *chatResponsesStreamState) convertToolCall(
 	call ChatToolCallDelta,
 ) ([]ResponsesSSEEvent, error) {
 	var events []ResponsesSSEEvent
+	if len(call.ExtraContent) > 0 && s.ctx.chatReplayMode() == "google_extra_content" {
+		if signature := googleThoughtSignature(call.ExtraContent); signature != "" && call.ID != nil {
+			if s.extraCalls == nil {
+				s.extraCalls = make(map[string]string)
+			}
+			s.extraCalls[*call.ID] = signature
+		}
+	}
 	if call.Index != nil && *call.Index < 0 {
 		return nil, s.wireError(fmt.Errorf("chat tool call fragment has negative index %d", *call.Index))
 	}

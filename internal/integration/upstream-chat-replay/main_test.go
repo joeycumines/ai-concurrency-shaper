@@ -83,7 +83,7 @@ func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(string(body), `"stream":true`) {
 		// A streaming exchange reads an SSE chat stream.
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"hidden","reasoning":"hidden","reasoning_details":{"type":"reasoning.text","index":0,"text":"hid"}},"finish_reason":null}]}
+		_, _ = io.WriteString(w, `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"hidden","reasoning":"hidden","reasoning_details":{"type":"reasoning.text","index":0,"text":"hid"},"extra_content":{"google":{"thought_signature":"opaque-thought"}}},"finish_reason":null}]}
 
 data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}
 
@@ -686,5 +686,31 @@ func TestResponsesChatReasoningReplayStream(t *testing.T) {
 	}
 	if sent := scripted.last("/replay-content/v1/chat/completions"); !strings.Contains(sent, `"reasoning_content":"hidden"`) {
 		t.Fatalf("the streamed reasoning was not restored: %.800s", sent)
+	}
+}
+
+// TestMessagesChatExtraContentStream proves a streamed Google signature seals
+// and restores end to end.
+func TestMessagesChatExtraContentStream(t *testing.T) {
+	base := "http://shaper:8080/replay-extra"
+	status, body := post(t, base+"/v1/messages",
+		`{"model":"m","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the streamed turn sealed no envelope: %s", body)
+	}
+	replay := `{"model":"m","max_tokens":64,"messages":[` +
+		`{"role":"user","content":"hi"},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + envelope + `"}]},` +
+		`{"role":"user","content":"again"}]}`
+	status, body = post(t, base+"/v1/messages", replay)
+	if status != http.StatusOK {
+		t.Fatalf("turn 2: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-extra/v1/chat/completions"); !strings.Contains(sent, `"thought_signature":"opaque-thought"`) {
+		t.Fatalf("the streamed signature was not restored: %.800s", sent)
 	}
 }

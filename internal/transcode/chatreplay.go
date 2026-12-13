@@ -333,7 +333,16 @@ func (s *chatResponsesStreamState) sealStreamCarrier(family reasoningFamily, art
 
 // sealStreamExtraContent seals the streamed Google thought signatures.
 func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent, error) {
-	var events []ResponsesSSEEvent
+	// The carriers are separate items: close whatever block is open first.
+	closures, err := s.closeOpenMessageItem()
+	if err != nil {
+		return nil, err
+	}
+	reasoningClosures, err := s.closeOpenReasoningItem()
+	if err != nil {
+		return nil, err
+	}
+	events := append(closures, reasoningClosures...)
 	seal := func(signature, level, callID, fnName, args string) error {
 		record, err := json.Marshal(map[string]string{"signature": signature, "level": level})
 		if err != nil {
