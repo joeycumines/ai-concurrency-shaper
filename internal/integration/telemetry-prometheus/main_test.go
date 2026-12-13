@@ -199,7 +199,7 @@ func TestTargetIsUp(t *testing.T) {
 // envelope, then proves the exported families reach Prometheus.
 func TestEnvelopeFamiliesScraped(t *testing.T) {
 	status, body := post(t, shaperURL+"/p/v1/messages",
-		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+		`{"model":"mp","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
 	if status != http.StatusOK {
 		t.Fatalf("sealing turn: %d %s", status, body)
 	}
@@ -215,7 +215,7 @@ func TestEnvelopeFamiliesScraped(t *testing.T) {
 	raw[len(raw)-1] ^= 1
 	tampered := base64.StdEncoding.EncodeToString(raw)
 	status, body = post(t, shaperURL+"/p/v1/messages",
-		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"},`+
+		`{"model":"mp","max_tokens":64,"messages":[{"role":"user","content":"hi"},`+
 			`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"`+tampered+`"}]},`+
 			`{"role":"user","content":"again"}]}`)
 	if status != http.StatusBadRequest {
@@ -275,7 +275,7 @@ func TestPrometheusScrapesCleanly(t *testing.T) {
 // gauge families reach Prometheus over the in-process store.
 func TestReferenceStoreFamiliesScraped(t *testing.T) {
 	status, body := post(t, shaperURL+"/ref/v1/messages",
-		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+		`{"model":"mref","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
 	if status != http.StatusOK {
 		t.Fatalf("reference turn: %d %s", status, body)
 	}
@@ -287,7 +287,7 @@ func TestReferenceStoreFamiliesScraped(t *testing.T) {
 // mode and reason through Prometheus.
 func TestPrincipalRejectionFamilyScraped(t *testing.T) {
 	status, body := post(t, shaperURL+"/gate/v1/messages",
-		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+		`{"model":"mgate","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
 	if status != http.StatusForbidden {
 		t.Fatalf("untrusted caller: %d %s", status, body)
 	}
@@ -298,7 +298,7 @@ func TestPrincipalRejectionFamilyScraped(t *testing.T) {
 // through a Gemini upstream that asks for one more hop.
 func TestContinuationHopFamilyScraped(t *testing.T) {
 	status, body := post(t, shaperURL+"/g/v1/messages",
-		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"continue"}]}`)
+		`{"model":"mg","max_tokens":64,"messages":[{"role":"user","content":"continue"}]}`)
 	if status != http.StatusOK {
 		t.Fatalf("continuation turn: %d %s", status, body)
 	}
@@ -344,9 +344,31 @@ func TestJWKSRefreshFamilyScraped(t *testing.T) {
 // operations reach Prometheus through a signed function call.
 func TestSignatureStoreFamilyScraped(t *testing.T) {
 	status, body := post(t, shaperURL+"/g/v1/messages",
-		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"sign"}]}`)
+		`{"model":"mg","max_tokens":64,"messages":[{"role":"user","content":"sign"}]}`)
 	if status != http.StatusOK {
 		t.Fatalf("signed turn: %d %s", status, body)
 	}
 	waitForFamily(t, `shaper_gemini_signature_store_operations_total{op="put",outcome="ok"}`)
+}
+
+// TestNativeScrubFamilyScraped proves a proxy envelope in a native request body
+// is scrubbed keylessly and counted.
+func TestNativeScrubFamilyScraped(t *testing.T) {
+	status, body := post(t, shaperURL+"/p/v1/messages",
+		`{"model":"mp","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("sealing turn: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the sealing turn carried no envelope: %s", body)
+	}
+	status, body = post(t, shaperURL+"/n/v1/messages",
+		`{"model":"mn","max_tokens":64,"messages":[{"role":"user","content":"hi"},`+
+			`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"`+envelope+`"}]},`+
+			`{"role":"user","content":"again"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("native turn: %d %s", status, body)
+	}
+	waitForFamily(t, `shaper_reasoning_native_scrubbed_total{kind="v2"}`)
 }
