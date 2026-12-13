@@ -27,6 +27,9 @@ type chatResponseShadow struct {
 	SystemFingerprint *string            `json:"system_fingerprint,omitempty"`
 	Choices           []chatChoiceShadow `json:"choices"`
 	Usage             *chatUsageShadow   `json:"usage,omitempty"`
+	// InputTransformations is the upstream's envelope extension reporting
+	// what it changed about replayed input; parsed tolerantly.
+	InputTransformations json.RawMessage `json:"input_transformations,omitempty"`
 
 	// Opaque provider-extension fields present on real chat responses
 	// (e.g. the yolo gateway's prompt_token_ids/prompt_text): decoded so
@@ -156,6 +159,8 @@ type ChatReplayFacts struct {
 	ExtraContentMessage string
 	// ExtraContentCalls maps a tool call id to its Gemini-compat signature.
 	ExtraContentCalls map[string]string
+	// InputTransformations is the upstream's raw transformation report.
+	InputTransformations json.RawMessage
 }
 
 // DecodeChatResponseWithPolicy converts a chat reply without replay facts.
@@ -539,6 +544,9 @@ func decodeChatResponse(
 		items = append(items, call)
 	}
 	response.Items = items
+	if facts != nil {
+		facts.InputTransformations = shadow.InputTransformations
+	}
 	if facts != nil && message != nil && message.ChatAssistantMessage != nil {
 		reasoningText, reasoningPath, _ := resolveChatReasoningSpelling(
 			message.ChatAssistantMessage.Reasoning, message.ChatAssistantMessage.ReasoningContent,

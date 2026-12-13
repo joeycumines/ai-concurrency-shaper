@@ -114,6 +114,7 @@ func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, `{
 		"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",
 		"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_content":"hidden"}}],
+		"input_transformations":[{"reason":"prefix_mismatch"}],
 		"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}
 	}`)
 }
@@ -371,4 +372,15 @@ func TestNativeScrubFamilyScraped(t *testing.T) {
 		t.Fatalf("native turn: %d %s", status, body)
 	}
 	waitForFamily(t, `shaper_reasoning_native_scrubbed_total{kind="v2"}`)
+}
+
+// TestInputTransformationsFamilyScraped proves the upstream's transformation
+// report increments the metric through Prometheus.
+func TestInputTransformationsFamilyScraped(t *testing.T) {
+	status, body := post(t, shaperURL+"/p/v1/messages",
+		`{"model":"mp","max_tokens":64,"messages":[{"role":"user","content":"transform"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("transformation turn: %d %s", status, body)
+	}
+	waitForFamily(t, `shaper_upstream_reasoning_transformations_total{dialect="chat"}`)
 }

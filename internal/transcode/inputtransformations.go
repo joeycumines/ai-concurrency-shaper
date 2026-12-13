@@ -23,6 +23,7 @@ var (
 const (
 	TransformationDialectMessages  = "messages"
 	TransformationDialectResponses = "responses"
+	TransformationDialectChat      = "chat"
 )
 
 // upstreamTransformationReasons extracts each entry's reason from the raw
@@ -40,8 +41,11 @@ func upstreamTransformationReasons(raw json.RawMessage, dialect string) []string
 	for _, entry := range entries {
 		var reason string
 		_ = json.Unmarshal(entry["reason"], &reason)
-		known := messagesTransformationReasons[reason]
-		if dialect == TransformationDialectResponses {
+		known := false
+		switch dialect {
+		case TransformationDialectMessages:
+			known = messagesTransformationReasons[reason]
+		case TransformationDialectResponses:
 			known = responsesTransformationReasons[reason]
 		}
 		if reason == "" || !known {

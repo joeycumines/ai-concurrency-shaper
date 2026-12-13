@@ -351,6 +351,10 @@ func (h *TranscodeHandler) decodeUpstreamResponse(body []byte, context *Exchange
 		if err := sealChatReasoning(&response, facts, context, &report); err != nil {
 			return CanonicalResponse{}, report, err
 		}
+		if err := noteUpstreamTransformations(context, &report, TransformationDialectChat,
+			"input_transformations", facts.InputTransformations); err != nil {
+			return CanonicalResponse{}, report, err
+		}
 		return response, report, nil
 	case UpstreamResponses:
 		response, err := DecodeResponsesResponse(body)
