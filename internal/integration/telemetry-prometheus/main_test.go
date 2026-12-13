@@ -5,6 +5,7 @@ package integration
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -42,6 +43,10 @@ func TestMain(m *testing.M) {
 		log.Println("integration tests disabled; run via Docker Compose (see integration/README.md)")
 		os.Exit(0)
 	}
+	// The JWKS binds first: the shaper starts once the driver is healthy, and
+	// its health endpoint only exists with the upstream listener below.
+	stopJWKS := startJWKS()
+	defer stopJWKS()
 	listener, err := net.Listen("tcp", upstreamAddr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", upstreamAddr, err)
@@ -85,6 +90,10 @@ type scriptedUpstream struct {
 func newScriptedUpstream() *scriptedUpstream { return &scriptedUpstream{} }
 
 func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/healthz" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	_, _ = io.ReadAll(r.Body)
 	u.mu.Lock()
 	u.requests++
@@ -294,4 +303,39 @@ func TestContinuationHopFamilyScraped(t *testing.T) {
 		t.Fatalf("continuation turn: %d %s", status, body)
 	}
 	waitForFamily(t, `shaper_continuation_hops_total{outcome="completed"}`)
+}
+
+// startJWKS serves a static JWKS over HTTPS with the suite CA's certificate so
+// the shaper's refresh loop has a real remote source. It returns a stop func.
+func startJWKS() func() {
+	certificate, err := tls.LoadX509KeyPair("/fixtures/jwks.pem", "/fixtures/jwks-key.pem")
+	if err != nil {
+		log.Fatalf("load JWKS certificate: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"keys":[{"kty":"RSA","kid":"k1","alg":"RS256","use":"sig","n":"AAAA","e":"AQAB"}]}`)
+	})
+	server := &http.Server{
+		Addr:      ":18443",
+		Handler:   mux,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}},
+	}
+	listener, err := net.Listen("tcp", ":18443")
+	if err != nil {
+		log.Fatalf("listen JWKS: %v", err)
+	}
+	go func() {
+		if err := server.ServeTLS(listener, "", ""); err != nil && err != http.ErrServerClosed {
+			log.Printf("JWKS server: %v", err)
+		}
+	}()
+	return func() { _ = server.Close() }
+}
+
+// TestJWKSRefreshFamilyScraped proves the periodic JWKS refresh publishes its
+// result through Prometheus.
+func TestJWKSRefreshFamilyScraped(t *testing.T) {
+	waitForFamily(t, `shaper_principal_jwks_refresh_total{scope="jwt",result="success"}`)
 }

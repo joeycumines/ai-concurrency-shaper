@@ -82,6 +82,37 @@ services:
       - "authenticated_thinking"
       - "-transcode-route"
       - "messages@/v1/messages=chat-completions@/v1/chat/completions"
+      # A sixth mount verifies JWTs against an HTTPS JWKS the driver hosts,
+      # with a short refresh so the refresh family appears.
+      - "--provider=jwt"
+      - "-upstream"
+      - "http://main:18080/jwt"
+      - "-prefix"
+      - "/jwt"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-principal-mode"
+      - "jwt"
+      - "-transcode-principal-jwks"
+      - "https://main:18443/jwks"
+      - "-transcode-principal-jwks-ca"
+      - "file:/fixtures/ca.pem"
+      - "-transcode-principal-jwks-refresh"
+      - "200ms"
+      - "-transcode-principal-issuer"
+      - "https://issuer.example"
+      - "-transcode-principal-audience"
+      - "shaper"
+      - "-transcode-route"
+      - "messages@/v1/messages=chat-completions@/v1/chat/completions"
       # A fifth mount continues Gemini upstream hops automatically.
       - "--provider=g"
       - "-upstream"
@@ -154,16 +185,26 @@ services:
       - "authenticated_thinking"
       - "-transcode-route"
       - "messages@/v1/messages=chat-completions@/v1/chat/completions"
+    volumes:
+      - ./internal/integration/principals-and-mtls/fixtures:/fixtures:ro
     depends_on:
-      - prometheus
+      prometheus:
+        condition: service_started
+      main:
+        condition: service_healthy
 
   main:
     build:
       context: .
       dockerfile: internal/integration/telemetry-prometheus/Dockerfile
+    volumes:
+      - ./internal/integration/principals-and-mtls/fixtures:/fixtures:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:18080/healthz"]
+      interval: 1s
+      timeout: 2s
+      retries: 120
     depends_on:
-      shaper:
-        condition: service_started
       prometheus:
         condition: service_started
 
