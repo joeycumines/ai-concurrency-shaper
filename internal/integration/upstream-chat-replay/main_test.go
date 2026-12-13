@@ -322,7 +322,9 @@ func TestGeminiChatReasoningReplay(t *testing.T) {
 	}{
 		{"replay-off", nil},
 		{"replay-content", []string{`"reasoning_content":"hidden"`}},
+		{"replay-reasoning", []string{`"reasoning":"hidden"`}},
 		{"replay-details", []string{`"reasoning_details":[`}},
+		{"replay-extra", []string{`"thought_signature":"opaque-thought"`}},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			base := "http://shaper:8080/" + tc.provider
@@ -366,6 +368,9 @@ func TestInteractionsChatReasoningReplay(t *testing.T) {
 	}{
 		{"replay-off", nil},
 		{"replay-content", []string{`"reasoning_content":"hidden"`}},
+		{"replay-reasoning", []string{`"reasoning":"hidden"`}},
+		{"replay-details", []string{`"reasoning_details":[`}},
+		{"replay-extra", []string{`"thought_signature":"opaque-thought"`}},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			base := "http://shaper:8080/" + tc.provider
