@@ -714,3 +714,54 @@ func TestMessagesChatExtraContentStream(t *testing.T) {
 		t.Fatalf("the streamed signature was not restored: %.800s", sent)
 	}
 }
+
+// TestGeminiChatExtraContentStream is the Gemini-client mirror of the streamed
+// signature case.
+func TestGeminiChatExtraContentStream(t *testing.T) {
+	base := "http://shaper:8080/replay-extra"
+	status, body := post(t, base+"/v1beta/models/m:streamGenerateContent?alt=sse",
+		`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the streamed turn sealed no envelope: %s", body)
+	}
+	replay := `{"contents":[{"role":"user","parts":[{"text":"hi"}]},` +
+		`{"role":"model","parts":[{"text":"","thoughtSignature":"` + envelope + `"}]},` +
+		`{"role":"user","parts":[{"text":"again"}]}]}`
+	status, body = post(t, base+"/v1beta/models/m:generateContent", replay)
+	if status != http.StatusOK {
+		t.Fatalf("turn 2: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-extra/v1/chat/completions"); !strings.Contains(sent, `"thought_signature":"opaque-thought"`) {
+		t.Fatalf("the streamed signature was not restored: %.800s", sent)
+	}
+}
+
+// TestInteractionsChatExtraContentStream is the Interactions-client mirror of
+// the streamed signature case.
+func TestInteractionsChatExtraContentStream(t *testing.T) {
+	base := "http://shaper:8080/replay-extra"
+	status, body := post(t, base+"/v1beta/interactions",
+		`{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]}],"stream":true}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the streamed turn sealed no envelope: %s", body)
+	}
+	replay := `{"model":"m","input":[` +
+		`{"type":"user_input","content":[{"type":"text","text":"hi"}]},` +
+		`{"type":"thought","signature":"` + envelope + `"},` +
+		`{"type":"user_input","content":[{"type":"text","text":"again"}]}]}`
+	status, body = post(t, base+"/v1beta/interactions", replay)
+	if status != http.StatusOK {
+		t.Fatalf("turn 2: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-extra/v1/chat/completions"); !strings.Contains(sent, `"thought_signature":"opaque-thought"`) {
+		t.Fatalf("the streamed signature was not restored: %.800s", sent)
+	}
+}
