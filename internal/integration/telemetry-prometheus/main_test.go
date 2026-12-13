@@ -260,3 +260,14 @@ func TestReferenceStoreFamiliesScraped(t *testing.T) {
 	waitForFamily(t, `shaper_reasoning_reference_store_operations_total{op="put",outcome="ok"}`)
 	waitForFamily(t, `shaper_reasoning_reference_store_entries{backend="memory"}`)
 }
+
+// TestPrincipalRejectionFamilyScraped proves a refused caller publishes its
+// mode and reason through Prometheus.
+func TestPrincipalRejectionFamilyScraped(t *testing.T) {
+	status, body := post(t, shaperURL+"/gate/v1/messages",
+		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusForbidden {
+		t.Fatalf("untrusted caller: %d %s", status, body)
+	}
+	waitForFamily(t, `shaper_principal_auth_rejections_total{mode="trusted_header",reason="untrusted_proxy"}`)
+}
