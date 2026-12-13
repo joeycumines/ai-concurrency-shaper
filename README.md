@@ -1571,6 +1571,19 @@ ai-concurrency-shaper -upstream https://api.anthropic.com \
   -transcode-responses-messages -transcode-envelope-key init-file:/var/lib/shaper/envelope.key
 ```
 
+### Chat reasoning replay (-transcode-chat-reasoning-replay)
+
+An OpenAI-compatible chat upstream attaches its reasoning out of band (`reasoning_content`, `reasoning`, a structured `reasoning_details` array, or Gemini's `extra_content.google.thought_signature`). Another client dialect has no field for it, so by default the proxy maps it for display and never sends it back. `-transcode-chat-reasoning-replay` (provider scope, default off) selects which member is replayed:
+
+| Mode | Captured | Restored |
+|------|----------|----------|
+| `off` | nothing - no non-standard field is ever emitted (strict OpenAI/Groq-safe) | - |
+| `reasoning_content`, `reasoning` | the assistant reasoning text per turn | the same text in the member the mode names |
+| `reasoning_details` | the structured array, merged by index across stream fragments (a shared index must agree on its identity; text, summary and data concatenate; signature, id and format take the last non-empty value) | the merged array in ascending index order |
+| `google_extra_content` | Gemini-compat thought signatures on the message and on each tool call | the same members, with call signatures also retained in the Gemini signature store |
+
+Every mode but `google_extra_content` needs envelopes. Records are sealed under the mapping's three-axis scope, so switching between chat backends (or between a chat backend and another upstream) omits foreign records cleanly. When the target is Gemini-compat and a call signature is missing, the proxy consults the signature store and then sends the documented placeholder (`-transcode-gemini-signature-placeholder`), recording the loss. A `llama-server` `deepseek-legacy` reply that repeats its reasoning inside a leading think span has that span stripped with a `chat_think_tag_duplicate` note.
+
 ### `count_tokens` against a chat-only upstream
 
 `POST /v1/messages/count_tokens` has no chat-completions equivalent, so it
