@@ -612,3 +612,28 @@ func TestResponsesChatReasoningDetailsStream(t *testing.T) {
 		t.Fatalf("the streamed details were not restored: %.800s", sent)
 	}
 }
+
+// TestGeminiChatReasoningReplayStream proves the Gemini client's streamed
+// reasoning text seals and restores too.
+func TestGeminiChatReasoningReplayStream(t *testing.T) {
+	base := "http://shaper:8080/replay-content"
+	status, body := post(t, base+"/v1beta/models/m:streamGenerateContent?alt=sse",
+		`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the streamed turn sealed no envelope: %s", body)
+	}
+	replay := `{"contents":[{"role":"user","parts":[{"text":"hi"}]},` +
+		`{"role":"model","parts":[{"text":"","thoughtSignature":"` + envelope + `"}]},` +
+		`{"role":"user","parts":[{"text":"again"}]}]}`
+	status, body = post(t, base+"/v1beta/models/m:generateContent", replay)
+	if status != http.StatusOK {
+		t.Fatalf("turn 2: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-content/v1/chat/completions"); !strings.Contains(sent, `"reasoning_content":"hidden"`) {
+		t.Fatalf("the streamed reasoning was not restored: %.800s", sent)
+	}
+}
