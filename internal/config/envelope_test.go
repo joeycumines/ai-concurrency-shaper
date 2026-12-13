@@ -1037,3 +1037,42 @@ func TestEnvelopeKeyReload(t *testing.T) {
 		t.Fatalf("failed reload changed the snapshot: %+v", retained)
 	}
 }
+
+// TestServerCollectorSeesReferenceStoreOps proves the server-scope collector
+// exists before the reference stores resolve and receives their operations: a
+// single sealing exchange through a reference-mode mapping records a store op.
+func TestServerCollectorSeesReferenceStoreOps(t *testing.T) {
+	const reply = `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"kept","signature":"opaque"},{"type":"text","text":"answer"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":2}}`
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.example.com",
+		"-transcode-responses-messages",
+		"-transcode-envelope-mode", "reference",
+		"-transcode-envelope-store", "memory",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	mapping := cfg.Providers[0].TranscodeMappings()[0].Mapping
+	handler := transcode.NewTranscodeHandler(transcode.HandlerConfig{
+		Mapping:  mapping,
+		Upstream: &url.URL{Scheme: "https", Host: "upstream.example"},
+	}, func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(reply)),
+		}, nil
+	}, nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/responses",
+		strings.NewReader(`{"model":"m","input":"hi","max_output_tokens":64}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+	}
+	if ops := cfg.ServerCollector().Snapshot().StoreOps; len(ops) == 0 {
+		t.Fatalf("the server collector saw no store operations: %+v", ops)
+	}
+}
