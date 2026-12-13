@@ -790,3 +790,29 @@ func TestResponsesChatExtraContentStream(t *testing.T) {
 		t.Fatalf("the streamed signature was not restored: %.800s", sent)
 	}
 }
+
+// TestMessagesChatReasoningModeStream proves the other text spelling streams
+// too: the active mode names the restored member.
+func TestMessagesChatReasoningModeStream(t *testing.T) {
+	base := "http://shaper:8080/replay-reasoning"
+	status, body := post(t, base+"/v1/messages",
+		`{"model":"m","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the streamed turn sealed no envelope: %s", body)
+	}
+	replay := `{"model":"m","max_tokens":64,"messages":[` +
+		`{"role":"user","content":"hi"},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + envelope + `"}]},` +
+		`{"role":"user","content":"again"}]}`
+	status, body = post(t, base+"/v1/messages", replay)
+	if status != http.StatusOK {
+		t.Fatalf("turn 2: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-reasoning/v1/chat/completions"); !strings.Contains(sent, `"reasoning":"hidden"`) {
+		t.Fatalf("the streamed reasoning was not restored into its member: %.800s", sent)
+	}
+}
