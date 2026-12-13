@@ -385,6 +385,25 @@ func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent
 		if err := seal(s.extraCalls[id], "tool_call", id, "", ""); err != nil {
 			return nil, err
 		}
+		// The store write is deferred to stream success like every other
+		// streamed signature, so a truncated stream retains nothing.
+		if s.ctx.GeminiSignatures == nil {
+			continue
+		}
+		if call := s.streamCall(id); call != nil {
+			key := s.ctx.GeminiSignatures.Key(s.ctx.GeminiSignatureScope, id, call.Namespace, call.Name, json.RawMessage(call.Arguments))
+			s.ctx.pendingSignatures = append(s.ctx.pendingSignatures, pendingSignature{key: key, signature: s.extraCalls[id]})
+		}
 	}
 	return events, nil
+}
+
+// streamCall finds the emitted call with the id, if any.
+func (s *chatResponsesStreamState) streamCall(id string) *ResponsesFunctionCallOutputItem {
+	for _, item := range s.items {
+		if call, ok := item.item.(*ResponsesFunctionCallOutputItem); ok && call.CallID == id {
+			return call
+		}
+	}
+	return nil
 }
