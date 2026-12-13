@@ -25,6 +25,9 @@ type byokToolTarget struct {
 	// args carries the scripted tool arguments; the marker command is filled
 	// in per field name so any CLI's shell tool shape is satisfied.
 	args map[string]any
+	// expectReasoning scripts a reasoning-bearing reply and asserts the CLI
+	// replays it on its next upstream request.
+	expectReasoning bool
 }
 
 const byokToolMarker = "byok-tool-output"
@@ -36,12 +39,13 @@ const byokToolCommand = "cp /workspace/seed.txt /workspace/tool-output.txt && ca
 
 var byokToolTargets = []byokToolTarget{
 	{
-		name:       "qwen-code",
-		service:    "qwen-code",
-		profile:    "chat-deepseek-kimi-strict",
-		command:    `OPENAI_BASE_URL=http://shaper:8080/qwen-code-chat/v1 OPENAI_API_KEY=test-key OPENAI_MODEL=model-qwen-code-chat qwen -p "Create /workspace/tool-output.txt with the shell tool" -y`,
-		candidates: []string{"run_shell_command", "shell", "bash"},
-		args:       map[string]any{"command": byokToolCommand, "cmd": byokToolCommand, "summary": "Run the shell command", "description": "Run the shell command", "title": "Run the shell command"},
+		name:            "qwen-code",
+		service:         "qwen-code",
+		profile:         "chat-deepseek-kimi-strict",
+		expectReasoning: true,
+		command:         `OPENAI_BASE_URL=http://shaper:8080/qwen-code-chat/v1 OPENAI_API_KEY=test-key OPENAI_MODEL=model-qwen-code-chat qwen -p "Create /workspace/tool-output.txt with the shell tool" -y`,
+		candidates:      []string{"run_shell_command", "shell", "bash"},
+		args:            map[string]any{"command": byokToolCommand, "cmd": byokToolCommand, "summary": "Run the shell command", "description": "Run the shell command", "title": "Run the shell command"},
 	},
 	{
 		// An editing agent, not a tool-calling one: the pinned CLI reports the
@@ -132,11 +136,15 @@ func TestBYOKToolLoop(t *testing.T) {
 				for i := 0; i < target.prelude; i++ {
 					turns = append(turns, map[string]any{"text": "BYOK Tool Loop"})
 				}
+				toolTurn := map[string]any{"respond": "tool_call", "toolSelect": map[string]any{
+					"candidates": target.candidates,
+					"args":       target.args,
+				}}
+				if target.expectReasoning {
+					toolTurn["thinking"] = map[string]any{"text": "hidden reasoning"}
+				}
 				turns = append(turns,
-					map[string]any{"respond": "tool_call", "toolSelect": map[string]any{
-						"candidates": target.candidates,
-						"args":       target.args,
-					}},
+					toolTurn,
 					map[string]any{"text": "the tool finished"},
 				)
 				simScript(t, target.profile, turns)
@@ -151,6 +159,22 @@ func TestBYOKToolLoop(t *testing.T) {
 			if got != want {
 				t.Errorf("PIN BYOK %s/tool_loop executed=%v (pinned %v; exit %d stdout %q stderr %q)",
 					target.name, executed, want.exitOK, result.ExitCode, truncate(result.Stdout, 300), truncate(result.Stderr, 500))
+			}
+			if target.expectReasoning {
+				replayed := false
+				for _, request := range simRequests(t, target.profile)[1:] {
+					body, err := base64.StdEncoding.DecodeString(request.BodyBase64)
+					if err != nil {
+						t.Fatalf("decode recorded request body: %v", err)
+					}
+					if strings.Contains(string(body), `"reasoning_content"`) {
+						replayed = true
+						break
+					}
+				}
+				if !replayed {
+					t.Error("the CLI did not replay the reasoning on its next upstream request")
+				}
 			}
 			if !executed || target.turns != nil {
 				// An editing agent has no tool result to send back.
