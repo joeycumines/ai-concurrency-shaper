@@ -1,0 +1,68 @@
+# Paths in this file resolve relative to the repository root.
+#
+# Telemetry suite: a real Prometheus scrapes the shaper's /metrics endpoint and
+# the driver queries it through the Prometheus HTTP API, so every exported
+# family is verified as the operator would see it.
+include:
+  - integration/shaper-compose-include.yaml
+
+services:
+  prometheus:
+    image: quay.io/prometheus/prometheus:v3.16.0
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    volumes:
+      - ./internal/integration/telemetry-prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  shaper:
+    environment:
+      - ENVELOPE_KEY=0123456789abcdef0123456789abcdef
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "env:ENVELOPE_KEY"
+      - "-transcode-envelope-key-reload-interval"
+      - "1s"
+      - "--provider=p"
+      - "-upstream"
+      - "http://main:18080/p"
+      - "-prefix"
+      - "/p"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-chat-reasoning-replay"
+      - "reasoning_content"
+      - "-transcode-allow-loss"
+      - "provider_reasoning_text"
+      - "-transcode-allow-loss"
+      - "authenticated_thinking"
+      - "-transcode-route"
+      - "messages@/v1/messages=chat-completions@/v1/chat/completions"
+    depends_on:
+      - prometheus
+
+  main:
+    build:
+      context: .
+      dockerfile: internal/integration/telemetry-prometheus/Dockerfile
+    depends_on:
+      shaper:
+        condition: service_started
+      prometheus:
+        condition: service_started
+
+networks:
+  default:
+    internal: true

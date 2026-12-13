@@ -1,0 +1,226 @@
+// Telemetry suite: a real Prometheus scrapes the shaper's metrics endpoint and
+// the driver queries it through the Prometheus HTTP API, so every asserted
+// family is verified as an operator would see it.
+package integration
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+var integrationTestEnabled = flag.Bool("integration", false, "Run integration tests.")
+
+const (
+	shaperURL     = "http://shaper:8080"
+	prometheusURL = "http://prometheus:9090"
+	upstreamAddr  = ":18080"
+)
+
+// scripted is the process-wide scripted chat upstream.
+var scripted = newScriptedUpstream()
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if len(flag.Args()) != 0 {
+		log.Fatalf("unexpected arguments: %v", flag.Args())
+	}
+	if !*integrationTestEnabled {
+		log.Println("integration tests disabled; run via Docker Compose (see integration/README.md)")
+		os.Exit(0)
+	}
+	listener, err := net.Listen("tcp", upstreamAddr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", upstreamAddr, err)
+	}
+	server := &http.Server{Handler: scripted}
+	go func() {
+		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+			log.Printf("scripted upstream: %v", err)
+		}
+	}()
+	defer server.Close()
+	if err := runHarnessctl("wait",
+		"-metrics", "http://shaper:9090/metrics",
+		"-http", prometheusURL+"/-/ready",
+		"-timeout", "180s",
+	); err != nil {
+		log.Fatalf("wait for dependencies: %v", err)
+	}
+	os.Exit(m.Run())
+}
+
+// runHarnessctl executes the driver helper.
+func runHarnessctl(args ...string) error {
+	cmd := exec.Command("harnessctl", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("harnessctl %v: %w (stdout %q stderr %q)", args, err, stdout.String(), stderr.String())
+	}
+	return nil
+}
+
+// scriptedUpstream answers chat completions with reasoning so the shaper
+// produces envelope records.
+type scriptedUpstream struct {
+	mu       sync.Mutex
+	requests int
+}
+
+func newScriptedUpstream() *scriptedUpstream { return &scriptedUpstream{} }
+
+func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.ReadAll(r.Body)
+	u.mu.Lock()
+	u.requests++
+	u.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, `{
+		"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",
+		"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_content":"hidden"}}],
+		"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}
+	}`)
+}
+
+// promSample is one Prometheus vector sample.
+type promSample struct {
+	Metric map[string]string
+	Value  string
+}
+
+// query runs one PromQL expression through the Prometheus HTTP API.
+func query(t *testing.T, expression string) []promSample {
+	t.Helper()
+	cmd := exec.Command("harnessctl", "promql", "-url", prometheusURL, "-query", expression)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("promql %q: %v (stderr %q)", expression, err, stderr.String())
+	}
+	var payload struct {
+		ResultType string `json:"resultType"`
+		Result     []struct {
+			Metric map[string]string `json:"metric"`
+			Value  []any             `json:"value"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &payload); err != nil {
+		t.Fatalf("promql %q: decode %q: %v", expression, string(out), err)
+	}
+	samples := make([]promSample, 0, len(payload.Result))
+	for _, result := range payload.Result {
+		value := ""
+		if len(result.Value) == 2 {
+			value, _ = result.Value[1].(string)
+		}
+		samples = append(samples, promSample{Metric: result.Metric, Value: value})
+	}
+	return samples
+}
+
+// waitForFamily retries until the expression has at least one sample.
+func waitForFamily(t *testing.T, expression string) []promSample {
+	t.Helper()
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		if samples := query(t, expression); len(samples) > 0 {
+			return samples
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatalf("family %q never appeared in Prometheus", expression)
+	return nil
+}
+
+// post sends one JSON request to the shaper and returns status and body.
+func post(t *testing.T, target, body string) (int, string) {
+	t.Helper()
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Post(target, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST %s: %v", target, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(data)
+}
+
+// TestTargetIsUp proves Prometheus is actually scraping the shaper.
+func TestTargetIsUp(t *testing.T) {
+	samples := waitForFamily(t, `up{job="shaper"}`)
+	for _, sample := range samples {
+		if sample.Metric["instance"] != "shaper:9090" || sample.Value != "1" {
+			t.Fatalf("target = %+v, want shaper:9090 up", sample)
+		}
+	}
+}
+
+// TestEnvelopeFamiliesScraped drives one sealing exchange and one refused
+// envelope, then proves the exported families reach Prometheus.
+func TestEnvelopeFamiliesScraped(t *testing.T) {
+	status, body := post(t, shaperURL+"/p/v1/messages",
+		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("sealing turn: %d %s", status, body)
+	}
+	// A tampered carrier fails authentication and feeds the rejection family.
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the sealing turn carried no envelope: %s", body)
+	}
+	raw, err := base64.StdEncoding.DecodeString(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[len(raw)-1] ^= 1
+	tampered := base64.StdEncoding.EncodeToString(raw)
+	status, body = post(t, shaperURL+"/p/v1/messages",
+		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"},`+
+			`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"`+tampered+`"}]},`+
+			`{"role":"user","content":"again"}]}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("tampered turn: %d %s", status, body)
+	}
+	for _, expression := range []string{
+		"shaper_reasoning_envelope_operations_total",
+		"shaper_reasoning_envelope_bytes_count",
+		"shaper_reasoning_envelope_rejections_total",
+		// The one-second reload interval publishes the keyring family.
+		"shaper_envelope_keyring_reload_total",
+	} {
+		waitForFamily(t, expression)
+	}
+}
+
+// TestPrometheusScrapesCleanly proves the scrape itself is error-free.
+func TestPrometheusScrapesCleanly(t *testing.T) {
+	if samples := waitForFamily(t, "scrape_samples_scraped"); len(samples) == 0 {
+		t.Fatal("no scrape samples")
+	}
+	for _, sample := range query(t, "prometheus_target_scrapes_sample_out_of_order_total") {
+		if sample.Value != "0" {
+			t.Fatalf("out-of-order samples = %+v, want zero", sample)
+		}
+	}
+	if samples := query(t, "up{job=\"shaper\"}"); len(samples) != 1 || samples[0].Value != "1" {
+		t.Fatalf("the shaper target is not up: %+v", samples)
+	}
+}
