@@ -560,3 +560,29 @@ func TestGeminiChatReasoningDetailsStream(t *testing.T) {
 		t.Fatalf("the streamed details were not restored: %.800s", sent)
 	}
 }
+
+// TestInteractionsChatReasoningDetailsStream is the Interactions-client mirror
+// of the streamed details case.
+func TestInteractionsChatReasoningDetailsStream(t *testing.T) {
+	base := "http://shaper:8080/replay-details"
+	status, body := post(t, base+"/v1beta/interactions",
+		`{"model":"m","input":[{"type":"user_input","content":[{"type":"text","text":"hi"}]}],"stream":true}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the streamed turn sealed no envelope: %s", body)
+	}
+	replay := `{"model":"m","input":[` +
+		`{"type":"user_input","content":[{"type":"text","text":"hi"}]},` +
+		`{"type":"thought","signature":"` + envelope + `"},` +
+		`{"type":"user_input","content":[{"type":"text","text":"again"}]}]}`
+	status, body = post(t, base+"/v1beta/interactions", replay)
+	if status != http.StatusOK {
+		t.Fatalf("turn 2: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-details/v1/chat/completions"); !strings.Contains(sent, `"reasoning_details":[`) {
+		t.Fatalf("the streamed details were not restored: %.800s", sent)
+	}
+}
