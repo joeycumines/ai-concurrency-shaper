@@ -51,6 +51,35 @@ func TestCodexHeadless(t *testing.T) {
 		}
 	})
 
+	t.Run("cross_chat", func(t *testing.T) {
+		simReset(t)
+		simScript(t, "chat-deepseek-kimi-strict", []map[string]any{
+			{"text": "chat first answer", "thinking": map[string]any{"text": "hidden reasoning"}},
+			{"text": "chat second answer"},
+		})
+		result := sshRun(t, "codex",
+			`cd /workspace && OPENAI_API_KEY=test-key codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox `+codexBase("chat")+` -m model-codex-chat "Say hello"`,
+			150*time.Second)
+		if result.ExitCode != 0 {
+			t.Fatalf("codex exited %d: stdout %q stderr %q", result.ExitCode, result.Stdout, result.Stderr)
+		}
+		resume := sshRun(t, "codex",
+			`cd /workspace && OPENAI_API_KEY=test-key codex exec resume --last --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox `+codexBase("chat")+` -m model-codex-chat "Continue"`,
+			150*time.Second)
+		if resume.ExitCode != 0 {
+			t.Fatalf("codex resume exited %d: stdout %q stderr %q", resume.ExitCode, resume.Stdout, resume.Stderr)
+		}
+		replayed := false
+		for _, request := range simRequests(t, "chat-deepseek-kimi-strict") {
+			if strings.Contains(string(request.body(t)), `"reasoning_content"`) {
+				replayed = true
+			}
+		}
+		if !replayed {
+			t.Error("the resumed chat turn did not carry the replayed reasoning")
+		}
+	})
+
 	t.Run("cross_messages", func(t *testing.T) {
 		simReset(t)
 		simScript(t, "anthropic-fable-strict", []map[string]any{{"text": "messages answer"}})
