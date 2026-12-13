@@ -1590,6 +1590,28 @@ A Gemini or Interactions upstream can end a turn with a continuation handle inst
 
 With `-transcode-gemini-auto-continue` (provider scope) the proxy follows the handle itself, inside the same admitted slot and through one converter state: each hop re-renders the retained request, re-authenticates through the same auth policy, and closes the previous body first. The client receives one coherent response whose indices stay monotonic, whose prompt usage comes from the first hop, and whose generated usage is summed. `-transcode-gemini-max-continuations` bounds the hops (default 8, `0` selects the default); for a client that cannot carry the still-open handle the bound surfaces as the same typed refusal. `shaper_continuation_hops_total{provider,dialect,outcome}` counts each hop.
 
+### Telemetry and metrics
+
+Every provider exports its own series on the `/metrics` endpoint (`-metrics-bind`), each carrying a `provider` label; server-scope families carry none. The provider families are:
+
+| Family | Meaning |
+|--------|---------|
+| `shaper_active`, `shaper_queued`, `shaper_oldest_queued_seconds`, `shaper_retries_in_flight` | live admission state |
+| `shaper_clean_proxied_total`, `shaper_clean_passthrough_total`, `shaper_aborted_total`, `shaper_circuit_rejected_total`, `shaper_queue_rejected_total` | exchange outcomes |
+| `shaper_requests_total{status}`, `shaper_breaker_state` | HTTP status buckets, and the breaker (0 closed / 1 half-open / 2 open) |
+| `shaper_reasoning_envelope_operations_total{op,outcome}` | envelope seal/open outcomes |
+| `shaper_reasoning_envelope_misses_total{reason}`, `shaper_reasoning_envelope_rejections_total{reason}` | dropped and refused envelopes by cause |
+| `shaper_reasoning_envelope_bytes_{bucket,sum,count}{op}` | envelope size histogram |
+| `shaper_reasoning_native_scrubbed_total{kind}` | proxy-owned values removed from native requests |
+| `shaper_upstream_reasoning_transformations_total{dialect,reason}` | upstream transformation reports |
+| `shaper_principal_auth_rejections_total{mode,reason}` | pre-admission principal refusals |
+| `shaper_gemini_signature_store_operations_total{op,outcome}` | signature-store operations |
+| `shaper_continuation_hops_total{dialect,outcome}` | continuation hops |
+
+The server-scope families are `shaper_principal_jwks_refresh_total{scope,result}`, `shaper_envelope_keyring_reload_total{result}`, `shaper_reasoning_reference_store_operations_total{scope,backend,op,outcome}`, and the reference-store gauges (`..._entries`, `..._bytes`, `..._evictions_total`, and `..._connections{state}` for a pooled backend). The TUI's Summary shows the exchange outcomes plus envelope operations, rejections, and keyring reloads; Reset Stats zeroes the provider and server collectors together.
+
+`integration/telemetry-prometheus.compose.yaml` runs a real Prometheus against a shaper and queries it through the HTTP API, asserting each family with exact labels as an operator would see it.
+
 ### `count_tokens` against a chat-only upstream
 
 `POST /v1/messages/count_tokens` has no chat-completions equivalent, so it
