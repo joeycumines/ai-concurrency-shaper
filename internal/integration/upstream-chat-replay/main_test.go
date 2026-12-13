@@ -81,9 +81,14 @@ func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.requests[r.URL.Path] = append(u.requests[r.URL.Path], string(body))
 	u.mu.Unlock()
 	if strings.Contains(string(body), `"stream":true`) {
-		// A streaming exchange reads an SSE chat stream.
+		// A streaming exchange reads an SSE chat stream. The extra-content
+		// mount also gets a tool call carrying its own signature.
+		callSignature := ""
+		if strings.HasPrefix(r.URL.Path, "/replay-extra/") {
+			callSignature = `,"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"},"extra_content":{"google":{"thought_signature":"call-thought"}}}]`
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"hidden","reasoning":"hidden","reasoning_details":{"type":"reasoning.text","index":0,"text":"hid"},"extra_content":{"google":{"thought_signature":"opaque-thought"}}},"finish_reason":null}]}
+		_, _ = io.WriteString(w, `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"hidden","reasoning":"hidden","reasoning_details":{"type":"reasoning.text","index":0,"text":"hid"},"extra_content":{"google":{"thought_signature":"opaque-thought"}}`+callSignature+`},"finish_reason":null}]}
 
 data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}
 
@@ -814,5 +819,35 @@ func TestMessagesChatReasoningModeStream(t *testing.T) {
 	}
 	if sent := scripted.last("/replay-reasoning/v1/chat/completions"); !strings.Contains(sent, `"reasoning":"hidden"`) {
 		t.Fatalf("the streamed reasoning was not restored into its member: %.800s", sent)
+	}
+}
+
+// TestMessagesChatCallSignatureStream proves a streamed tool call's Google
+// signature seals and restores alongside the message-level one.
+func TestMessagesChatCallSignatureStream(t *testing.T) {
+	base := "http://shaper:8080/replay-extra"
+	status, body := post(t, base+"/v1/messages",
+		`{"model":"m","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelopes := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindAllString(body, -1)
+	if len(envelopes) < 2 {
+		t.Fatalf("the streamed turn sealed %d envelopes, want the message and call ones: %s", len(envelopes), body)
+	}
+	replay := `{"model":"m","max_tokens":64,"messages":[` +
+		`{"role":"user","content":"hi"},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + envelopes[0] + `"},` +
+		`{"type":"tool_use","id":"call-1","name":"lookup","input":{}},` +
+		`{"type":"thinking","thinking":"","signature":"` + envelopes[len(envelopes)-1] + `"}]},` +
+		`{"role":"user","content":"again"}]}`
+	status, body = post(t, base+"/v1/messages", replay)
+	if status != http.StatusOK {
+		t.Fatalf("turn 2: %d %s", status, body)
+	}
+	sent := scripted.last("/replay-extra/v1/chat/completions")
+	if !strings.Contains(sent, `"thought_signature":"opaque-thought"`) ||
+		!strings.Contains(sent, `"thought_signature":"call-thought"`) {
+		t.Fatalf("a signature was not restored: %.800s", sent)
 	}
 }
