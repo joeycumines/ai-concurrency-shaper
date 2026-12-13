@@ -1584,6 +1584,12 @@ An OpenAI-compatible chat upstream attaches its reasoning out of band (`reasonin
 
 Every mode but `google_extra_content` needs envelopes. Records are sealed under the mapping's three-axis scope, so switching between chat backends (or between a chat backend and another upstream) omits foreign records cleanly. When the target is Gemini-compat and a call signature is missing, the proxy consults the signature store and then sends the documented placeholder (`-transcode-gemini-signature-placeholder`), recording the loss. A `llama-server` `deepseek-legacy` reply that repeats its reasoning inside a leading think span has that span stripped with a `chat_think_tag_duplicate` note.
 
+### Upstream continuation (-transcode-gemini-auto-continue)
+
+A Gemini or Interactions upstream can end a turn with a continuation handle instead of a final answer (`requires_continuation`, `TOO_MANY_TOOL_CALLS`, or a candidate `continuationToken`). A client of the same family receives the handle unchanged and can continue itself; a Messages, Responses, or Chat client has no way to express it and is refused with a typed error.
+
+With `-transcode-gemini-auto-continue` (provider scope) the proxy follows the handle itself, inside the same admitted slot and through one converter state: each hop re-renders the retained request, re-authenticates through the same auth policy, and closes the previous body first. The client receives one coherent response whose indices stay monotonic, whose prompt usage comes from the first hop, and whose generated usage is summed. `-transcode-gemini-max-continuations` bounds the hops (default 8, `0` selects the default); for a client that cannot carry the still-open handle the bound surfaces as the same typed refusal. `shaper_continuation_hops_total{provider,dialect,outcome}` counts each hop.
+
 ### `count_tokens` against a chat-only upstream
 
 `POST /v1/messages/count_tokens` has no chat-completions equivalent, so it
