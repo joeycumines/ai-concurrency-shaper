@@ -106,7 +106,7 @@ func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		u.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"answer"}]},"finishReason":"STOP","index":0`+hop+`}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5},"modelVersion":"gemini-2.5-flash"}`)
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"answer"},{"functionCall":{"id":"call-1","name":"lookup","args":{}},"thoughtSignature":"opaque-sig"}]},"finishReason":"STOP","index":0`+hop+`}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5},"modelVersion":"gemini-2.5-flash"}`)
 		return
 	}
 	u.mu.Unlock()
@@ -338,4 +338,15 @@ func startJWKS() func() {
 // result through Prometheus.
 func TestJWKSRefreshFamilyScraped(t *testing.T) {
 	waitForFamily(t, `shaper_principal_jwks_refresh_total{scope="jwt",result="success"}`)
+}
+
+// TestSignatureStoreFamilyScraped proves the Gemini signature store's
+// operations reach Prometheus through a signed function call.
+func TestSignatureStoreFamilyScraped(t *testing.T) {
+	status, body := post(t, shaperURL+"/g/v1/messages",
+		`{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"sign"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("signed turn: %d %s", status, body)
+	}
+	waitForFamily(t, `shaper_gemini_signature_store_operations_total{op="put",outcome="ok"}`)
 }
