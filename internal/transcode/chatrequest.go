@@ -438,33 +438,10 @@ func RenderChatRequest(
 		// the loss policy must approve the removed choices. A denying
 		// policy names the denial before any narrowing proof runs, so an
 		// unsafe schema cannot mask the operator's configured verdict.
-		if !capabilities.LargeToolEnums {
-			if !context.lossPolicy().Allows(FeatureToolSchemaEnumSize) && enumOversized(parameters) {
-				if err := report.Lose(
-					context.lossPolicy(),
-					FeatureToolSchemaEnumSize,
-					"tools[].function.parameters.enum",
-					toolSchemaEnumTruncateDetail,
-				); err != nil {
-					return nil, report, err
-				}
-			}
-			if rewritten, changed, err := truncateOversizedEnums(parameters); err != nil {
-				return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
-			} else if changed {
-				if !enumNoted {
-					enumNoted = true
-					if err := report.Lose(
-						context.lossPolicy(),
-						FeatureToolSchemaEnumSize,
-						"tools[].function.parameters.enum",
-						toolSchemaEnumTruncateDetail,
-					); err != nil {
-						return nil, report, err
-					}
-				}
-				parameters = rewritten
-			}
+		if rewritten, changed, err := truncateToolSchemaEnum(parameters, capabilities.LargeToolEnums, context.lossPolicy(), &report, "tools[].function.parameters.enum", &enumNoted); err != nil {
+			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
+		} else if changed {
+			parameters = rewritten
 		}
 		out.Tools = append(out.Tools, ChatTool{
 			Type: ChatToolTypeFunction,
@@ -564,7 +541,7 @@ func RenderChatRequest(
 			effective.Schema = schema
 			strict, err := resolveOpenAIStructuredOutputStrict(
 				&effective,
-				capabilities.ExtendedStructuredOutputs,
+				capabilities.ExtendedStructuredOutputs || context.extendedStructuredOutputs(),
 				context.lossPolicy(),
 				&report,
 			)

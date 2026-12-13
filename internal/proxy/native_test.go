@@ -268,6 +268,55 @@ func TestProxyNativeChatRewrite(t *testing.T) {
 // converts nothing, so the owning upstream's verdict (accept or its own
 // dialect error, relayed) is authoritative and no schema rewrite happens
 // on this path.
+func nativeDropRoute(t *testing.T, allow bool) NativeRoute {
+	t.Helper()
+	r := nativeRoute(t, transcode.NativeChat, "/v1/chat/completions")
+	r.DropToolResultContent = true
+	allowed := map[transcode.Feature]struct{}{}
+	if allow {
+		allowed[transcode.FeatureToolResultContentDropped] = struct{}{}
+	}
+	r.LossPolicy = transcode.LossPolicy{Allowed: allowed}
+	return r
+}
+
+// TestProxyNativeChatDropsToolResultContentWhenOptedIn proves the opt-in
+// drop on a native Chat route: the upstream receives tool messages
+// without their content member, every other byte identical.
+func TestProxyNativeChatDropsToolResultContentWhenOptedIn(t *testing.T) {
+	up := &nativeUpstream{response: `{"id":"chatcmpl-1","object":"chat.completion","created":1710000000,"model":"wire-chat","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
+	p, _ := newNativeProxy(t, up, nativeDropRoute(t, true))
+
+	body := `{"model":"chat-model","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"result bytes"}]}`
+	rec := postNative(t, p, "/v1/chat/completions", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	want := strings.Replace(body, `,"content":"result bytes"`, ``, 1)
+	want = strings.Replace(want, `"model":"chat-model"`, `"model":"wire-chat"`, 1)
+	if up.gotBody() != want {
+		t.Fatalf("forwarded body = %s\nwant %s", up.gotBody(), want)
+	}
+}
+
+// TestProxyNativeChatToolResultDropRefusedWhenDenied proves a denied
+// tool_result_content_dropped policy refuses a non-empty tool result
+// locally with a 400 naming the feature, and the upstream is never
+// contacted.
+func TestProxyNativeChatToolResultDropRefusedWhenDenied(t *testing.T) {
+	up := &nativeUpstream{response: `{"id":"chatcmpl-1","object":"chat.completion","created":1710000000,"model":"wire-chat","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
+	p, _ := newNativeProxy(t, up, nativeDropRoute(t, false))
+
+	body := `{"model":"chat-model","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"result bytes"}]}`
+	rec := postNative(t, p, "/v1/chat/completions", body)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), string(transcode.FeatureToolResultContentDropped)) {
+		t.Fatalf("status = %d body = %s, want 400 naming tool_result_content_dropped", rec.Code, rec.Body.String())
+	}
+	if up.gotBody() != "" {
+		t.Fatal("upstream was contacted for a locally refused drop")
+	}
+}
+
 func TestProxyNativeChatForwardsToolSchemaVerbatim(t *testing.T) {
 	up := &nativeUpstream{response: `{"id":"chatcmpl-1","object":"chat.completion","created":1710000000,"model":"wire-chat","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
 	p, _ := newNativeProxy(t, up, nativeRoute(t, transcode.NativeChat, "/v1/chat/completions"))

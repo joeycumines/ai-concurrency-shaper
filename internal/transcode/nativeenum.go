@@ -169,12 +169,26 @@ func truncateResponsesTool(tool []byte, truncate func(schema []byte, path string
 	return truncateResponsesToolAt(tool, truncate, "tools[]")
 }
 
+// maxNativeNamespaceDepth bounds Responses namespace recursion: each
+// level previously re-spliced and re-copied the enclosing tool object,
+// so crafted depth turned native truncation quadratic in depth. Real
+// namespaces nest one level; beyond the bound the walk stops descending
+// (leaving deeper schemas untouched) instead of amplifying copies.
+const maxNativeNamespaceDepth = 32
+
 func truncateResponsesToolAt(tool []byte, truncate func(schema []byte, path string) []byte, prefix string) []byte {
+	return truncateResponsesToolDepth(tool, truncate, prefix, 0)
+}
+
+func truncateResponsesToolDepth(tool []byte, truncate func(schema []byte, path string) []byte, prefix string, depth int) []byte {
 	tool = spliceSchemaMember(tool, "parameters", func(schema []byte) []byte {
 		return truncate(schema, prefix+".parameters.enum")
 	})
+	if depth >= maxNativeNamespaceDepth {
+		return tool
+	}
 	return editMember(tool, "tools", func(child []byte) ([]byte, bool) {
-		return truncateResponsesToolAt(child, truncate, prefix+".tools[]"), true
+		return truncateResponsesToolDepth(child, truncate, prefix+".tools[]", depth+1), true
 	})
 }
 
@@ -239,11 +253,18 @@ func nativeEnumOversizedPath(protocol NativeProtocol, body []byte) (string, bool
 }
 
 func probeResponsesTool(tool []byte, probe func(schema []byte, path string) []byte, prefix string) []byte {
+	return probeResponsesToolDepth(tool, probe, prefix, 0)
+}
+
+func probeResponsesToolDepth(tool []byte, probe func(schema []byte, path string) []byte, prefix string, depth int) []byte {
 	tool = spliceSchemaMember(tool, "parameters", func(schema []byte) []byte {
 		return probe(schema, prefix+".parameters.enum")
 	})
+	if depth >= maxNativeNamespaceDepth {
+		return tool
+	}
 	return editMember(tool, "tools", func(child []byte) ([]byte, bool) {
-		return probeResponsesTool(child, probe, prefix+".tools[]"), true
+		return probeResponsesToolDepth(child, probe, prefix+".tools[]", depth+1), true
 	})
 }
 

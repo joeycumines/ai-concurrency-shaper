@@ -82,6 +82,19 @@ func TestSchemaCapabilitiesPreserveSupportedRequests(t *testing.T) {
 					} else {
 						rendered, report, err = transcode.RenderResponsesRequest(decoded.Request, context)
 					}
+					// Structured-output cases forward verbatim in every
+					// setting now (dialect-enforced strictness is a Note,
+					// never a refusal); only the enum cases refuse when
+					// the capability is off or negated under denial.
+					if test.feature == transcode.FeatureStructuredOutputStrictness {
+						if err != nil {
+							t.Fatalf("dialect-enforced strictness must never refuse: %v", err)
+						}
+						if !strings.Contains(string(rendered), test.schema) || !strings.Contains(string(rendered), `"strict":true`) {
+							t.Fatalf("supported schema was changed or omitted: %s", rendered)
+						}
+						return
+					}
 					if setting != "enabled" {
 						if err == nil || !strings.Contains(err.Error(), string(test.feature)) {
 							t.Fatalf("error = %v, want refusal of %s", err, test.feature)

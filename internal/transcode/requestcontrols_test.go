@@ -132,6 +132,8 @@ func TestStructuredOutputEnforcementSurvivesOpenAIRendering(t *testing.T) {
 				for _, target := range []string{"chat", "responses"} {
 					for _, extendedSchema := range []bool{false, true} {
 						t.Run(fmt.Sprintf("%s/extended=%t", target, extendedSchema), func(t *testing.T) {
+							// Dialect-enforced schemas outside the OpenAI subset
+							// forward verbatim with a Note under every policy.
 							needsDowngrade := !extendedSchema && !source.explicit && source.want && !schemaCase.openAIStrictOK
 							render := func(policy LossPolicy) ([]byte, ConversionReport, error) {
 								ctx := &ExchangeContext{UpstreamModel: "m", LossPolicy: policy}
@@ -146,27 +148,28 @@ func TestStructuredOutputEnforcementSurvivesOpenAIRendering(t *testing.T) {
 							}
 
 							if needsDowngrade {
-								if _, _, err := render(StrictLossPolicy()); err == nil || !strings.Contains(err.Error(), string(FeatureStructuredOutputStrictness)) {
-									t.Fatalf("strict policy error = %v, want %s rejection", err, FeatureStructuredOutputStrictness)
-								}
-								allow := LossPolicy{Allowed: map[Feature]struct{}{FeatureStructuredOutputStrictness: {}}}
-								rendered, report, err := render(allow)
-								if err != nil {
-									t.Fatal(err)
-								}
-								var doc obj
-								if err := json.Unmarshal(rendered, &doc); err != nil {
-									t.Fatal(err)
-								}
-								format := sub(doc, "text", "format")
-								if target == "chat" {
-									format = sub(doc, "response_format", "json_schema")
-								}
-								if sub(format, "strict") != false || !strings.Contains(string(rendered), schemaCase.schema) {
-									t.Fatalf("expected strict:false with byte-exact schema: %s", rendered)
-								}
-								if !reportHasAt(report, FeatureStructuredOutputStrictness, "structured_output.strict") {
-									t.Fatalf("report = %+v, want %s at structured_output.strict", report.Losses, FeatureStructuredOutputStrictness)
+								for name, policy := range map[string]LossPolicy{
+									"strict":   StrictLossPolicy(),
+									"approved": {Allowed: map[Feature]struct{}{FeatureStructuredOutputStrictness: {}}},
+								} {
+									rendered, report, err := render(policy)
+									if err != nil {
+										t.Fatalf("%s: dialect-enforced strictness must never refuse locally: %v", name, err)
+									}
+									var doc obj
+									if err := json.Unmarshal(rendered, &doc); err != nil {
+										t.Fatal(err)
+									}
+									format := sub(doc, "text", "format")
+									if target == "chat" {
+										format = sub(doc, "response_format", "json_schema")
+									}
+									if sub(format, "strict") != true || !strings.Contains(string(rendered), schemaCase.schema) {
+										t.Fatalf("%s: expected verbatim strict:true with byte-exact schema: %s", name, rendered)
+									}
+									if !reportHasAt(report, FeatureStructuredOutputStrictness, "structured_output.strict") {
+										t.Fatalf("%s: report = %+v, want %s note at structured_output.strict", name, report.Losses, FeatureStructuredOutputStrictness)
+									}
 								}
 								return
 							}

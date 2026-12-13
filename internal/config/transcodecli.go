@@ -378,6 +378,7 @@ var chatCapabilityNames = []struct {
 	{"developer_role", func(c *transcode.ChatCapabilities) *bool { return &c.DeveloperRole }},
 	{"image_input", func(c *transcode.ChatCapabilities) *bool { return &c.ImageInput }},
 	{"tool_result_images", func(c *transcode.ChatCapabilities) *bool { return &c.ToolResultImages }},
+	{"tool_result_content_drop", func(c *transcode.ChatCapabilities) *bool { return &c.ToolResultContentDrop }},
 	{"structured_outputs", func(c *transcode.ChatCapabilities) *bool { return &c.StructuredOutputs }},
 	{"parallel_tool_calls", func(c *transcode.ChatCapabilities) *bool { return &c.ParallelToolCalls }},
 	{"stop_sequences", func(c *transcode.ChatCapabilities) *bool { return &c.StopSequences }},
@@ -580,7 +581,6 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	transcode.FeatureGeminiModelStatus:                 {},
 	transcode.FeatureGeminiToolStrictness:              {},
 	transcode.FeatureGeminiImageDetail:                 {},
-	transcode.FeatureStructuredOutputStrictness:        {},
 	transcode.FeatureToolSchemaEnumSize:                {},
 }
 
@@ -669,14 +669,15 @@ type geminiPresetFlags struct {
 }
 
 type transcodeCLIOptions struct {
-	geminiPresets       geminiPresetFlags
-	nativeTruncateEnums bool
-	lossPolicy          transcode.LossPolicy
-	negatedLosses       map[transcode.Feature]struct{}
-	capabilities        transcode.ChatCapabilities
-	negatedCapabilities map[string]struct{}
-	clientQuery         map[string]struct{}
-	negatedQuery        map[string]struct{}
-	strictDefaults      bool
-	responsesMessages   bool
+	geminiPresets               geminiPresetFlags
+	nativeTruncateEnums         bool
+	nativeDropToolResultContent bool
+	lossPolicy                  transcode.LossPolicy
+	negatedLosses               map[transcode.Feature]struct{}
+	capabilities                transcode.ChatCapabilities
+	negatedCapabilities         map[string]struct{}
+	clientQuery                 map[string]struct{}
+	negatedQuery                map[string]struct{}
+	strictDefaults              bool
+	responsesMessages           bool
 }

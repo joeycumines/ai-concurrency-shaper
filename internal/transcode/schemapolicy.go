@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
 )
 
 // OpenAI strict-mode scale limits (Structured Outputs documentation):
@@ -45,9 +44,14 @@ const (
 //     (!Strict) is forwarded verbatim.
 //   - A dialect-enforced schema from a non-OpenAI client (Messages, Gemini,
 //     Interactions: Strict && !StrictExplicit) emits strict:true when the
-//     schema satisfies OpenAI's strict JSON Schema subset, and otherwise
-//     downgrades to strict:false under FeatureStructuredOutputStrictness while
-//     preserving the schema bytes untouched.
+//     schema satisfies OpenAI's strict JSON Schema subset. Outside the
+//     subset it forwards strict:true verbatim with the schema bytes
+//     untouched — enforcement is the client's declared intent in its own
+//     dialect, and neither silently weakening it to strict:false nor
+//     refusing the exchange locally is the proxy's call: the upstream
+//     owns the verdict on its own schema support. The likely-rejection
+//     risk is noted observably (a Note, never a policy-gated loss), so
+//     the decision stays attributable in the per-request log.
 func resolveOpenAIStructuredOutputStrict(
 	output *CanonicalStructuredOutput,
 	extendedSchema bool,
@@ -73,15 +77,14 @@ func resolveOpenAIStructuredOutputStrict(
 	if compatible {
 		return true, nil
 	}
-	if err := report.Lose(
-		policy,
+	if err := report.Note(
 		FeatureStructuredOutputStrictness,
 		"structured_output.strict",
-		fmt.Sprintf("schema cannot be enforced under OpenAI strict mode (%s); emitting strict:false", reason),
+		fmt.Sprintf("dialect-enforced strict:true forwarded verbatim; schema is outside OpenAI strict mode (%s) and the upstream may reject it", reason),
 	); err != nil {
 		return false, err
 	}
-	return false, nil
+	return true, nil
 }
 
 // openAIStrictAllowedKeywords is the subset of JSON Schema keywords
@@ -90,8 +93,8 @@ func resolveOpenAIStructuredOutputStrict(
 // (minLength, maxLength, pattern, a supported format), number (bounds,
 // multipleOf) and array (minItems, maxItems) restrictions. Keywords outside
 // this set (such as oneOf, allOf, not, patternProperties, default) cause
-// strict-mode rejection, so schemas carrying them downgrade to
-// strict:false.
+// strict-mode rejection upstream, so schemas carrying them forward
+// verbatim with a Note (the resolver never downgrades or refuses).
 var openAIStrictAllowedKeywords = map[string]struct{}{
 	"type":                 {},
 	"properties":           {},
@@ -320,9 +323,8 @@ func checkOpenAIStrictNode(node map[string]any, depth int, isRoot bool, state *o
 		combined := 0
 		for _, v := range values {
 			if s, ok := v.(string); ok {
-				n := utf8.RuneCountInString(s)
-				combined += n
-				if !state.chargeChars(n) {
+				combined += utf16CodeUnits(s)
+				if !state.chargeChars(utf16CodeUnits(s)) {
 					return false, fmt.Sprintf("schema string content exceeds %d characters", openAIStrictMaxChars)
 				}
 			}
@@ -344,7 +346,7 @@ func checkOpenAIStrictNode(node map[string]any, depth int, isRoot bool, state *o
 		if len(types) > 0 && !strictValueMatchesType(constVal, types) {
 			return false, "const value does not match the declared type"
 		}
-		if s, ok := constVal.(string); ok && !state.chargeChars(utf8.RuneCountInString(s)) {
+		if s, ok := constVal.(string); ok && !state.chargeChars(utf16CodeUnits(s)) {
 			return false, fmt.Sprintf("schema string content exceeds %d characters", openAIStrictMaxChars)
 		}
 	}
@@ -362,7 +364,7 @@ func checkOpenAIStrictNode(node map[string]any, depth int, isRoot bool, state *o
 			if strings.Contains(name, "\"") || strings.Contains(name, "\n") {
 				return false, "definition names must not contain quotes or newlines under strict mode"
 			}
-			if !state.chargeChars(utf8.RuneCountInString(name)) {
+			if !state.chargeChars(utf16CodeUnits(name)) {
 				return false, fmt.Sprintf("schema string content exceeds %d characters", openAIStrictMaxChars)
 			}
 			defSchema, ok := defsObj[name].(map[string]any)
@@ -607,7 +609,7 @@ func checkOpenAIStrictObject(node map[string]any, depth int, state *openAIStrict
 		if strings.Contains(name, "\"") || strings.Contains(name, "\n") {
 			return false, "property names must not contain quotes or newlines under strict mode"
 		}
-		if !state.chargeChars(utf8.RuneCountInString(name)) {
+		if !state.chargeChars(utf16CodeUnits(name)) {
 			return false, fmt.Sprintf("schema string content exceeds %d characters", openAIStrictMaxChars)
 		}
 	}

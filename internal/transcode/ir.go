@@ -1,10 +1,12 @@
 package transcode
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Canonical IR contains only semantics genuinely shared by the supported
@@ -361,6 +363,37 @@ type ExchangeContext struct {
 	ReasoningCodec    *ReasoningCodec
 	ReasoningProvider string
 	ReasoningAccount  string
+}
+
+// extendedStructuredOutputs reports whether the exchange granted
+// extended structured-output support. The exchange context is the single
+// source: production builds it from the mapping, and every OpenAI-target
+// renderer (Chat argument included) resolves through here so the two
+// paths can never diverge for a hand-built context.
+func (c *ExchangeContext) extendedStructuredOutputs() bool {
+	return c != nil && c.Capabilities.ExtendedStructuredOutputs
+}
+
+// AdmissionDeadlineKey carries the admission deadline instant stamped by
+// the proxy at entry (entry + queue timeout). The deadline context itself
+// never reaches handlers (it would leak into upstream classification);
+// only the instant travels, so handler-phase body reads share the anchor.
+// The proxy stamps it via WithAdmissionDeadline; readers use
+// AdmissionDeadlineFromContext.
+type AdmissionDeadlineKey struct{}
+
+// WithAdmissionDeadline stamps the admission deadline instant on ctx.
+func WithAdmissionDeadline(ctx context.Context, deadline time.Time) context.Context {
+	return context.WithValue(ctx, AdmissionDeadlineKey{}, deadline)
+}
+
+// AdmissionDeadlineFromContext returns the stamped admission deadline, or
+// the zero time when admission installed none.
+func AdmissionDeadlineFromContext(ctx context.Context) time.Time {
+	if deadline, ok := ctx.Value(AdmissionDeadlineKey{}).(time.Time); ok {
+		return deadline
+	}
+	return time.Time{}
 }
 
 // lossPolicy returns the exchange loss policy, or the strictest policy when

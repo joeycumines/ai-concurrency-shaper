@@ -6,13 +6,30 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"unicode/utf8"
 )
 
 const (
 	maxEnumValues        = 250
 	maxEnumCombinedChars = 15000
 )
+
+// utf16CodeUnits counts s in UTF-16 code units — the length unit of the
+// JavaScript-descended validators that enforce the enum size limits, and
+// never less than the rune count. Counting in runes let astral-heavy
+// enums (each emoji is one rune but two code units) slip under the
+// combined limit while a code-unit-counting upstream rejected them;
+// code units agree with runes everywhere below the astral plane, so the
+// conservative unit changes nothing for BMP text.
+func utf16CodeUnits(s string) int {
+	n := 0
+	for _, r := range s {
+		n++
+		if r > 0xFFFF {
+			n++
+		}
+	}
+	return n
+}
 
 // UnsafeEnumTruncationError means a requested enum rewrite cannot be shown to
 // narrow the complete schema. Path is a JSON Pointer within the tool schema.
@@ -23,6 +40,42 @@ type UnsafeEnumTruncationError struct {
 
 func (e *UnsafeEnumTruncationError) Error() string {
 	return fmt.Sprintf("tool schema %s: %s cannot safely narrow this schema: %s", e.Path, FeatureToolSchemaEnumSize, e.Reason)
+}
+
+// truncateToolSchemaEnum applies the oversized-enum gate for one
+// transcoded tool schema on any target: with largeToolEnums granted the
+// schema forwards unchanged; otherwise a denying policy refuses before
+// any narrowing proof runs (naming the denial), an approved truncation
+// is recorded once at path, and the rewritten schema plus a changed flag
+// come back. The caller aggregates the loss across tools (first path
+// wins), mirroring the Chat renderer's single-entry report.
+func truncateToolSchemaEnum(parameters json.RawMessage, largeToolEnums bool, policy LossPolicy, report *ConversionReport, path string, noted *bool) (json.RawMessage, bool, error) {
+	if largeToolEnums || len(parameters) == 0 {
+		return parameters, false, nil
+	}
+	if !policy.Allows(FeatureToolSchemaEnumSize) && enumOversized(parameters) {
+		if report != nil {
+			if err := report.Lose(policy, FeatureToolSchemaEnumSize, path, toolSchemaEnumTruncateDetail); err != nil {
+				return parameters, false, err
+			}
+		} else if err := policy.refusal(FeatureToolSchemaEnumSize, path); err != nil {
+			return parameters, false, err
+		}
+		return parameters, false, nil
+	}
+	rewritten, changed, err := truncateOversizedEnums(parameters)
+	if err != nil || !changed {
+		return parameters, changed, err
+	}
+	if !*noted {
+		*noted = true
+		if report != nil {
+			if err := report.Lose(policy, FeatureToolSchemaEnumSize, path, toolSchemaEnumTruncateDetail); err != nil {
+				return parameters, false, err
+			}
+		}
+	}
+	return rewritten, true, nil
 }
 
 // truncateOversizedEnums preserves the longest enum prefix satisfying the
@@ -74,7 +127,7 @@ func enumPrefix(raw json.RawMessage) (json.RawMessage, bool) {
 		count++
 		var value string
 		if json.Unmarshal(element, &value) == nil {
-			combined += utf8.RuneCountInString(value)
+			combined += utf16CodeUnits(value)
 		}
 		if count > maxEnumValues && combined > maxEnumCombinedChars {
 			out := append([]byte{}, raw[:cut]...)

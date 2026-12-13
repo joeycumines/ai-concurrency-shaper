@@ -220,6 +220,11 @@ type Provider struct {
 	// gated by the merged loss policy's tool_schema_enum_size approval.
 	// Off by default: native serving stays byte-identical.
 	NativeTruncateEnums bool
+	// NativeDropToolResultContent opts this provider's native Chat
+	// routes into omitting tool-result content (-native-drop-tool-result-content),
+	// gated by the merged loss policy's tool_result_content_dropped
+	// approval. Off by default: native serving stays byte-identical.
+	NativeDropToolResultContent bool
 	// Opencode enables first-party header emission for this provider.
 	Opencode bool
 	// OpencodeUserAgent and OpencodeClient override the pinned

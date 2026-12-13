@@ -22,10 +22,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
@@ -66,6 +66,16 @@ type NativeRoute struct {
 	// logged as one native request loss line.
 	TruncateEnums bool
 
+	// DropToolResultContent opts this route into omitting tool-result
+	// content on natively served Chat requests: tool messages keep their
+	// tool_call_id but lose their content member. Enable it only for an
+	// upstream that rejects non-empty tool output after an assistant
+	// tool_calls item in replayed history. Off by default: native
+	// serving stays byte-identical. When on, LossPolicy gates every
+	// omission — a denied feature refuses the exchange locally — and
+	// every omitted result is logged as one native request loss line.
+	DropToolResultContent bool
+
 	// LossPolicy gates the opt-in enum truncation above. It is required
 	// (non-nil Allowed map) whenever TruncateEnums is set, so the gate
 	// can never silently default to deny-all or allow-all by accident.
@@ -79,6 +89,18 @@ func (r NativeRoute) Validate() error {
 		return fmt.Errorf(
 			"native route %s %s: enum truncation requires a loss policy; configure one so the narrowing is gated, never silent",
 			r.RouteKey.Method, r.RouteKey.Path,
+		)
+	}
+	if r.DropToolResultContent && r.LossPolicy.Allowed == nil {
+		return fmt.Errorf(
+			"native route %s %s: tool result content drop requires a loss policy; configure one so the omission is gated, never silent",
+			r.RouteKey.Method, r.RouteKey.Path,
+		)
+	}
+	if r.DropToolResultContent && r.Protocol != transcode.NativeChat {
+		return fmt.Errorf(
+			"native route %s %s: tool result content drop applies only to chat routes, got %s",
+			r.RouteKey.Method, r.RouteKey.Path, r.Protocol,
 		)
 	}
 	if r.RouteKey.Method != http.MethodPost {
@@ -280,8 +302,40 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest, "missing request body")
 		return r, nativeError
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, limits.AcceptedRequestBytes+1))
-	_ = r.Body.Close()
+	// The read is interruptible by a bounded read context (the queue
+	// timeout, when configured, caps the handler-phase read without
+	// installing the admission deadline on r, plus client disconnect):
+	// (*http.body).Read holds the body mutex across the socket read, so
+	// Close alone cannot break a stalled upload — move the read
+	// deadline to now, with Close as the fallback for writers without
+	// deadline support (the same workaround the admission body
+	// inspection uses). Without this, a trickling upload pins the slot
+	// and any HALF_OPEN probe past every configured bound.
+	origBody := r.Body
+	parentDoneBeforeArm := r.Context().Err() != nil
+	readCtx, stopRead := p.readDeadlineContext(r.Context())
+	defer stopRead()
+	stopInterrupt := context.AfterFunc(readCtx, func() {
+		if http.NewResponseController(w).SetReadDeadline(time.Now()) != nil {
+			_ = origBody.Close()
+		}
+	})
+	body, err := io.ReadAll(io.LimitReader(origBody, limits.AcceptedRequestBytes+1))
+	deadlineHit := !parentDoneBeforeArm && errors.Is(readCtx.Err(), context.DeadlineExceeded)
+	stopInterrupt()
+	_ = origBody.Close()
+	// Lift the read deadline this read armed before dispatch (see the
+	// transcoded reader: HTTP/2 stream deadlines outlive the handler).
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	// A body that arrived whole is served even if the deadline fired in
+	// the gap after the final read; only a failed read is attributed,
+	// and stamped-deadline expiry is the timeout outcome (504), never a
+	// generic 400. A client disconnect keeps the transport error below.
+	if err != nil && deadlineHit {
+		p.m.IncTimeout()
+		writeNativeDialectError(w, r, nr.Protocol, http.StatusGatewayTimeout, "queue timeout")
+		return r, nativeError
+	}
 	if err != nil {
 		// Bounded for the same reason as the decode failure below: the text
 		// originates in the transport and need not be free of request bytes.
@@ -415,6 +469,13 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 	}
 	out = transcode.ScrubNativeReasoning(nr.Protocol, out)
 	var enumReport transcode.ConversionReport
+	if nr.DropToolResultContent {
+		dropped, refused := dropNativeToolResultContent(w, r, nr, limits, out, &enumReport)
+		if refused {
+			return r, nativeError
+		}
+		out = dropped
+	}
 	if nr.TruncateEnums {
 		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, out, &enumReport)
 		if refused {
@@ -426,9 +487,10 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusRequestEntityTooLarge, "request body too large")
 		return r, nativeError
 	}
-	// The approved-loss line is logged only once the exchange is actually
-	// admitted to forwarding: the size gate above can still refuse it.
-	if nr.TruncateEnums {
+	// The approved-loss lines are logged only once the exchange is
+	// actually admitted to forwarding: the size gate above can still
+	// refuse it.
+	if nr.TruncateEnums || nr.DropToolResultContent {
 		transcode.LogNativeConversionReport(enumReport, r)
 	}
 
@@ -789,35 +851,6 @@ func (b *nativePrefixBody) Close() error {
 	return b.closer.Close()
 }
 
-// truncateNativeEnumsOrRefuse applies the route's opt-in enum truncation
-// to a natively served request body. A denied or unsafe rewrite is answered
-// locally with the dialect's 400 naming the feature and path (the upstream
-// is never contacted, so the exchange classifies as a local failure); an
-// unexpected truncator failure is a local 500. Successful truncation is logged as
-// one native request loss line. refused reports that an error was already
-// written and the caller must stop.
-func truncateNativeEnumsOrRefuse(w http.ResponseWriter, r *http.Request, nr *NativeRoute, limits transcode.BodyLimits, body []byte, report *transcode.ConversionReport) ([]byte, bool) {
-	out, err := transcode.TruncateNativeRequestEnums(nr.Protocol, body, nr.LossPolicy, report)
-	if err != nil {
-		_, refused := transcode.IsNativeEnumRefused(err)
-		var unsafe *transcode.UnsafeEnumTruncationError
-		if refused || errors.As(err, &unsafe) {
-			writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest,
-				transcode.BoundErrorMessage("natively served request: "+err.Error(), limits.ErrorMessageBytes))
-			return body, true
-		}
-		// The client sees only the generic 500; the operator log carries
-		// the truncator's own error so the failure is diagnosable without
-		// the client.
-		log.Printf("native: %s %s: enum truncation failed: %s",
-			transcode.LogSafeText(r.Method), transcode.LogSafeText(r.URL.Path),
-			transcode.LogSafeText(err.Error()))
-		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
-		return body, true
-	}
-	return out, false
-}
-
 // isNativeUpgrade reports whether the request asks for a protocol upgrade,
 // which natively served routes reject like transcoded routes do. It delegates
 // to the transcode handler's classifier so both boundaries classify
@@ -829,53 +862,4 @@ func isNativeUpgrade(r *http.Request) bool {
 		return false
 	}
 	return transcode.IsUpgradeRequest(r)
-}
-
-// writeNativeDialectError renders a local error in the route's client
-// dialect. Chat has no client error shape of its own, so it uses the
-// OpenAI (responses) envelope like every other non-messages path.
-//
-// Every refusal from this path is a proxy-local fact: the upstream was never
-// contacted, so the recorder's proxyGeneratedError is set for the rendered
-// status at any code (4xx and 5xx alike) — the exchange classification must
-// count it as a local failure, never an upstream one, and a HALF_OPEN probe
-// must never close on it. A purely local bug must not open the circuit breaker
-// against a healthy upstream.
-//
-// When the streaming representation was already committed before admission
-// (SSE queue comments), the status is fixed and the request is locked to the
-// stream, so the refusal is delivered as the dialect's SSE error terminal —
-// never as a JSON body spliced into a committed stream, and never as the
-// upstream-blame ": queue-wait failed: upstream" close comment, which would
-// misattribute a purely local refusal.
-func writeNativeDialectError(w http.ResponseWriter, r *http.Request, protocol transcode.NativeProtocol, status int, message string) {
-	target := transcode.ClientResponses
-	switch protocol {
-	case transcode.NativeMessages:
-		target = transcode.ClientMessages
-	case transcode.NativeGemini:
-		target = transcode.ClientGemini
-	case transcode.NativeInteractions:
-		target = transcode.ClientInteractions
-	}
-	{
-		// Set regardless of an earlier write: under the SSE queue comments the
-		// 200 commit already marked the exchange terminal, and the fact is a
-		// classification input, not a WriteHeader guard. Without it a local
-		// refusal would be classified from the status (or its override) as an
-		// upstream outcome and could open the breaker or close a probe against
-		// a healthy upstream.
-		if rec := recorderFrom(w); rec != nil {
-			rec.proxyGeneratedError = true
-		}
-	}
-	apiErr := transcode.CanonicalAPIError{
-		Status:  status,
-		Message: message,
-	}
-	if r != nil && transcode.CommittedStreamFromContext(r.Context()) {
-		_ = transcode.WriteCommittedStreamError(w, target, apiErr)
-		return
-	}
-	_ = transcode.WriteDialectHTTPError(w, target, apiErr)
 }

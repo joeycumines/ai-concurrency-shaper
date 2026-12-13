@@ -150,11 +150,11 @@ func TestNegationWithdrawsAnthropicServerToolsDefault(t *testing.T) {
 	}
 }
 
-// A Messages structured-output schema outside OpenAI's strict subset
-// (optional properties omitted from required) downgrades to strict:false
-// under this approval with the schema untouched; the CLI default policy
-// approves it so the exchange reaches the upstream instead of failing
-// locally, while strict defaults and negation refuse it.
+// Dialect-enforced structured-output schemas outside OpenAI's strict
+// subset forward strict:true verbatim with a Note under every policy —
+// the decision is not a loss, so the key is deliberately absent from
+// the default approvals: neither the default policy, strict defaults,
+// nor a negation changes the forwarding, and none of them may refuse.
 func TestDefaultPolicyApprovesStructuredOutputStrictness(t *testing.T) {
 	cfg, err := Parse([]string{
 		"-upstream", "https://api.openai.com",
@@ -167,8 +167,8 @@ func TestDefaultPolicyApprovesStructuredOutputStrictness(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
-	if !policy.Allows(transcode.FeatureStructuredOutputStrictness) {
-		t.Fatal("the CLI default policy must approve structured_output_strictness (non-OpenAI strict schemas downgrade to strict:false)")
+	if policy.Allows(transcode.FeatureStructuredOutputStrictness) {
+		t.Fatal("the CLI default policy must NOT approve structured_output_strictness (dialect-enforced strictness forwards verbatim with a Note, never a gated loss)")
 	}
 }
 

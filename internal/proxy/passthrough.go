@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/retry"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
 
 func (p *Proxy) servePassthrough(w http.ResponseWriter, r *http.Request, flightID uint64) {
@@ -65,6 +66,16 @@ func (p *Proxy) servePassthrough(w http.ResponseWriter, r *http.Request, flightI
 		r = r.WithContext(ctx)
 	} else if p.retryTracksAttempts {
 		r = r.WithContext(p.withRetryAttemptContext(r.Context(), &retryAttempt))
+	}
+
+	// Stamp the admission deadline instant on r.Context() unconditionally
+	// (entry + queue timeout): handler-phase reads share the anchor even
+	// when no queue exists on this path, so a trickling transcoded/native
+	// upload cannot pin the probe past the bound. The deadline context
+	// itself never travels on r (see serveLimited).
+	if p.timeout > 0 {
+		deadline := time.Now().Add(p.timeout)
+		r = r.WithContext(transcode.WithAdmissionDeadline(withAdmissionDeadline(r.Context(), deadline), deadline))
 	}
 
 	if p.globalLimiter != nil && !p.matcher.IsUnlimited(r.Method, r.URL.Path) {

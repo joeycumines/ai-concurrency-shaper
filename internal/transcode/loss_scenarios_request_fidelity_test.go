@@ -46,8 +46,11 @@ func lossScenariosRequestFidelity(t *testing.T) []lossScenario {
 			},
 		},
 		{
+			// Dialect-enforced strictness outside the subset forwards
+			// verbatim with a Note under every policy (never a loss),
+			// so this scenario is note-shaped: no permission granted.
 			key:  FeatureStructuredOutputStrictness,
-			perm: []Feature{FeatureStructuredOutputStrictness},
+			note: true,
 			run: func(policy LossPolicy) (ConversionReport, error) {
 				request := CanonicalRequest{
 					ClientModel: "m",

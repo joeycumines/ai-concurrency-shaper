@@ -3,6 +3,7 @@ package transcode
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -33,8 +34,12 @@ type schemaNode struct {
 	members  []schemaMember
 }
 
+// member resolves a member name to its LAST occurrence, matching the
+// map-decode semantics every downstream consumer sees: with duplicate
+// keys, the walkers reason about the member the upstream will read,
+// never a shadowed earlier one.
 func (n *schemaNode) member(name string) *schemaMember {
-	for i := range n.members {
+	for i := len(n.members) - 1; i >= 0; i-- {
 		if n.members[i].name == name {
 			return &n.members[i]
 		}
@@ -101,6 +106,37 @@ func schemaMemberContext(name string) schemaContext {
 	}
 }
 
+// maxSchemaNodes bounds the index readSchemaDocument builds: the index
+// grows with the document (a node and a location map per schema-shaped
+// value), so an unbounded walk would let a body-limit-sized schema
+// amplify many-fold in RAM inside a limiter slot. The bound applies
+// only to schemas that enter a walk at all (the enum/bounds rewrites
+// fast-path on an "enum"/number substring): within a walk it refuses
+// the rewrite (callers surface it as their local failure) instead of
+// allocating without limit; legitimate tool schemas sit orders of
+// magnitude below it, and a schema needing no rewrite never pays.
+const maxSchemaNodes = 200000
+
+// SchemaTooLargeError means a schema walk exceeded maxSchemaNodes. It
+// is a client-shaped resource refusal (the document is simply too
+// large to index), distinct from a proxy bug: native classification
+// maps it to a local 400 naming the size limit, never a bare 500.
+type SchemaTooLargeError struct {
+	Limit int
+}
+
+func (e *SchemaTooLargeError) Error() string {
+	return fmt.Sprintf("tool schema exceeds %d schema nodes", e.Limit)
+}
+
+// IsSchemaTooLarge reports whether err is a SchemaTooLargeError.
+func IsSchemaTooLarge(err error) (*SchemaTooLargeError, bool) {
+	if tooLarge, ok := errors.AsType[*SchemaTooLargeError](err); ok {
+		return tooLarge, true
+	}
+	return nil, false
+}
+
 func readSchemaDocument(raw json.RawMessage) (*schemaDocument, error) {
 	document := &schemaDocument{raw: raw, root: &schemaLocation{}}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -143,6 +179,9 @@ func (d *schemaDocument) readValue(decoder *json.Decoder, context schemaContext,
 	isSchema := context == schemaValue || context == schemaValueOrList
 	var node *schemaNode
 	if isSchema && (token == json.Delim('{') || token == true || token == false) {
+		if len(d.nodes) >= maxSchemaNodes {
+			return nil, &SchemaTooLargeError{Limit: maxSchemaNodes}
+		}
 		node = &schemaNode{location: location}
 		d.nodes = append(d.nodes, node)
 		location.node = node

@@ -50,6 +50,17 @@ func (p *Proxy) serveLimited(w http.ResponseWriter, r *http.Request, flightID ui
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, p.timeout)
 		defer cancel()
+		// The deadline bounds admission (slot waits + body inspection):
+		// it is deliberately NOT installed on r as a context, because
+		// r.Context() reaches the inner handler and the upstream
+		// request, where an expired queue deadline would be
+		// misclassified as a client cancellation. Only the deadline
+		// instant travels on r.Context() (a context value), so the
+		// handler-phase native body read shares this anchor via
+		// Proxy.readDeadlineContext instead of re-anchoring a fresh
+		// bound: queue wait + read together stay within one timeout.
+		deadline, _ := ctx.Deadline()
+		r = r.WithContext(transcode.WithAdmissionDeadline(withAdmissionDeadline(r.Context(), deadline), deadline))
 	}
 
 	// Reject a request the breaker would refuse before reading its body. The

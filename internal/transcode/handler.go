@@ -269,8 +269,23 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := h.readRequestBody(r)
+	body, err := h.readRequestBody(w, r)
 	if err != nil {
+		if errors.Is(err, errReadDeadlineExceeded) {
+			h.logRequestError(r, fmt.Errorf("[%s] %s", ProvenanceLocalRequestConversionError, err.Error()))
+			// Record the timeout fact BEFORE the error writer records its
+			// outcome (the sink is once-only): the proxy increments the
+			// timeout counter from it, exactly like an admission timeout.
+			h.recordOutcome(r, Outcome{
+				Provenance:    ProvenanceLocalRequestConversionError,
+				LocalFailure:  true,
+				QueueTimedOut: true,
+			})
+			h.writeLocalError(r, w,
+				http.StatusGatewayTimeout, "queue timeout",
+				ProvenanceLocalRequestConversionError)
+			return
+		}
 		if r.Context().Err() != nil && isContextCancellationError(err) {
 			h.recordOutcome(r, Outcome{Provenance: ProvenanceClientAbort, ClientAborted: true})
 			// A cancelled client context means the exchange is already over.
@@ -506,8 +521,6 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ProvenanceUpstreamBodyError)
 	}
 }
-
-// readRequestBody reads and bounds the client request body.
 
 func (h *TranscodeHandler) recordOutcome(r *http.Request, outcome Outcome) {
 	// Diagnostic tap: stash the outcome on the per-exchange flow capture.

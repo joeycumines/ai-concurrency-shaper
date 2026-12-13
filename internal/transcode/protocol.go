@@ -169,9 +169,11 @@ type ChatCapabilities struct {
 	// OpenAI-compatible endpoint rejects any request carrying such a bound.
 	Float64Bounds bool
 
-	// LargeToolEnums forwards Chat tool enums without applying the OpenAI
-	// single-enum size restriction. Enable it for an upstream that accepts
-	// the original schema; the loss policy only gates an actual rewrite.
+	// LargeToolEnums forwards tool enums without applying the OpenAI
+	// single-enum size restriction, on every transcoded target (Chat,
+	// Responses, Messages, Gemini, Interactions). Enable it for an
+	// upstream that accepts the original schema; the loss policy only
+	// gates an actual rewrite.
 	LargeToolEnums bool
 
 	// ExtendedStructuredOutputs preserves structured-output enforcement on
@@ -224,6 +226,18 @@ type ChatCapabilities struct {
 	// withdraws ImageInput renders the envelope even with this capability on.
 	ToolResultImages bool
 
+	// ToolResultContentDrop omits tool-result content entirely when
+	// rendering to a Chat upstream: tools messages keep their
+	// tool_call_id but carry no content member. Enable it only for an
+	// upstream that rejects non-empty tool output after an assistant
+	// tool_calls item in replayed history (observed against one gateway
+	// whose internal Responses-shaped validator faulted every non-empty
+	// output while accepting content-less tool messages). Off by
+	// default: tool content forwards byte-exact. When on, the omission
+	// is gated by the tool_result_content_dropped loss approval and
+	// recorded per exchange; the model does not see the result bytes.
+	ToolResultContentDrop bool
+
 	// MultiAgentPriming injects a bounded protocol reminder into the
 	// leading system turn for models not trained on the harness
 	// orchestration protocol (spawn_agent/wait_agent/close_agent
@@ -240,9 +254,10 @@ type ChatCapabilities struct {
 
 // enabledSchemaCapabilities renders the schema capabilities a route
 // granted, for the startup loss-profile line: " [capabilities:
-// large_tool_enums, extended_structured_outputs]", or "" when neither is
-// set. Naming them matters because a granted capability makes its loss
-// approval inert (no truncation, no strictness downgrade ever fires).
+// large_tool_enums, extended_structured_outputs,
+// tool_result_content_drop]", or "" when none is set. Naming them
+// matters because a granted capability makes its loss approval inert
+// (no truncation fires, and the strictness note is suppressed).
 func enabledSchemaCapabilities(c ChatCapabilities) string {
 	var names []string
 	if c.LargeToolEnums {
@@ -250,6 +265,9 @@ func enabledSchemaCapabilities(c ChatCapabilities) string {
 	}
 	if c.ExtendedStructuredOutputs {
 		names = append(names, "extended_structured_outputs")
+	}
+	if c.ToolResultContentDrop {
+		names = append(names, "tool_result_content_drop")
 	}
 	if len(names) == 0 {
 		return ""
