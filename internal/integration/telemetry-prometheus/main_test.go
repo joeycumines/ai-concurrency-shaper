@@ -256,6 +256,45 @@ func TestEnvelopeFamiliesScraped(t *testing.T) {
 	}
 }
 
+// TestAdmissionFamiliesScraped proves the live admission gauges and the
+// per-status request counter are exported.
+func TestAdmissionFamiliesScraped(t *testing.T) {
+	for _, expression := range []string{
+		`shaper_active`,
+		`shaper_queued`,
+		`shaper_retries_in_flight`,
+		`shaper_requests_total{status="2xx"}`,
+		`shaper_breaker_state`,
+	} {
+		waitForFamily(t, expression)
+	}
+}
+
+// TestEnvelopeMissFamilyScraped proves a record sealed for one upstream
+// account is dropped and counted by another mount.
+func TestEnvelopeMissFamilyScraped(t *testing.T) {
+	status, body := post(t, shaperURL+"/ref/v1/messages",
+		`{"model":"mref","max_tokens":64,"messages":[{"role":"user","content":"seal"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("sealing turn: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the sealing turn carried no envelope: %s", body)
+	}
+	status, body = post(t, shaperURL+"/g/v1/messages",
+		`{"model":"mg","max_tokens":64,"messages":[{"role":"user","content":"hi"},`+
+			`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"`+envelope+`"}]},`+
+			`{"role":"user","content":"again"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("foreign turn: %d %s", status, body)
+	}
+	// The handle is authentic (the same keyring verifies it) but the
+	// receiving mount has no store of its own, so the record cannot resolve:
+	// that is a named miss, never a restored artifact.
+	waitForFamily(t, `shaper_reasoning_envelope_misses_total{reason="reference_store_error"}`)
+}
+
 // TestPrometheusScrapesCleanly proves the scrape itself is error-free.
 func TestPrometheusScrapesCleanly(t *testing.T) {
 	if samples := waitForFamily(t, "scrape_samples_scraped"); len(samples) == 0 {
