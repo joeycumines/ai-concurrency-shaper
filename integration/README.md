@@ -71,6 +71,14 @@ keyfile rolls back to the previous keyring, an `exec:` key helper and a
 Kubernetes-style symlinked `file:` source serve envelopes, and a request
 already in flight when the keyring rotates finishes on its pinned snapshot.
 
+### Upstream chat replay (`integration/upstream-chat-replay.compose.yaml`)
+
+One shaper mount per replay mode (`off`, `reasoning_content`, `reasoning`, `reasoning_details`, `google_extra_content`) serves all four client dialects toward a scripted chat upstream the driver hosts. Each mode restores exactly its own provider member and `off` restores none; a streamed turn is covered for every record family; and a second mount with the same mode but another upstream proves the three-axis scope - a record from one backend is dropped by the other and still restores at home.
+
+### Live Prometheus telemetry (`integration/telemetry-prometheus.compose.yaml`)
+
+A real Prometheus v3 scrapes the shaper's `/metrics` every second over the compose network, and the driver queries it through the HTTP API. The target must be up, and envelope operations (with exact labels), bytes, a MAC-mismatch rejection, a successful keyring reload, reference-store operations and gauges, principal rejections, continuation hops, JWKS refreshes, signature-store operations, native scrubs, and upstream transformation reports must all appear as real series. It found two metric-wiring defects the in-process tests could not: a server collector created after the stores, and an unwired continuation observer.
+
 ### Why `amp` is not a harness target
 
 `amp` (`@ampcode/cli`) requires `amp login` and routes custom-URL requests from Amp's cloud servers rather than the local container, so it cannot run inside `networks: default: internal: true`.
