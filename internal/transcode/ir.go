@@ -324,7 +324,7 @@ type ExchangeContext struct {
 	Capabilities ChatCapabilities
 
 	// Request-derived state required to reconstruct the client response
-	// envelope. A stateless convertResponse(body) cannot faithfully construct
+	// envelope. A stateless conversion of the body alone cannot faithfully construct
 	// a Responses response.
 	OriginalResponsesRequest *ResponsesRequestEcho
 	OriginalMessagesRequest  *MessagesRequestContext

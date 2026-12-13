@@ -26,7 +26,8 @@ type byokToolTarget struct {
 	// in per field name so any CLI's shell tool shape is satisfied.
 	args map[string]any
 	// expectReasoning scripts a reasoning-bearing reply and asserts the CLI
-	// replays it on its next upstream request.
+	// echoes it on its next upstream request (this mount is a native chat
+	// route, so it proves the CLI's own echo, not the replay flag).
 	expectReasoning bool
 }
 
@@ -167,7 +168,8 @@ func TestBYOKToolLoop(t *testing.T) {
 					if err != nil {
 						t.Fatalf("decode recorded request body: %v", err)
 					}
-					if strings.Contains(string(body), `"reasoning_content"`) {
+					if strings.Contains(string(body), `"reasoning_content"`) &&
+						strings.Contains(string(body), "hidden reasoning") {
 						replayed = true
 						break
 					}

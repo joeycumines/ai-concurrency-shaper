@@ -328,23 +328,27 @@ func (h *TranscodeHandler) storeGeminiCallSignatures(context *ExchangeContext, r
 	}
 }
 
-// convertResponse decodes the upstream JSON response into the canonical IR
-// and renders the client response envelope. The output dialect is determined
-// by the CLIENT protocol, never by the upstream protocol.
-// decodeUpstreamResponse decodes a reply of the mapping's upstream dialect.
+// decodeUpstreamResponse decodes a reply of the mapping's upstream dialect
+// into the canonical IR. The output dialect is determined by the CLIENT
+// protocol, never by the upstream protocol.
 func (h *TranscodeHandler) decodeUpstreamResponse(body []byte, context *ExchangeContext) (CanonicalResponse, ConversionReport, error) {
 	switch upstream := h.cfg.Mapping.UpstreamProtocol; upstream {
 	case UpstreamChatCompletions:
-		facts, factsErr := chatReplayFacts(body)
-		if factsErr != nil {
-			return CanonicalResponse{}, ConversionReport{}, factsErr
-		}
 		response, report, err := DecodeChatResponseWithPolicy(body, context.Capabilities, context.LossPolicy, context.ToolNames)
 		if err != nil {
 			return response, report, err
 		}
-		if err := sealChatReasoning(&response, facts, context, &report); err != nil {
-			return CanonicalResponse{}, report, err
+		// The replay facts decode the message members the strict decoder maps
+		// for display; they are only needed when a mode or an extension is in
+		// play.
+		facts, factsErr := chatReplayFacts(body)
+		if factsErr != nil {
+			return CanonicalResponse{}, ConversionReport{}, factsErr
+		}
+		if context.chatReplayMode() != "" {
+			if err := sealChatReasoning(&response, facts, context, &report); err != nil {
+				return CanonicalResponse{}, report, err
+			}
 		}
 		if err := noteUpstreamTransformations(context, &report, TransformationDialectChat,
 			"input_transformations", facts.InputTransformations); err != nil {

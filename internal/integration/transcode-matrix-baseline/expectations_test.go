@@ -188,8 +188,12 @@ var expectationOverrides = map[expectationKey]outcome{
 	// The streamed reasoning item reaches the strict upstream without its
 	// paired item: the streaming restore does not yet re-apply paired ids.
 	{scenario: S3, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t2", stream: true}: {status: 400},
-	// Pruning the older thinking run invalidates the newer signature,
-	// which the strict upstream refuses (the recorded prune trade-off).
+	// Newly pinned from an observed run: the strict upstream refused the
+	// replayed thinking block ("bound to a different conversation") after the
+	// older thinking run was pruned, which changes the prefix its signature
+	// binds. The pin records the status only, so it cannot by itself
+	// distinguish an upstream refusal from a proxy-generated 400, though the
+	// observed body was the upstream's own error.
 	{scenario: S3, cell: "gemini->messages", profile: "anthropic-fable-strict@t2", stream: true}: {status: 400},
 }
 

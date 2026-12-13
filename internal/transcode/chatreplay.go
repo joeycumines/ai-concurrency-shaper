@@ -18,7 +18,6 @@ import (
 type ChatReplayFacts struct {
 	ReasoningText string
 	SourceField   string
-	NextCallID    string
 	// ReasoningDetails is the canonical structured reasoning array.
 	ReasoningDetails []byte
 	// ExtraContentMessage is the message-level Gemini-compat signature.
@@ -67,9 +66,6 @@ func chatReplayFacts(body []byte) (ChatReplayFacts, error) {
 			facts.ExtraContentMessage = googleThoughtSignature(message.ExtraContent)
 		}
 		for _, call := range message.ToolCalls {
-			if call.ID != nil {
-				facts.NextCallID = *call.ID
-			}
 			if len(call.ExtraContent) == 0 || call.ID == nil {
 				continue
 			}
@@ -105,7 +101,6 @@ func sealChatReasoning(
 		if err != nil {
 			return err
 		}
-		unit.Anchor.NextCallID = facts.NextCallID
 		token, ok := context.sealReasoningUnits(nil, unit)
 		if !ok {
 			return report.Lose(context.lossPolicy(), FeatureAuthenticatedThinking, "choices[].message.reasoning_details",
@@ -134,7 +129,6 @@ func sealChatReasoning(
 	if err != nil {
 		return err
 	}
-	unit.Anchor.NextCallID = facts.NextCallID
 	token, ok := context.sealReasoningUnits(nil, unit)
 	if !ok {
 		return report.Lose(

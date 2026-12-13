@@ -55,7 +55,7 @@ type ResponseEnvelope = openairesponses.Response
 
 // ResponsesRequestEcho captures request-derived state required to
 // reconstruct the client Responses response envelope. A stateless
-// convertResponse(body) cannot faithfully construct a Responses response;
+// A conversion of the body alone cannot faithfully construct a Responses response;
 // the exchange context carries the original request so the envelope can be
 // rebuilt.
 //

@@ -46,7 +46,6 @@ func TestMain(m *testing.M) {
 	// The JWKS binds first: the shaper starts once the driver is healthy, and
 	// its health endpoint only exists with the upstream listener below.
 	stopJWKS := startJWKS()
-	defer stopJWKS()
 	listener, err := net.Listen("tcp", upstreamAddr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", upstreamAddr, err)
@@ -57,7 +56,6 @@ func TestMain(m *testing.M) {
 			log.Printf("scripted upstream: %v", err)
 		}
 	}()
-	defer server.Close()
 	if err := runHarnessctl("wait",
 		"-metrics", "http://shaper:9090/metrics",
 		"-http", prometheusURL+"/-/ready",
@@ -65,7 +63,10 @@ func TestMain(m *testing.M) {
 	); err != nil {
 		log.Fatalf("wait for dependencies: %v", err)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	_ = server.Close()
+	stopJWKS()
+	os.Exit(code)
 }
 
 // runHarnessctl executes the driver helper.
@@ -83,7 +84,6 @@ func runHarnessctl(args ...string) error {
 // produces envelope records.
 type scriptedUpstream struct {
 	mu        sync.Mutex
-	requests  int
 	continued bool
 }
 
@@ -96,7 +96,6 @@ func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = io.ReadAll(r.Body)
 	u.mu.Lock()
-	u.requests++
 	hop := ""
 	if strings.HasPrefix(r.URL.Path, "/g/") {
 		// The first Gemini hop asks for one more; the next one does not.
@@ -298,12 +297,13 @@ func TestPrincipalRejectionFamilyScraped(t *testing.T) {
 // TestContinuationHopFamilyScraped proves the hop metric reaches Prometheus
 // through a Gemini upstream that asks for one more hop.
 func TestContinuationHopFamilyScraped(t *testing.T) {
+	scripted.resetContinuation()
 	status, body := post(t, shaperURL+"/g/v1/messages",
 		`{"model":"mg","max_tokens":64,"messages":[{"role":"user","content":"continue"}]}`)
 	if status != http.StatusOK {
 		t.Fatalf("continuation turn: %d %s", status, body)
 	}
-	waitForFamily(t, `shaper_continuation_hops_total{outcome="completed"}`)
+	waitForFamily(t, `shaper_continuation_hops_total{dialect="gemini",outcome="completed"}`)
 }
 
 // startJWKS serves a static JWKS over HTTPS with the suite CA's certificate so
@@ -383,4 +383,11 @@ func TestInputTransformationsFamilyScraped(t *testing.T) {
 		t.Fatalf("transformation turn: %d %s", status, body)
 	}
 	waitForFamily(t, `shaper_upstream_reasoning_transformations_total{dialect="chat"}`)
+}
+
+// resetContinuation lets a test own the one scripted hop.
+func (u *scriptedUpstream) resetContinuation() {
+	u.mu.Lock()
+	u.continued = false
+	u.mu.Unlock()
 }

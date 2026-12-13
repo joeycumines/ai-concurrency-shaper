@@ -26,9 +26,6 @@ type chatResponseShadow struct {
 	SystemFingerprint *string            `json:"system_fingerprint,omitempty"`
 	Choices           []chatChoiceShadow `json:"choices"`
 	Usage             *chatUsageShadow   `json:"usage,omitempty"`
-	// InputTransformations is the upstream's envelope extension reporting
-	// what it changed about replayed input; parsed tolerantly.
-	InputTransformations json.RawMessage `json:"input_transformations,omitempty"`
 
 	// Opaque provider-extension fields present on real chat responses
 	// (e.g. the yolo gateway's prompt_token_ids/prompt_text): decoded so

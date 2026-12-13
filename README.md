@@ -1579,14 +1579,14 @@ An OpenAI-compatible chat upstream attaches its reasoning out of band (`reasonin
 |------|----------|----------|
 | `off` | nothing - no non-standard field is ever emitted (strict OpenAI/Groq-safe) | - |
 | `reasoning_content`, `reasoning` | the assistant reasoning text per turn | the same text in the member the mode names |
-| `reasoning_details` | the structured array, merged by index across stream fragments (a shared index must agree on its identity; text, summary and data concatenate; signature, id and format take the last non-empty value) | the merged array in ascending index order |
+| `reasoning_details` | the structured array, merged by index across stream fragments (a shared index must agree on type, id and format - disagreement is a stream error; text, summary and data concatenate; signature takes the last non-empty value; other members keep the first) | the merged array in ascending index order |
 | `google_extra_content` | Gemini-compat thought signatures on the message and on each tool call | the same members, with call signatures also retained in the Gemini signature store |
 
-Every mode but `google_extra_content` needs envelopes. Records are sealed under the mapping's three-axis scope, so switching between chat backends (or between a chat backend and another upstream) omits foreign records cleanly. When the target is Gemini-compat and a call signature is missing, the proxy consults the signature store and then sends the documented placeholder (`-transcode-gemini-signature-placeholder`), recording the loss. A `llama-server` `deepseek-legacy` reply that repeats its reasoning inside a leading think span has that span stripped with a `chat_think_tag_duplicate` note.
+The text and details modes need envelopes; `google_extra_content` also seals its carriers, but can run keyless through the signature store. Records are sealed under the mapping's three-axis scope, so switching between chat backends (or between a chat backend and another upstream) omits foreign records cleanly. When the target is Gemini-compat and a call signature is missing, the proxy consults the signature store and then sends the documented placeholder (`-transcode-gemini-signature-placeholder`), recording the loss. A `llama-server` `deepseek-legacy` reply that repeats its reasoning inside a leading think span has that span stripped with a `chat_think_tag_duplicate` note.
 
 ### Upstream continuation (-transcode-gemini-auto-continue)
 
-A Gemini or Interactions upstream can end a turn with a continuation handle instead of a final answer (`requires_continuation`, `TOO_MANY_TOOL_CALLS`, or a candidate `continuationToken`). A client of the same family receives the handle unchanged and can continue itself; a Messages, Responses, or Chat client has no way to express it and is refused with a typed error.
+A Gemini or Interactions upstream can end a turn with a continuation handle instead of a final answer (`requires_continuation`, `TOO_MANY_TOOL_CALLS`, or a candidate `continuationToken`). A client of the same family receives the handle unchanged and can continue itself; a Messages or Responses client has no way to express it and is refused with a typed error.
 
 With `-transcode-gemini-auto-continue` (provider scope) the proxy follows the handle itself, inside the same admitted slot and through one converter state: each hop re-renders the retained request, re-authenticates through the same auth policy, and closes the previous body first. The client receives one coherent response whose indices stay monotonic, whose prompt usage comes from the first hop, and whose generated usage is summed. `-transcode-gemini-max-continuations` bounds the hops (default 8, `0` selects the default); for a client that cannot carry the still-open handle the bound surfaces as the same typed refusal. `shaper_continuation_hops_total{provider,dialect,outcome}` counts each hop.
 
@@ -1599,6 +1599,7 @@ Every provider exports its own series on the `/metrics` endpoint (`-metrics-bind
 | `shaper_active`, `shaper_queued`, `shaper_oldest_queued_seconds`, `shaper_retries_in_flight` | live admission state |
 | `shaper_clean_proxied_total`, `shaper_clean_passthrough_total`, `shaper_aborted_total`, `shaper_circuit_rejected_total`, `shaper_queue_rejected_total` | exchange outcomes |
 | `shaper_requests_total{status}`, `shaper_breaker_state` | HTTP status buckets, and the breaker (0 closed / 1 half-open / 2 open) |
+| `shaper_route_queued`, `shaper_route_oldest_queued_seconds` | per-route waiters and oldest waiter age, with `method`/`path` labels |
 | `shaper_reasoning_envelope_operations_total{op,outcome}` | envelope seal/open outcomes |
 | `shaper_reasoning_envelope_misses_total{reason}`, `shaper_reasoning_envelope_rejections_total{reason}` | dropped and refused envelopes by cause |
 | `shaper_reasoning_envelope_bytes_{bucket,sum,count}{op}` | envelope size histogram |
@@ -1608,9 +1609,9 @@ Every provider exports its own series on the `/metrics` endpoint (`-metrics-bind
 | `shaper_gemini_signature_store_operations_total{op,outcome}` | signature-store operations |
 | `shaper_continuation_hops_total{dialect,outcome}` | continuation hops |
 
-The server-scope families are `shaper_principal_jwks_refresh_total{scope,result}`, `shaper_envelope_keyring_reload_total{result}`, `shaper_reasoning_reference_store_operations_total{scope,backend,op,outcome}`, and the reference-store gauges (`..._entries`, `..._bytes`, `..._evictions_total`, and `..._connections{state}` for a pooled backend). The TUI's Summary shows the exchange outcomes plus envelope operations, rejections, and keyring reloads; Reset Stats zeroes the provider and server collectors together.
+The server-scope families are `shaper_principal_jwks_refresh_total{scope,result}`, `shaper_envelope_keyring_reload_total{result}`, `shaper_reasoning_reference_store_operations_total{scope,backend,op,outcome}`, and the reference-store gauges: `..._entries`, `..._bytes`, and `..._evictions_total` for a memory backend, and `..._connections{state}` for a pooled one. The TUI's Summary shows the exchange outcomes plus envelope operations, rejections, and keyring reloads; Reset Stats zeroes the provider and server collectors together.
 
-`integration/telemetry-prometheus.compose.yaml` runs a real Prometheus against a shaper and queries it through the HTTP API, asserting each family with exact labels as an operator would see it.
+`integration/telemetry-prometheus.compose.yaml` runs a real Prometheus against a shaper and queries it through the HTTP API: the envelope operation and rejection, reference-store, principal, JWKS, signature-store, native-scrub, and transformation series are asserted with exact labels, and the remaining families are checked by presence.
 
 ### `count_tokens` against a chat-only upstream
 

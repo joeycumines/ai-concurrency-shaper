@@ -1,7 +1,8 @@
 package tui
 
 // The Network view is a projection of the journal: every recorded exchange
-// appears once, in recording order, with the journal's own method and path.
+// appears exactly once, in recording order, on its own row carrying the
+// journal entry's method and status.
 
 import (
 	"net/http"
@@ -12,8 +13,8 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/journal"
 )
 
-// TestNetworkViewAlignsWithJournal proves the rendered Network rows carry
-// exactly the journal's exchanges, in order.
+// TestNetworkViewAlignsWithJournal proves each journal exchange owns one
+// rendered row with its own method and status, in recording order.
 func TestNetworkViewAlignsWithJournal(t *testing.T) {
 	m := NewModelForProviders([]ProviderMeta{{Concurrency: 4}})
 	m.width = 120
@@ -21,21 +22,17 @@ func TestNetworkViewAlignsWithJournal(t *testing.T) {
 	m.tab = tabNetwork
 	m.journal = journal.New(8, 1024)
 	now := time.Now()
-	entries := []struct {
-		method string
-		path   string
-		status int
-	}{
-		{http.MethodGet, "/health", http.StatusOK},
-		{http.MethodPost, "/v1/messages", http.StatusTooManyRequests},
-		{http.MethodPost, "/v1/responses", http.StatusInternalServerError},
+	want := []struct{ name, method, status string }{
+		{"health", http.MethodGet, "200"},
+		{"messages", http.MethodPost, "429"},
+		{"responses", http.MethodPost, "500"},
 	}
-	for i, entry := range entries {
+	for i, entry := range want {
 		m.journal.Record(&journal.Entry{
 			ID:         uint64(i + 1),
 			Method:     entry.method,
-			URL:        mustParseURL("https://upstream.example" + entry.path),
-			StatusCode: entry.status,
+			URL:        mustParseURL("https://upstream.example/v1/" + entry.name),
+			StatusCode: map[string]int{"200": http.StatusOK, "429": http.StatusTooManyRequests, "500": http.StatusInternalServerError}[entry.status],
 			Timing: journal.Timing{
 				QueueStart: now, QueueEnd: now,
 				ResponseHeaders: now.Add(time.Millisecond), ResponseComplete: now.Add(2 * time.Millisecond),
@@ -45,22 +42,23 @@ func TestNetworkViewAlignsWithJournal(t *testing.T) {
 	m.networkFiltered = m.computeVisibleNetworkEntries()
 
 	rendered := stripANSI(m.renderContentWithScrollbar())
-	// One row per exchange, in order, naming the path's last segment with the
-	// journal's method and status.
-	last := -1
-	for _, want := range []struct{ name, method, status string }{
-		{"health", http.MethodGet, "200"},
-		{"messages", http.MethodPost, "429"},
-		{"responses", http.MethodPost, "500"},
-	} {
-		position := strings.Index(rendered, want.name)
-		if position < 0 || position < last {
-			t.Fatalf("journal entry %s %s is missing or out of order in the Network view:\n%s", want.method, want.name, rendered)
+	// Rows share one line: each name is followed, within its own fixed-width
+	// columns, by its method and status, and the names appear in order.
+	position := 0
+	for _, expected := range want {
+		offset := strings.Index(rendered[position:], expected.name)
+		if offset < 0 {
+			t.Fatalf("%s is missing after offset %d:\n%s", expected.name, position, rendered)
 		}
-		row := rendered[position:]
-		if !strings.Contains(row[:min(len(row), 80)], want.method) || !strings.Contains(row[:min(len(row), 80)], want.status) {
-			t.Fatalf("row for %s does not carry %s %s:\n%s", want.name, want.method, want.status, row[:min(len(row), 120)])
+		start := position + offset
+		window := rendered[start:]
+		if len(window) > 40 {
+			window = window[:40]
 		}
-		last = position
+		if !strings.Contains(window, expected.method) || !strings.Contains(window, expected.status) {
+			t.Fatalf("row for %s does not carry %s %s within its columns: %q",
+				expected.name, expected.method, expected.status, window)
+		}
+		position = start + len(expected.name)
 	}
 }

@@ -215,7 +215,7 @@ func (h *TranscodeHandler) convertRequest(
 			}
 		}
 		// The retained chain must include the reconstructed history, so the
-		// record call in convertResponse stores the post-merge turns.
+		// record call in the response conversion stores the post-merge turns.
 		context.RequestTurns = inheritedTurns(result)
 
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
