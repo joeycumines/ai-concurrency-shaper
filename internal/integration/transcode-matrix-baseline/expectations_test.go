@@ -188,6 +188,9 @@ var expectationOverrides = map[expectationKey]outcome{
 	// The streamed reasoning item reaches the strict upstream without its
 	// paired item: the streaming restore does not yet re-apply paired ids.
 	{scenario: S3, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t2", stream: true}: {status: 400},
+	// Pruning the older thinking run invalidates the newer signature,
+	// which the strict upstream refuses (the recorded prune trade-off).
+	{scenario: S3, cell: "gemini->messages", profile: "anthropic-fable-strict@t2", stream: true}: {status: 400},
 }
 
 // scenarioDefaults is each scenario's default expected outcome.
