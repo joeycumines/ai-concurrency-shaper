@@ -557,6 +557,9 @@ first marker to set the server default.
 | `-transcode-anthropic-thinking-cascade` | provider | `prune-prefix` | Thinking-run gap repair for a Messages upstream: `prune-prefix` keeps the newest contiguous run, `drop-all` drops every thinking block, `none` leaves the gap |
 | `-transcode-responses-reasoning-id-policy` | provider | `preserve` | `omit` drops the `id` of a replayed Responses reasoning item while keeping its `encrypted_content` |
 | `-transcode-responses-include-encrypted-reasoning` | provider | `true` | Add `include:["reasoning.encrypted_content"]` to a Responses request when envelopes are enabled. OpenAI and Azure (updated Dec 3, 2026) return encrypted reasoning by default in stateless mode, while Meta Model API and some compatible endpoints still require the include member, so it is sent unless disabled |
+| `-transcode-chat-reasoning-replay` | provider | `off` | Replay provider reasoning to a chat upstream: `off`, `reasoning_content`, `reasoning`, `reasoning_details`, or `google_extra_content`. `off` emits no non-standard field; every other mode restores only its own member |
+| `-transcode-gemini-auto-continue` | provider | `false` | Follow a Gemini/Interactions upstream's continuation hops automatically, merging them into one client response inside one admitted slot |
+| `-transcode-gemini-max-continuations` | provider | `8` | Maximum continuation hops per exchange when auto-continue is enabled (0 selects the default) |
 | `-transcode-anthropic-ping-interval` | provider | `0` | Emit Anthropic `event: ping` keepalives at this interval on converted Messages streams, between `message_start` and the terminal event (`0` disables) |
 | `-transcode-max-request-mb` | provider | `10` | Max unmarshaled request body size (MB) for transcoding |
 | `-transcode-max-response-mb` | provider | `10` | Max unmarshaled non-streaming response body size (MB) for transcoding |
