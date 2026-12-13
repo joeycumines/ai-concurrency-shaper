@@ -240,6 +240,18 @@ Other deliberate boundaries:
 
 A provider's upstream connections can be dialed through a [sesame RemoteControl.NetConn](https://github.com/joeycumines/sesame) target: a gRPC service that dials connections on the client's behalf and streams them back, optionally terminating upstream TLS and traversing egress proxies ahead of the dial. The shaper supports both roles: **client flags** (`-rc-*`, provider scope) configure how a provider dials through an RC server, and **server flags** (`-rc-server-*`, server scope) let the binary itself act as an RC target.
 
+#### Provider flags (`-sesame-*`, `-transport`, per-provider)
+
+| Flag | Description |
+|------|-------------|
+| `-transport` | Upstream transport mode: `direct` or `sesame` (default: direct unless an RC dial target, `-rc-server`, or `-sesame-endpoint` is configured) |
+| `-sesame-endpoint` | Sesame endpoint to dial through (`host[:port]` or `http(s)://host[:port]`; a bracketed IPv6 host is accepted) |
+| `-sesame-token-env` | Environment variable name providing the sesame endpoint bearer token (requires a TLS sesame channel) |
+| `-sesame-ca-cert` | CA certificate for sesame endpoint mTLS verification (`file:PATH`, `base64:DATA`, or a bare path) |
+| `-sesame-client-cert` | Client certificate for sesame endpoint mTLS |
+| `-sesame-client-key` | Client private key for sesame endpoint mTLS |
+| `-sesame-server-name` | TLS SNI override for the sesame endpoint channel |
+
 #### Provider flags (`-rc-*`, per-provider)
 
 | Flag | Description |
@@ -523,6 +535,17 @@ first marker to set the server default.
 | `-transcode-envelope-max-count` | server (provider override) | `256` | Maximum proxy envelope tokens inspected per request |
 | `-transcode-envelope-max-artifact-bytes` | server (provider override) | `1048576` | Maximum decoded payload of one sealed artifact; a larger artifact is lost observably as `size_limit_exceeded` |
 | `-transcode-envelope-max-request-bytes` | server (provider override) | `8388608` | Maximum decoded envelope bytes per request; a breach is a `413` |
+| `-transcode-envelope-mode` | server (provider override) | `inline` | Envelope transport: `inline`, `reference`, or `hybrid` (the last two require `-transcode-envelope-store`) |
+| `-transcode-envelope-store` | server (provider override) | _(empty)_ | Reference store: `memory`, `redis://host:port[/db]`, or `rediss://host:port[/db]` (empty disables storing; required by reference/hybrid mode) |
+| `-transcode-envelope-store-auth` | server (provider override) | _(unset)_ | Store credential source: `env:VAR`, `file:PATH`, or `exec:["/abs/cmd",...]` |
+| `-transcode-envelope-store-user` | server (provider override) | _(unset)_ | Store ACL user (`AUTH <user> <pass>`); empty sends the single-argument `AUTH` |
+| `-transcode-envelope-store-ca` | server (provider override) | _(system roots)_ | TLS CA for a `rediss://` store: `file:PATH` or `base64:VALUE` |
+| `-transcode-envelope-store-cert` | server (provider override) | _(unset)_ | TLS client certificate for a `rediss://` store |
+| `-transcode-envelope-store-key` | server (provider override) | _(unset)_ | TLS client key for a `rediss://` store |
+| `-transcode-envelope-store-capacity` | server (provider override) | `4096` | Memory store: max retained records |
+| `-transcode-envelope-store-max-bytes` | server (provider override) | `67108864` | Memory store: max retained bytes |
+| `-transcode-envelope-store-ttl` | server (provider override) | `2h` | Reference record TTL |
+| `-transcode-envelope-store-timeout` | server (provider override) | `2s` | Per-operation store timeout |
 | `-transcode-envelope-bind-prefix` | server (provider override) | `false` | Bind each envelope to the visible history preceding it, so a replay against altered history is lost as `prefix_mismatch` |
 | `-transcode-envelope-account-domain` | provider | _(derived)_ | Explicit account-domain override; empty derives it from the upstream target and credential source, so path-scoped tenants such as Vertex projects never collide |
 | `-transcode-reasoning-group` | provider | _(empty)_ | Target-compatibility group shared by models known to run on the same backend (`[A-Za-z0-9._-]{1,128}`); also settable per model with the `;reasoning_group=` table fact |
