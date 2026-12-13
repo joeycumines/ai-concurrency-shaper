@@ -586,3 +586,29 @@ func TestInteractionsChatReasoningDetailsStream(t *testing.T) {
 		t.Fatalf("the streamed details were not restored: %.800s", sent)
 	}
 }
+
+// TestResponsesChatReasoningDetailsStream is the Responses-client mirror of the
+// streamed details case.
+func TestResponsesChatReasoningDetailsStream(t *testing.T) {
+	base := "http://shaper:8080/replay-details"
+	status, body := post(t, base+"/v1/responses",
+		`{"model":"m","input":"hi","stream":true}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the streamed turn sealed no envelope: %s", body)
+	}
+	replay := `{"model":"m","input":[` +
+		`{"type":"message","role":"user","content":"hi"},` +
+		`{"type":"reasoning","summary":[],"encrypted_content":"` + envelope + `"},` +
+		`{"type":"message","role":"user","content":"again"}]}`
+	status, body = post(t, base+"/v1/responses", replay)
+	if status != http.StatusOK {
+		t.Fatalf("turn 2: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-details/v1/chat/completions"); !strings.Contains(sent, `"reasoning_details":[`) {
+		t.Fatalf("the streamed details were not restored: %.800s", sent)
+	}
+}
