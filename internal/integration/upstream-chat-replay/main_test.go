@@ -765,3 +765,28 @@ func TestInteractionsChatExtraContentStream(t *testing.T) {
 		t.Fatalf("the streamed signature was not restored: %.800s", sent)
 	}
 }
+
+// TestResponsesChatExtraContentStream is the Responses-client mirror of the
+// streamed signature case.
+func TestResponsesChatExtraContentStream(t *testing.T) {
+	base := "http://shaper:8080/replay-extra"
+	status, body := post(t, base+"/v1/responses", `{"model":"m","input":"hi","stream":true}`)
+	if status != http.StatusOK {
+		t.Fatalf("turn 1: %d %s", status, body)
+	}
+	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
+	if envelope == "" {
+		t.Fatalf("the streamed turn sealed no envelope: %s", body)
+	}
+	replay := `{"model":"m","input":[` +
+		`{"type":"message","role":"user","content":"hi"},` +
+		`{"type":"reasoning","summary":[],"encrypted_content":"` + envelope + `"},` +
+		`{"type":"message","role":"user","content":"again"}]}`
+	status, body = post(t, base+"/v1/responses", replay)
+	if status != http.StatusOK {
+		t.Fatalf("turn 2: %d %s", status, body)
+	}
+	if sent := scripted.last("/replay-extra/v1/chat/completions"); !strings.Contains(sent, `"thought_signature":"opaque-thought"`) {
+		t.Fatalf("the streamed signature was not restored: %.800s", sent)
+	}
+}
