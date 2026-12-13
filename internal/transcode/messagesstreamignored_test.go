@@ -60,13 +60,11 @@ func ignoredAnthropicBlockCases() []ignoredAnthropicBlockCase {
 			`{"type":"signature_delta","signature":"opaque signature"}`,
 		}, FeatureAuthenticatedThinking},
 		{"redacted thinking", `{"type":"redacted_thinking","data":"opaque encrypted data"}`, nil, FeatureAuthenticatedThinking},
-		{"server tool use", `{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{}}`, arguments, FeatureAnthropicServerTools},
-		{"MCP tool use", `{"type":"mcp_tool_use","id":"mcp_1","server_name":"calendar","name":"search","input":{}}`, arguments, FeatureAnthropicServerTools},
-		{"web search result", `{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[]}`, nil, FeatureAnthropicServerTools},
-		{"MCP tool result", `{"type":"mcp_tool_result","tool_use_id":"mcp_1","content":[]}`, nil, FeatureAnthropicServerTools},
-		{"code execution", `{"type":"code_execution","id":"srv_1","name":"python","input":{}}`, arguments, FeatureAnthropicServerTools},
-		{"code execution result", `{"type":"code_execution_tool_result","tool_use_id":"srv_1","content":{"type":"code_execution_result","stdout":"","stderr":"","return_code":0,"content":[]}}`, nil, FeatureAnthropicServerTools},
-		{"container upload", `{"type":"container_upload","file_id":"file_1"}`, nil, FeatureAnthropicServerTools},
+		{"server tool use", `{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{}}`, arguments, FeatureAnthropicServerToolOutput},
+		{"web search result", `{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[]}`, nil, FeatureAnthropicServerToolOutput},
+		{"code execution", `{"type":"code_execution","id":"srv_1","name":"python","input":{}}`, arguments, FeatureAnthropicServerToolOutput},
+		{"code execution result", `{"type":"code_execution_tool_result","tool_use_id":"srv_1","content":{"type":"code_execution_result","stdout":"","stderr":"","return_code":0,"content":[]}}`, nil, FeatureAnthropicServerToolOutput},
+		{"container upload", `{"type":"container_upload","file_id":"file_1"}`, nil, FeatureAnthropicServerToolOutput},
 		{"MCP listing", anthropicListingBlockJSON, nil, FeatureAnthropicToolChanges},
 	}
 }
@@ -74,7 +72,7 @@ func ignoredAnthropicBlockCases() []ignoredAnthropicBlockCase {
 func TestAnthropicIgnoredBlocksKeepValidStreams(t *testing.T) {
 	for _, test := range ignoredAnthropicBlockCases() {
 		t.Run(test.name, func(t *testing.T) {
-			c := ignoredAnthropicConverter(FeatureAuthenticatedThinking, FeatureAnthropicServerTools)
+			c := ignoredAnthropicConverter(FeatureAuthenticatedThinking, FeatureAnthropicServerToolOutput)
 			frames := []SSEEvent{ignoredAnthropicStart()}
 			// Two occurrences prove both that indices remain distinct and that
 			// the shared report decision is still emitted once per stream.
@@ -168,7 +166,7 @@ func TestAnthropicIgnoredBlocksValidateLifecycle(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					frames := append([]SSEEvent{ignoredAnthropicStart()}, middle...)
 					frames = append(frames, ignoredAnthropicTerminal()...)
-					assertIgnoredAnthropicFailure(t, ignoredAnthropicConverter(FeatureAuthenticatedThinking, FeatureAnthropicServerTools), frames)
+					assertIgnoredAnthropicFailure(t, ignoredAnthropicConverter(FeatureAuthenticatedThinking, FeatureAnthropicServerToolOutput), frames)
 				})
 			}
 		})
@@ -187,7 +185,7 @@ func TestAnthropicIgnoredDeltasRequireTheirOwnPayload(t *testing.T) {
 		{"unknown delta type", `{"type":"thinking","thinking":"","signature":""}`, `{"type":"unknown_delta"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assertIgnoredAnthropicFailure(t, ignoredAnthropicConverter(FeatureAuthenticatedThinking, FeatureAnthropicServerTools), []SSEEvent{
+			assertIgnoredAnthropicFailure(t, ignoredAnthropicConverter(FeatureAuthenticatedThinking, FeatureAnthropicServerToolOutput), []SSEEvent{
 				ignoredAnthropicStart(), ignoredAnthropicBlockStart(0, test.block), ignoredAnthropicBlockDelta(0, test.delta),
 			})
 		})

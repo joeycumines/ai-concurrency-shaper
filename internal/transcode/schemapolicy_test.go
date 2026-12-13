@@ -95,6 +95,14 @@ func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 			name:   "recursive root ref",
 			schema: `{"type":"object","properties":{"child":{"type":"array","items":{"$ref":"#"}}},"required":["child"],"additionalProperties":false}`,
 		},
+		{
+			name:   "numeric bound past float64 range",
+			schema: `{"type":"object","properties":{"v":{"type":"number","maximum":1e400}},"required":["v"],"additionalProperties":false}`,
+		},
+		{
+			name:   "integral number past float64 range",
+			schema: `{"type":"object","properties":{"v":{"type":"integer","const":1e400}},"required":["v"],"additionalProperties":false}`,
+		},
 	}
 
 	for _, tc := range compatible {
@@ -365,6 +373,36 @@ func TestOpenAIStrictSchemaCompatible(t *testing.T) {
 			name:        "negative minItems",
 			schema:      `{"type":"object","properties":{"v":{"type":"array","items":{"type":"string"},"minItems":-1}},"required":["v"],"additionalProperties":false}`,
 			wantContain: `"minItems" must be a non-negative integer`,
+		},
+		{
+			name:        "fractional lexeme that rounds to an integer in float64",
+			schema:      `{"type":"object","properties":{"v":{"type":"integer","const":1.0000000000000001}},"required":["v"],"additionalProperties":false}`,
+			wantContain: "const value does not match the declared type",
+		},
+		{
+			name:        "fractional enum lexeme that rounds to an integer in float64",
+			schema:      `{"type":"object","properties":{"v":{"type":"integer","enum":[1.0000000000000001]}},"required":["v"],"additionalProperties":false}`,
+			wantContain: "enum value does not match the declared type",
+		},
+		{
+			name:        "fractional count lexeme that rounds to an integer in float64",
+			schema:      `{"type":"object","properties":{"v":{"type":"string","minLength":1.0000000000000001}},"required":["v"],"additionalProperties":false}`,
+			wantContain: `"minLength" must be a non-negative integer`,
+		},
+		{
+			name:        "definition name with quote",
+			schema:      `{"type":"object","$defs":{"a\"b":{"type":"string"}},"properties":{"v":{"type":"string"}},"required":["v"],"additionalProperties":false}`,
+			wantContain: "definition names must not contain quotes or newlines",
+		},
+		{
+			name:        "definition name with newline",
+			schema:      "{\"type\":\"object\",\"$defs\":{\"a\\nb\":{\"type\":\"string\"}},\"properties\":{\"v\":{\"type\":\"string\"}},\"required\":[\"v\"],\"additionalProperties\":false}",
+			wantContain: "definition names must not contain quotes or newlines",
+		},
+		{
+			name:        "all-null type array",
+			schema:      `{"type":"object","properties":{"v":{"type":["null"],"const":null}},"required":["v"],"additionalProperties":false}`,
+			wantContain: "type array may include at most one non-null type",
 		},
 	}
 

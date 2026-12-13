@@ -103,11 +103,17 @@ func NewTranscodeHandler(
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
+	// The two schema capabilities change what the loss approvals above
+	// mean (a granted capability makes its key inert), so the startup
+	// line names them whenever set: the operator must be able to tell
+	// "truncation approved" from "large enums forwarded verbatim".
+	caps := enabledSchemaCapabilities(cfg.Mapping.ChatCapabilities)
 	if len(keys) == 0 {
 		log.Printf(
-			"transcode: %s %s: loss policy approves: none (strict)",
+			"transcode: %s %s: loss policy approves: none (strict)%s",
 			cfg.Mapping.ClientRoute.Method,
 			cfg.Mapping.ClientRoute.Path,
+			caps,
 		)
 	} else {
 		var b strings.Builder
@@ -121,10 +127,11 @@ func NewTranscodeHandler(
 			}
 		}
 		log.Printf(
-			"transcode: %s %s: loss policy approves: %s",
+			"transcode: %s %s: loss policy approves: %s%s",
 			cfg.Mapping.ClientRoute.Method,
 			cfg.Mapping.ClientRoute.Path,
 			b.String(),
+			caps,
 		)
 	}
 	if cfg.FlowLogDir != "" {

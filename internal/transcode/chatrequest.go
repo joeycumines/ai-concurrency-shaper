@@ -435,8 +435,20 @@ func RenderChatRequest(
 		}
 		// Upstreams with larger enum support receive the original schema.
 		// Otherwise truncation must preserve whole-schema narrowing and
-		// the loss policy must approve the removed choices.
+		// the loss policy must approve the removed choices. A denying
+		// policy names the denial before any narrowing proof runs, so an
+		// unsafe schema cannot mask the operator's configured verdict.
 		if !capabilities.LargeToolEnums {
+			if !context.lossPolicy().Allows(FeatureToolSchemaEnumSize) && enumOversized(parameters) {
+				if err := report.Lose(
+					context.lossPolicy(),
+					FeatureToolSchemaEnumSize,
+					"tools[].function.parameters.enum",
+					toolSchemaEnumTruncateDetail,
+				); err != nil {
+					return nil, report, err
+				}
+			}
 			if rewritten, changed, err := truncateOversizedEnums(parameters); err != nil {
 				return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
 			} else if changed {
@@ -539,8 +551,19 @@ func RenderChatRequest(
 				return nil, report, err
 			}
 		} else {
+			// The empty-schema substitution precedes resolution so the
+			// resolver judges the schema actually emitted, exactly as
+			// the Responses renderer does: an absent schema emits the
+			// substituted object with its own strictness verdict, never
+			// an empty schema judged incompatible.
+			schema := request.StructuredOutput.Schema
+			if len(schema) == 0 {
+				schema = json.RawMessage(`{"type":"object"}`)
+			}
+			effective := *request.StructuredOutput
+			effective.Schema = schema
 			strict, err := resolveOpenAIStructuredOutputStrict(
-				request.StructuredOutput,
+				&effective,
 				capabilities.ExtendedStructuredOutputs,
 				context.lossPolicy(),
 				&report,
@@ -555,7 +578,7 @@ func RenderChatRequest(
 				JSONSchema: &ChatJSONSchemaFormat{
 					Name:        request.StructuredOutput.Name,
 					Description: presentString(request.StructuredOutput.Description),
-					Schema:      request.StructuredOutput.Schema,
+					Schema:      schema,
 					Strict:      &strict,
 				},
 			}

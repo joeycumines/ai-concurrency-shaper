@@ -875,7 +875,7 @@ Capabilities take effect when the client uses the corresponding feature:
   and `$anchor` or `$dynamicAnchor` in 2020-12 or undeclared schemas. Legacy
   `id`/`$id` named fragments remain unresolved and cause refusal when a rewrite
   needs them; ignored modern anchor keywords cannot redirect those references.
-- `large_tool_enums` (opt-in) forwards Chat tool enums unchanged for upstreams that accept their original size, including under a strict or explicitly denying loss policy. This capability selects upstream support; the loss policy gates only an actual truncation. Native routes use the independent `-native-truncate-enums` flag.
+- `large_tool_enums` (opt-in) forwards Chat tool enums unchanged for upstreams that accept their original size, including under a strict or explicitly denying loss policy. This capability selects upstream support; the loss policy gates only an actual truncation. Native routes use the independent `-native-truncate-enums` flag. The per-route startup loss summary names granted schema capabilities (`[capabilities: large_tool_enums, extended_structured_outputs]`) whenever set, since a granted capability makes its loss approval inert.
 - `extended_structured_outputs` (opt-in) forwards the source structured-output enforcement unchanged to Chat and Responses upstreams that support schemas beyond OpenAI's strict subset. It bypasses the `structured_output_strictness` downgrade or refusal without charging a loss. Chat still requires `structured_outputs` to send the format. Both new capabilities are off by default; enable either through `-transcode-chat-capability` after confirming the configured upstream supports the schema.
   The standard OpenAI base-model subset includes valid string `minLength` and
   `maxLength` constraints; these preserve `strict:true` without this capability
@@ -1146,10 +1146,20 @@ approval with `-transcode-allow-loss '!anthropic_server_tools'` (or
 shapes are modeled beyond the pinned Anthropic Messages revision; the wire
 shadow records them and the capture they came from.
 
+Server-executed content on the **response** surface — blocks an upstream
+Messages response returns (`server_tool_use`, `web_search_tool_result`,
+`code_execution`, `code_execution_tool_result`, `container_upload`) — is a
+separate key, `anthropic_server_tool_output`, and is **not** approved by
+default: approving the advisor definition drop must never silently approve
+losing upstream response content. Approve it explicitly with
+`-transcode-allow-loss anthropic_server_tool_output` to drop such blocks
+observably; otherwise the exchange refuses.
+
 `mcp_tool_use` and `mcp_tool_result` are different: they are client-side
-tools that map 1:1 onto `tool_use` and `tool_result` and carry no loss. A
-real `mcp_tool_use` carries `server_name` (the MCP server that owns the
-tool), which is decoded.
+tools that map 1:1 onto `tool_use` and `tool_result` and carry no loss, in
+both directions. A real `mcp_tool_use` carries `server_name` (the MCP
+server that owns the tool), which is decoded; the name has no
+client-dialect form and is dropped without a loss decision.
 
 A `tools[]` entry is classified by its `type` discriminant. The
 client-function spellings — absent, `"type":"custom"`, or the

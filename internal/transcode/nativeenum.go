@@ -56,6 +56,16 @@ func TruncateNativeRequestEnums(protocol NativeProtocol, body []byte, policy Los
 	if len(body) == 0 || (!bytes.Contains(body, []byte(`"enum"`)) && !bytes.Contains(body, []byte(`\u`))) {
 		return body, nil
 	}
+	// Fast probe before the walk: when the policy denies the feature, an
+	// oversized enum must name the denial, never a narrowing-safety error
+	// the operator did not cause. The probe is read-only — it rewrites
+	// nothing and reports no loss.
+	denied := !policy.Allows(FeatureToolSchemaEnumSize)
+	if denied {
+		if path, unsafe := nativeEnumOversizedPath(protocol, body); unsafe {
+			return body, &NativeEnumRefusedError{Path: path}
+		}
+	}
 	out, changedPath, err := truncateNativeToolSchemas(protocol, body)
 	if err != nil {
 		return body, err
@@ -63,7 +73,7 @@ func TruncateNativeRequestEnums(protocol NativeProtocol, body []byte, policy Los
 	if changedPath == "" {
 		return body, nil
 	}
-	if !policy.Allows(FeatureToolSchemaEnumSize) {
+	if denied {
 		return body, &NativeEnumRefusedError{Path: changedPath}
 	}
 	if report != nil {
@@ -152,14 +162,110 @@ func truncateNativeToolSchemas(protocol NativeProtocol, body []byte) ([]byte, st
 }
 
 // truncateResponsesTool truncates a Responses function tool's parameters
-// and, recursively, its namespace children's parameters.
+// and, recursively, its namespace children's parameters. Namespace
+// children nest below tools[].tools[], and the loss/refusal path names
+// the actual depth so operator debugging lands on the right tool entry.
 func truncateResponsesTool(tool []byte, truncate func(schema []byte, path string) []byte) []byte {
+	return truncateResponsesToolAt(tool, truncate, "tools[]")
+}
+
+func truncateResponsesToolAt(tool []byte, truncate func(schema []byte, path string) []byte, prefix string) []byte {
 	tool = spliceSchemaMember(tool, "parameters", func(schema []byte) []byte {
-		return truncate(schema, "tools[].parameters.enum")
+		return truncate(schema, prefix+".parameters.enum")
 	})
 	return editMember(tool, "tools", func(child []byte) ([]byte, bool) {
-		return truncateResponsesTool(child, truncate), true
+		return truncateResponsesToolAt(child, truncate, prefix+".tools[]"), true
 	})
+}
+
+// nativeEnumOversizedPath reports the first oversized-enum loss path in a
+// native request without rewriting anything, plus whether one exists. It
+// mirrors truncateNativeToolSchemas' locations so a denial names the same
+// path the approved truncation would have reported. A schema whose
+// narrowing proof would refuse still counts as oversized here: under a
+// denying policy the refusal names the policy, not the proof.
+func nativeEnumOversizedPath(protocol NativeProtocol, body []byte) (string, bool) {
+	found := ""
+	probe := func(schema []byte, path string) []byte {
+		if found == "" && enumOversized(schema) {
+			found = path
+		}
+		return schema
+	}
+	switch protocol {
+	case NativeMessages:
+		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
+			return spliceSchemaMember(tool, "input_schema", func(schema []byte) []byte {
+				return probe(schema, "tools[].input_schema.enum")
+			}), true
+		})
+	case NativeChat:
+		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
+			fn, ok := jsonMember(tool, "function")
+			if !ok {
+				return tool, true
+			}
+			rest := spliceSchemaMember(tool[fn.start:fn.end], "parameters", func(schema []byte) []byte {
+				return probe(schema, "tools[].function.parameters.enum")
+			})
+			return fn.splice(tool, rest), true
+		})
+	case NativeResponses:
+		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
+			return probeResponsesTool(tool, probe, "tools[]"), true
+		})
+	case NativeInteractions:
+		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
+			return spliceSchemaMember(tool, "parameters", func(schema []byte) []byte {
+				return probe(schema, "tools[].parameters.enum")
+			}), true
+		})
+	case NativeGemini:
+		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
+			for _, declarationsKey := range []string{"functionDeclarations", "function_declarations"} {
+				tool = editMember(tool, declarationsKey, func(decl []byte) ([]byte, bool) {
+					for _, parametersKey := range []string{"parametersJsonSchema", "parameters_json_schema"} {
+						decl = spliceSchemaMember(decl, parametersKey, func(schema []byte) []byte {
+							return probe(schema, fmt.Sprintf("tools[].%s[].%s.enum", declarationsKey, parametersKey))
+						})
+					}
+					return decl, true
+				})
+			}
+			return tool, true
+		})
+	}
+	return found, found != ""
+}
+
+func probeResponsesTool(tool []byte, probe func(schema []byte, path string) []byte, prefix string) []byte {
+	tool = spliceSchemaMember(tool, "parameters", func(schema []byte) []byte {
+		return probe(schema, prefix+".parameters.enum")
+	})
+	return editMember(tool, "tools", func(child []byte) ([]byte, bool) {
+		return probeResponsesTool(child, probe, prefix+".tools[]"), true
+	})
+}
+
+// enumOversized reports whether the schema carries an enum over both arms
+// of the size rule, ignoring narrowing safety: the denial probe only asks
+// whether a rewrite would have been attempted at all.
+func enumOversized(raw []byte) bool {
+	if len(raw) == 0 || (!bytes.Contains(raw, []byte(`"enum"`)) && !bytes.Contains(raw, []byte(`\u`))) {
+		return false
+	}
+	document, err := readSchemaDocument(raw)
+	if err != nil {
+		return false
+	}
+	for _, node := range document.nodes {
+		if member := node.member("enum"); member != nil {
+			if _, changed := enumPrefix(raw[member.value.start:member.value.end]); changed {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // spliceSchemaMember replaces the value span of member key in object with
@@ -230,6 +336,12 @@ func LogNativeConversionReport(report ConversionReport, r *http.Request) {
 		"native: %s %s: request %s: %s",
 		logSafeText(method), logSafeText(path), header, strings.Join(entries, ", "),
 	)
+}
+
+// LogSafeText renders text safe for one operator log line, for callers
+// outside the transcode package that log native-path failures.
+func LogSafeText(s string) string {
+	return logSafeText(s)
 }
 
 // IsNativeEnumRefused reports whether err is a NativeEnumRefusedError.

@@ -140,6 +140,42 @@ func TestTruncateNativeGeminiEnumsFieldNames(t *testing.T) {
 	}
 }
 
+// TestTruncateNativeNamespaceChildPathNamesDepth proves the loss path
+// for a namespace child's enum names the actual nesting depth.
+func TestTruncateNativeNamespaceChildPathNamesDepth(t *testing.T) {
+	values := longEnumVals(300, 100)
+	schema := `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(values, ",") + `]}},"required":["choice"],"additionalProperties":false}`
+	body := []byte(`{"model":"m","tools":[{"type":"namespace","name":"ns","tools":[{"type":"function","name":"pick","parameters":` + schema + `}]}]}`)
+	var report ConversionReport
+	out, err := TruncateNativeRequestEnums(NativeResponses, body, LossPolicy{Allowed: map[Feature]struct{}{FeatureToolSchemaEnumSize: {}}}, &report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reportHasAt(report, FeatureToolSchemaEnumSize, "tools[].tools[].parameters.enum") {
+		t.Fatalf("loss path = %+v, want tools[].tools[].parameters.enum", report.Losses)
+	}
+	if len(out) >= len(body) {
+		t.Fatal("oversized namespace-child enum was not truncated")
+	}
+}
+
+// TestNativeEnumDenialNamesPolicy proves a denying route reports the
+// policy denial even when the oversized enum is also unsafe to rewrite.
+func TestNativeEnumDenialNamesPolicy(t *testing.T) {
+	values := longEnumVals(300, 100)
+	large := `{"enum":[` + strings.Join(values, ",") + `]}`
+	schema := `{"type":"object","properties":{"choice":{"type":"string","not":` + large + `}},"required":["choice"],"additionalProperties":false}`
+	body := []byte(`{"model":"m","tools":[{"type":"function","name":"pick","parameters":` + schema + `}]}`)
+	_, err := TruncateNativeRequestEnums(NativeResponses, body, StrictLossPolicy(), nil)
+	var refused *NativeEnumRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("err = %T %v, want NativeEnumRefusedError", err, err)
+	}
+	if refused.Path != "tools[].parameters.enum" {
+		t.Fatalf("refused path = %q, want tools[].parameters.enum", refused.Path)
+	}
+}
+
 func TestTruncateNativeRequestEnumsUnsafeRewriteIsAtomic(t *testing.T) {
 	schema := `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(longEnumVals(300, 100), ",") + `]}},"required":["choice"],"additionalProperties":false}`
 	body := `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"first","parameters":` + schema + `}},{"type":"function","function":{"name":"second","parameters":{"type":"object","not":` + schema + `}}}]}`

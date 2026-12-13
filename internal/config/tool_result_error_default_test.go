@@ -106,6 +106,12 @@ func TestDefaultPolicyApprovesAnthropicServerTools(t *testing.T) {
 	if !policy.Allows(transcode.FeatureAnthropicServerTools) {
 		t.Fatal("the CLI default policy must approve anthropic_server_tools (Claude Code sends the advisor server tool automatically)")
 	}
+	// The response-side twin is deliberately NOT default-approved:
+	// approving the advisor definition drop must not silently approve
+	// losing server-executed response content.
+	if policy.Allows(transcode.FeatureAnthropicServerToolOutput) {
+		t.Fatal("the CLI default policy must NOT approve anthropic_server_tool_output (response-side server content stays strict until named)")
+	}
 }
 
 func TestStrictDefaultsStillRejectAnthropicServerTools(t *testing.T) {

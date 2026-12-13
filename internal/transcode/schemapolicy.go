@@ -1,10 +1,11 @@
 package transcode
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math"
+	"math/big"
 	"net/url"
 	"regexp"
 	"slices"
@@ -170,8 +171,14 @@ func openAIStrictSchemaCompatible(raw json.RawMessage) (bool, string) {
 	if len(raw) == 0 {
 		return false, "schema is empty"
 	}
+	// Numbers decode as json.Number lexemes, never float64: the checker
+	// judges the schema the upstream parses, and a float64 decode rejects
+	// any out-of-range lexeme (1e400) outright while silently rounding
+	// near-integers (1.0000000000000001) into false integer matches.
 	var root map[string]any
-	if err := json.Unmarshal(raw, &root); err != nil || root == nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&root); err != nil || root == nil {
 		return false, "schema is not a JSON object"
 	}
 	rootType, ok := root["type"].(string)
@@ -295,7 +302,7 @@ func checkOpenAIStrictNode(node map[string]any, depth int, isRoot bool, state *o
 		}
 		for _, v := range values {
 			switch v.(type) {
-			case nil, bool, string, float64:
+			case nil, bool, string, json.Number:
 			default:
 				return false, "enum values must be scalars under strict mode"
 			}
@@ -327,7 +334,7 @@ func checkOpenAIStrictNode(node map[string]any, depth int, isRoot bool, state *o
 
 	if constVal, hasConst := node["const"]; hasConst {
 		switch constVal.(type) {
-		case nil, bool, string, float64:
+		case nil, bool, string, json.Number:
 		default:
 			return false, "const value must be a scalar under strict mode"
 		}
@@ -352,6 +359,9 @@ func checkOpenAIStrictNode(node map[string]any, depth int, isRoot bool, state *o
 			return false, fmt.Sprintf("%s must be an object", defsKey)
 		}
 		for _, name := range slices.Sorted(maps.Keys(defsObj)) {
+			if strings.Contains(name, "\"") || strings.Contains(name, "\n") {
+				return false, "definition names must not contain quotes or newlines under strict mode"
+			}
 			if !state.chargeChars(utf8.RuneCountInString(name)) {
 				return false, fmt.Sprintf("schema string content exceeds %d characters", openAIStrictMaxChars)
 			}
@@ -425,8 +435,8 @@ func strictValueMatchesType(val any, types map[string]bool) bool {
 		return types["boolean"]
 	case string:
 		return types["string"]
-	case float64:
-		if v == math.Trunc(v) {
+	case json.Number:
+		if strictNumberIsIntegral(v) {
 			return types["integer"] || types["number"]
 		}
 		return types["number"]
@@ -437,6 +447,24 @@ func strictValueMatchesType(val any, types map[string]bool) bool {
 	default:
 		return false
 	}
+}
+
+// strictNumberIsIntegral reports whether the JSON number lexeme denotes an
+// integer exactly (no float64 rounding: 1.0000000000000001 is not one).
+func strictNumberIsIntegral(n json.Number) bool {
+	_, ok := strictNumberInt(n)
+	return ok
+}
+
+// strictNumberInt returns the exact integer a lexeme denotes, or false when
+// the lexeme is fractional. It never converts through float64, so values
+// past int64 and past float64 range stay judgeable.
+func strictNumberInt(n json.Number) (*big.Int, bool) {
+	rat, ok := new(big.Rat).SetString(n.String())
+	if !ok || !rat.IsInt() {
+		return nil, false
+	}
+	return rat.Num(), true
 }
 
 // checkOpenAIStrictKeywordShapes enforces keyword/type pairing and value
@@ -472,12 +500,14 @@ func checkOpenAIStrictKeywordShapes(node map[string]any, types map[string]bool) 
 			if !types["number"] && !types["integer"] {
 				return false, fmt.Sprintf("%q requires type \"number\" or \"integer\"", key)
 			}
-			n, ok := val.(float64)
+			n, ok := val.(json.Number)
 			if !ok {
 				return false, fmt.Sprintf("%q must be a number", key)
 			}
-			if key == "multipleOf" && n <= 0 {
-				return false, "\"multipleOf\" must be greater than zero"
+			if key == "multipleOf" {
+				if multiple, ok := new(big.Rat).SetString(n.String()); !ok || multiple.Sign() <= 0 {
+					return false, "\"multipleOf\" must be greater than zero"
+				}
 			}
 		}
 	}
@@ -501,8 +531,11 @@ func checkOpenAIStrictKeywordShapes(node map[string]any, types map[string]bool) 
 	}
 	for _, key := range []string{"minLength", "maxLength", "minItems", "maxItems"} {
 		if val, present := node[key]; present {
-			n, ok := val.(float64)
-			if !ok || n < 0 || n != math.Trunc(n) {
+			n, ok := val.(json.Number)
+			if !ok {
+				return false, fmt.Sprintf("%q must be a non-negative integer", key)
+			}
+			if value, integral := strictNumberInt(n); !integral || value.Sign() < 0 {
 				return false, fmt.Sprintf("%q must be a non-negative integer", key)
 			}
 		}
@@ -540,8 +573,9 @@ func checkOpenAIStrictType(val any) (bool, string) {
 			}
 		}
 		// The documented union spelling is nullable: one concrete type
-		// plus optional null. Multi-type unions are outside the subset.
-		if nonNull > 1 {
+		// plus optional null. Multi-type unions are outside the subset,
+		// and an all-null array names no value type at all.
+		if nonNull != 1 {
 			return false, "type array may include at most one non-null type"
 		}
 		return true, ""
@@ -569,7 +603,7 @@ func checkOpenAIStrictObject(node map[string]any, depth int, state *openAIStrict
 	if state.properties > openAIStrictMaxProperties {
 		return false, fmt.Sprintf("schema exceeds %d object properties", openAIStrictMaxProperties)
 	}
-	for name := range props {
+	for _, name := range slices.Sorted(maps.Keys(props)) {
 		if strings.Contains(name, "\"") || strings.Contains(name, "\n") {
 			return false, "property names must not contain quotes or newlines under strict mode"
 		}

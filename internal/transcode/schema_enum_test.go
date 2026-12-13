@@ -132,6 +132,8 @@ func TestEnumTruncationResolvesAnchorsInTheirDialect(t *testing.T) {
 		{"2019 dynamic anchor is unresolved", `{"$schema":"https://json-schema.org/draft/2019-09/schema","$ref":"#E","$defs":{"E":{"$dynamicAnchor":"E","allOf":[` + large + `]}}}`, true},
 		{"2020 dynamic anchor", `{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#E","$defs":{"E":{"$dynamicAnchor":"E","allOf":[` + large + `]}}}`, false},
 		{"nested dialect cannot activate anchor", `{"$schema":"http://json-schema.org/draft-07/schema#","not":{"$ref":"#E"},"definitions":{"E":{"$id":"#E","allOf":[` + large + `]},"F":{"$schema":"https://json-schema.org/draft/2020-12/schema","$anchor":"E","type":"number"}}}`, true},
+		{"declared legacy fragment beats modern anchor", `{"$schema":"http://json-schema.org/draft-07/schema#","not":{"$ref":"#E"},"definitions":{"E":{"$id":"#E","allOf":[` + large + `]},"F":{"$anchor":"E","type":"number"}}}`, true},
+		{"undeclared fragment binds anchor and refuses", `{"not":{"$ref":"#E"},"definitions":{"E":{"$id":"#E","allOf":[` + large + `]},"F":{"$anchor":"E","type":"number"}}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, changed, err := truncateOversizedEnums(json.RawMessage(tc.schema))

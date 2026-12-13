@@ -102,6 +102,17 @@ func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
 	edges := make(map[*schemaNode][]schemaUseEdge, len(d.nodes))
 	boundaries := make(map[*schemaNode]string)
 	anchors := make(map[string][]*schemaNode)
+	// Plain-name fragments declared by a legacy-dialect resource's own
+	// id/$id ("#E") resolve to that resource under its dialect. They are
+	// registered only when the resource's dialect is legacy, so an
+	// undeclared or modern schema keeps the conservative unresolved
+	// boundary instead of binding through an ignored modern anchor.
+	legacyFragments := make(map[string][]*schemaNode)
+	// plainFragmentIDs records every plain-name fragment some node in
+	// the main resource declares via id/$id, regardless of dialect; a
+	// same-named modern anchor collides with it (see below).
+	plainFragmentIDs := make(map[string]struct{})
+	collisions := make(map[string][]*schemaNode)
 	type proofScope struct {
 		dialect        enumSchemaDialect
 		nestedResource bool
@@ -130,6 +141,18 @@ func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
 		if scope.dialect == enumDialectUnsupported {
 			boundaries[node] = "the declared JSON Schema dialect is outside the supported narrowing proof"
 		}
+		for _, keyword := range []string{"$id", "id"} {
+			if ident := node.member(keyword); ident != nil {
+				var name string
+				if json.Unmarshal(d.raw[ident.value.start:ident.value.end], &name) == nil &&
+					strings.HasPrefix(name, "#") && name != "#" {
+					plainFragmentIDs[name[1:]] = struct{}{}
+					if scope.dialect == enumDialectLegacy {
+						legacyFragments[name[1:]] = append(legacyFragments[name[1:]], node)
+					}
+				}
+			}
+		}
 		if scope.nestedResource {
 			continue
 		}
@@ -147,6 +170,17 @@ func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
 					anchors[name] = append(anchors[name], node)
 				}
 			}
+		}
+	}
+	// A plain-name fragment declared by some node's id/$id in this
+	// resource scope collides with any modern anchor of the same name:
+	// a consumer reading the legacy fragment sees the id node, a modern
+	// consumer sees the anchor node, and the proof cannot know which use
+	// the schema carries. Refuse the rewrite rather than let the anchor
+	// lend its positive use to the id node.
+	for name, targets := range anchors {
+		if _, declared := plainFragmentIDs[name]; declared && len(targets) > 0 {
+			collisions[name] = targets
 		}
 	}
 	for _, node := range d.nodes {
@@ -171,7 +205,7 @@ func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
 					boundaries[node] = "$ref is not a string"
 					continue
 				}
-				target := d.localReference(reference, anchors)
+				target := d.localReference(reference, anchors, legacyFragments, collisions)
 				if target == nil || scopes[node].nestedResource {
 					boundaries[node] = "$ref cannot be resolved within the schema's resource scope"
 				} else {
@@ -215,7 +249,7 @@ func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
 	return nil
 }
 
-func (d *schemaDocument) localReference(reference string, anchors map[string][]*schemaNode) *schemaNode {
+func (d *schemaDocument) localReference(reference string, anchors map[string][]*schemaNode, legacyFragments map[string][]*schemaNode, collisions map[string][]*schemaNode) *schemaNode {
 	if reference == "" {
 		return d.root.node
 	}
@@ -230,6 +264,12 @@ func (d *schemaDocument) localReference(reference string, anchors map[string][]*
 		return d.root.node
 	}
 	if fragment[0] != '/' {
+		if targets := legacyFragments[fragment]; len(targets) == 1 {
+			return targets[0]
+		}
+		if _, collided := collisions[fragment]; collided {
+			return nil
+		}
 		if targets := anchors[fragment]; len(targets) == 1 {
 			return targets[0]
 		}

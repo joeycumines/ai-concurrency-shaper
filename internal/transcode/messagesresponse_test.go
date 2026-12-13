@@ -165,3 +165,69 @@ func TestDecodeMessagesResponseThinkingNeedsApproval(t *testing.T) {
 // geminiMessagesBody is the Gemini generateContent request used by the
 // Gemini-client-over-Messages handler tests (messagesstreamupstream_test.go).
 const geminiMessagesBody = `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":64}}`
+
+// TestDecodeMessagesResponseMapsMCPToolUse proves an mcp_tool_use response
+// block becomes the same function-call item as tool_use: client-side tools
+// under a server spelling map 1:1 and touch no loss key.
+func TestDecodeMessagesResponseMapsMCPToolUse(t *testing.T) {
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",` +
+		`"content":[` +
+		`{"type":"mcp_tool_use","id":"mcp_tool_1","server_name":"calendar","name":"create_event","input":{"title":"x"}}],` +
+		`"stop_reason":"tool_use","stop_sequence":null,` +
+		`"usage":{"input_tokens":3,"output_tokens":2}}`
+	resp, report, err := decodeMessagesBody(t, body, LossPolicy{})
+	if err != nil {
+		t.Fatalf("DecodeMessagesResponse: %v", err)
+	}
+	if len(resp.Items) != 1 {
+		t.Fatalf("items = %d, want one function call", len(resp.Items))
+	}
+	call, ok := resp.Items[0].(*CanonicalFunctionCallItem)
+	if !ok {
+		t.Fatalf("item = %#v, want a function call", resp.Items[0])
+	}
+	if call.CallID != "mcp_tool_1" || call.Name != "create_event" {
+		t.Fatalf("call id/name = %q/%q, want mcp_tool_1/create_event", call.CallID, call.Name)
+	}
+	if reportHasFeature(report, FeatureAnthropicServerTools) || reportHasFeature(report, FeatureAnthropicServerToolOutput) {
+		t.Fatalf("an MCP tool call touched a server-tools loss key: %+v", report.Losses)
+	}
+}
+
+// TestDecodeMessagesResponseServerBlockKeysByDirection proves server-
+// executed response content is gated by the response-side key alone:
+// approving the request-side key (the CLI default) does not drop it.
+func TestDecodeMessagesResponseServerBlockKeysByDirection(t *testing.T) {
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",` +
+		`"content":[` +
+		`{"type":"text","text":"hi"},` +
+		`{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[{"type":"web_search_result","url":"https://example.com","title":"T","encrypted_content":"e","page_age":null}]}],` +
+		`"stop_reason":"end_turn","stop_sequence":null,` +
+		`"usage":{"input_tokens":3,"output_tokens":2}}`
+	if _, _, err := decodeMessagesBody(t, body, LossPolicy{Allowed: map[Feature]struct{}{FeatureAnthropicServerTools: {}}}); err == nil {
+		t.Fatal("request-side approval alone must not drop response server content")
+	}
+	resp, report, err := decodeMessagesBody(t, body, LossPolicy{Allowed: map[Feature]struct{}{FeatureAnthropicServerToolOutput: {}}})
+	if err != nil {
+		t.Fatalf("DecodeMessagesResponse with response approval: %v", err)
+	}
+	if !reportHasFeature(report, FeatureAnthropicServerToolOutput) {
+		t.Fatalf("dropped server block produced no response-side loss: %+v", report.Losses)
+	}
+	if len(resp.Items) != 1 {
+		t.Fatalf("items = %d, want the surviving text message only", len(resp.Items))
+	}
+}
+
+// TestDecodeMessagesResponseRejectsResultBlock proves an mcp_tool_result on
+// the response surface is contradictory wire, not absorbable content.
+func TestDecodeMessagesResponseRejectsResultBlock(t *testing.T) {
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",` +
+		`"content":[` +
+		`{"type":"mcp_tool_result","tool_use_id":"mcp_tool_1","content":"done"}],` +
+		`"stop_reason":"end_turn","stop_sequence":null,` +
+		`"usage":{"input_tokens":3,"output_tokens":2}}`
+	if _, _, err := decodeMessagesBody(t, body, LossPolicy{Allowed: map[Feature]struct{}{FeatureAnthropicServerToolOutput: {}}}); err == nil {
+		t.Fatal("a request-only result block on the response surface must fail")
+	}
+}

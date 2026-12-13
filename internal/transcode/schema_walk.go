@@ -219,14 +219,26 @@ type schemaEdit struct {
 	value []byte
 }
 
+// apply splices edits into the raw document in span order. Producers
+// emit disjoint spans by construction; an overlapping or out-of-bounds
+// span is skipped rather than spliced, so a future producer change
+// degrades to an unrewritten span instead of a slice panic.
 func (d *schemaDocument) apply(edits []schemaEdit) json.RawMessage {
 	if len(edits) == 0 {
 		return d.raw
 	}
-	slices.SortFunc(edits, func(a, b schemaEdit) int { return a.span.start - b.span.start })
+	slices.SortFunc(edits, func(a, b schemaEdit) int {
+		if a.span.start != b.span.start {
+			return a.span.start - b.span.start
+		}
+		return a.span.end - b.span.end
+	})
 	var out bytes.Buffer
 	previous := 0
 	for _, edit := range edits {
+		if edit.span.start < previous || edit.span.end < edit.span.start || edit.span.end > len(d.raw) {
+			continue
+		}
 		out.Write(d.raw[previous:edit.span.start])
 		out.Write(edit.value)
 		previous = edit.span.end

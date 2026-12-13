@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -413,8 +414,9 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		return r, nativeError
 	}
 	out = transcode.ScrubNativeReasoning(nr.Protocol, out)
+	var enumReport transcode.ConversionReport
 	if nr.TruncateEnums {
-		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, out)
+		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, out, &enumReport)
 		if refused {
 			return r, nativeError
 		}
@@ -423,6 +425,11 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 	if int64(len(out)) > limits.DecodedRequestBytes {
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusRequestEntityTooLarge, "request body too large")
 		return r, nativeError
+	}
+	// The approved-loss line is logged only once the exchange is actually
+	// admitted to forwarding: the size gate above can still refuse it.
+	if nr.TruncateEnums {
+		transcode.LogNativeConversionReport(enumReport, r)
 	}
 
 	rewritten := *r
@@ -561,8 +568,9 @@ func (p *Proxy) nativeGeminiServe(
 		finalBody = rewritten
 	}
 	finalBody = transcode.ScrubNativeReasoning(nr.Protocol, finalBody)
+	var enumReport transcode.ConversionReport
 	if nr.TruncateEnums {
-		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, finalBody)
+		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, finalBody, &enumReport)
 		if refused {
 			return r, nativeError
 		}
@@ -574,6 +582,9 @@ func (p *Proxy) nativeGeminiServe(
 	if int64(len(finalBody)) > limits.DecodedRequestBytes {
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusRequestEntityTooLarge, "request body too large")
 		return r, nativeError
+	}
+	if nr.TruncateEnums {
+		transcode.LogNativeConversionReport(enumReport, r)
 	}
 	out.Body = io.NopCloser(bytes.NewReader(finalBody))
 	out.GetBody = func() (io.ReadCloser, error) {
@@ -785,9 +796,8 @@ func (b *nativePrefixBody) Close() error {
 // unexpected truncator failure is a local 500. Successful truncation is logged as
 // one native request loss line. refused reports that an error was already
 // written and the caller must stop.
-func truncateNativeEnumsOrRefuse(w http.ResponseWriter, r *http.Request, nr *NativeRoute, limits transcode.BodyLimits, body []byte) ([]byte, bool) {
-	var report transcode.ConversionReport
-	out, err := transcode.TruncateNativeRequestEnums(nr.Protocol, body, nr.LossPolicy, &report)
+func truncateNativeEnumsOrRefuse(w http.ResponseWriter, r *http.Request, nr *NativeRoute, limits transcode.BodyLimits, body []byte, report *transcode.ConversionReport) ([]byte, bool) {
+	out, err := transcode.TruncateNativeRequestEnums(nr.Protocol, body, nr.LossPolicy, report)
 	if err != nil {
 		_, refused := transcode.IsNativeEnumRefused(err)
 		var unsafe *transcode.UnsafeEnumTruncationError
@@ -796,10 +806,15 @@ func truncateNativeEnumsOrRefuse(w http.ResponseWriter, r *http.Request, nr *Nat
 				transcode.BoundErrorMessage("natively served request: "+err.Error(), limits.ErrorMessageBytes))
 			return body, true
 		}
+		// The client sees only the generic 500; the operator log carries
+		// the truncator's own error so the failure is diagnosable without
+		// the client.
+		log.Printf("native: %s %s: enum truncation failed: %s",
+			transcode.LogSafeText(r.Method), transcode.LogSafeText(r.URL.Path),
+			transcode.LogSafeText(err.Error()))
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
 		return body, true
 	}
-	transcode.LogNativeConversionReport(report, r)
 	return out, false
 }
 

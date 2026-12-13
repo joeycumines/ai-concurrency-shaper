@@ -238,6 +238,25 @@ type ChatCapabilities struct {
 	MultiAgentPriming bool
 }
 
+// enabledSchemaCapabilities renders the schema capabilities a route
+// granted, for the startup loss-profile line: " [capabilities:
+// large_tool_enums, extended_structured_outputs]", or "" when neither is
+// set. Naming them matters because a granted capability makes its loss
+// approval inert (no truncation, no strictness downgrade ever fires).
+func enabledSchemaCapabilities(c ChatCapabilities) string {
+	var names []string
+	if c.LargeToolEnums {
+		names = append(names, "large_tool_enums")
+	}
+	if c.ExtendedStructuredOutputs {
+		names = append(names, "extended_structured_outputs")
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return " [capabilities: " + strings.Join(names, ", ") + "]"
+}
+
 // Mapping declares one transcoded route: a POST client route in one client
 // protocol rendered into one upstream protocol.
 type Mapping struct {
