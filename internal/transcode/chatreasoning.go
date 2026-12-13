@@ -108,6 +108,12 @@ func (s *chatResponsesStreamState) probeThink(content string, final bool) string
 	if s.thinkDecided {
 		return content
 	}
+	if s.reasoningSeen.Len() == 0 {
+		// Nothing to duplicate: raw think content is ordinary content.
+		s.thinkDecided = true
+		s.thinkProbe.Reset()
+		return content
+	}
 	s.thinkProbe.WriteString(content)
 	probe := s.thinkProbe.String()
 	full := openThinkTag + s.reasoningSeen.String() + closeThinkTag

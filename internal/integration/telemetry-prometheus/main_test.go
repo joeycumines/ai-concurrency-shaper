@@ -208,6 +208,30 @@ func TestEnvelopeFamiliesScraped(t *testing.T) {
 	} {
 		waitForFamily(t, expression)
 	}
+	// The labels carry the real operation, not just the family name.
+	hasSample := func(expression string, labels map[string]string) bool {
+		for _, sample := range query(t, expression) {
+			matched := true
+			for name, want := range labels {
+				if sample.Metric[name] != want {
+					matched = false
+				}
+			}
+			if matched {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasSample("shaper_reasoning_envelope_operations_total", map[string]string{"op": "seal", "outcome": "ok"}) {
+		t.Error("no seal/ok operation sample")
+	}
+	if !hasSample("shaper_reasoning_envelope_rejections_total", map[string]string{"reason": "mac_mismatch"}) {
+		t.Error("no mac_mismatch rejection sample")
+	}
+	if !hasSample("shaper_envelope_keyring_reload_total", map[string]string{"result": "success"}) {
+		t.Error("no successful keyring reload sample")
+	}
 }
 
 // TestPrometheusScrapesCleanly proves the scrape itself is error-free.

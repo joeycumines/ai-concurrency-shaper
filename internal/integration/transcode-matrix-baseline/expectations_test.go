@@ -182,8 +182,8 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S5, cell: "responses->messages", profile: "anthropic-oss-unsigned@main", stream: true}: {status: 400},
 	{scenario: S3, cell: "responses->messages", profile: "anthropic-fable-strict@t3", stream: true}:   {status: 400},
 	{scenario: S3, cell: "responses->messages", profile: "anthropic-cohort-warn@t3", stream: true}:    {status: 400},
-	// The unsigned thinking block now crosses, so this carrier stream completes
-	// cleanly instead of ending in a dialect error event.
+	// The tampered carrier is refused before the commit: a pre-commit 400
+	// rather than the pinned post-commit dialect error.
 	{scenario: S5, cell: "gemini->messages", profile: "anthropic-fable-strict@main", stream: true}: {status: 400},
 	// The streamed reasoning item reaches the strict upstream without its
 	// paired item: the streaming restore does not yet re-apply paired ids.

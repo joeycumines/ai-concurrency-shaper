@@ -199,7 +199,7 @@ func (h *TranscodeHandler) convertResponseFollowing(
 		if !h.cfg.Mapping.AutoContinue || fetch == nil || context == nil || context.CanonicalRequest == nil {
 			break
 		}
-		if hops >= h.cfg.Mapping.MaxContinuations {
+		if hops >= MaxContinuations(h.cfg.Mapping.MaxContinuations) {
 			context.noteContinuationHop("hop_limit")
 			break
 		}

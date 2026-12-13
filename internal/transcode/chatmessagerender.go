@@ -464,9 +464,6 @@ func canonicalAssistantTurnToChatMessage(
 				if record.Level == "message" {
 					restoredMessageExtra = extra
 				} else {
-					if restoredCallExtra == nil {
-						restoredCallExtra = make(map[string]json.RawMessage)
-					}
 					restoredCallExtra[record.CallID] = extra
 				}
 				continue
