@@ -245,16 +245,14 @@ func TestTruncateNativeResponsesNamespaceDepthFailsClosed(t *testing.T) {
 
 	body := nested(`{"type":"function","name":"leaf","parameters":` + schema + `}`)
 	_, err := TruncateNativeRequestEnums(NativeResponses, body, StrictLossPolicy(), nil)
-	var refused *NativeEnumRefusedError
-	if !errors.As(err, &refused) {
+	if _, ok := errors.AsType[*NativeEnumRefusedError](err); !ok {
 		t.Fatalf("denied policy: err = %T %v, want NativeEnumRefusedError", err, err)
 	}
 	if !strings.Contains(err.Error(), string(FeatureToolSchemaEnumSize)) {
 		t.Fatalf("denied policy error must name the feature: %v", err)
 	}
 	out, err := TruncateNativeRequestEnums(NativeResponses, body, approved, &ConversionReport{})
-	var unsafe *UnsafeEnumTruncationError
-	if !errors.As(err, &unsafe) {
+	if _, ok := errors.AsType[*UnsafeEnumTruncationError](err); !ok {
 		t.Fatalf("approved policy: err = %T %v, want UnsafeEnumTruncationError", err, err)
 	}
 	if string(out) != string(body) {
