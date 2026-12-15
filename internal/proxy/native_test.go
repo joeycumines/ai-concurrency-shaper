@@ -261,6 +261,17 @@ func TestProxyNativeChatRewrite(t *testing.T) {
 	}
 }
 
+// nativeEnumSchema builds a tool schema whose enum trips both arms of an
+// OpenAI-side size limit (more than 250 values, combined length over 15000
+// characters).
+func nativeEnumSchema(count int) string {
+	enumVals := make([]string, count)
+	for i := range enumVals {
+		enumVals[i] = fmt.Sprintf(`"%03d%s"`, i, strings.Repeat("x", 97))
+	}
+	return `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(enumVals, ",") + `]}},"required":["choice"],"additionalProperties":false}`
+}
+
 // TestProxyNativeChatForwardsToolSchemaVerbatim proves the native
 // passthrough contract for a tool schema an OpenAI-side validator would
 // size-reject (an enum over both size arms): the document reaches the
@@ -268,55 +279,6 @@ func TestProxyNativeChatRewrite(t *testing.T) {
 // converts nothing, so the owning upstream's verdict (accept or its own
 // dialect error, relayed) is authoritative and no schema rewrite happens
 // on this path.
-func nativeDropRoute(t *testing.T, allow bool) NativeRoute {
-	t.Helper()
-	r := nativeRoute(t, transcode.NativeChat, "/v1/chat/completions")
-	r.DropToolResultContent = true
-	allowed := map[transcode.Feature]struct{}{}
-	if allow {
-		allowed[transcode.FeatureToolResultContentDropped] = struct{}{}
-	}
-	r.LossPolicy = transcode.LossPolicy{Allowed: allowed}
-	return r
-}
-
-// TestProxyNativeChatDropsToolResultContentWhenOptedIn proves the opt-in
-// drop on a native Chat route: the upstream receives tool messages
-// without their content member, every other byte identical.
-func TestProxyNativeChatDropsToolResultContentWhenOptedIn(t *testing.T) {
-	up := &nativeUpstream{response: `{"id":"chatcmpl-1","object":"chat.completion","created":1710000000,"model":"wire-chat","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
-	p, _ := newNativeProxy(t, up, nativeDropRoute(t, true))
-
-	body := `{"model":"chat-model","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"result bytes"}]}`
-	rec := postNative(t, p, "/v1/chat/completions", body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	want := strings.Replace(body, `,"content":"result bytes"`, ``, 1)
-	want = strings.Replace(want, `"model":"chat-model"`, `"model":"wire-chat"`, 1)
-	if up.gotBody() != want {
-		t.Fatalf("forwarded body = %s\nwant %s", up.gotBody(), want)
-	}
-}
-
-// TestProxyNativeChatToolResultDropRefusedWhenDenied proves a denied
-// tool_result_content_dropped policy refuses a non-empty tool result
-// locally with a 400 naming the feature, and the upstream is never
-// contacted.
-func TestProxyNativeChatToolResultDropRefusedWhenDenied(t *testing.T) {
-	up := &nativeUpstream{response: `{"id":"chatcmpl-1","object":"chat.completion","created":1710000000,"model":"wire-chat","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
-	p, _ := newNativeProxy(t, up, nativeDropRoute(t, false))
-
-	body := `{"model":"chat-model","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"result bytes"}]}`
-	rec := postNative(t, p, "/v1/chat/completions", body)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), string(transcode.FeatureToolResultContentDropped)) {
-		t.Fatalf("status = %d body = %s, want 400 naming tool_result_content_dropped", rec.Code, rec.Body.String())
-	}
-	if up.gotBody() != "" {
-		t.Fatal("upstream was contacted for a locally refused drop")
-	}
-}
-
 func TestProxyNativeChatForwardsToolSchemaVerbatim(t *testing.T) {
 	up := &nativeUpstream{response: `{"id":"chatcmpl-1","object":"chat.completion","created":1710000000,"model":"wire-chat","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
 	p, _ := newNativeProxy(t, up, nativeRoute(t, transcode.NativeChat, "/v1/chat/completions"))
@@ -330,107 +292,6 @@ func TestProxyNativeChatForwardsToolSchemaVerbatim(t *testing.T) {
 	want := strings.Replace(body, `"model":"chat-model"`, `"model":"wire-chat"`, 1)
 	if got := up.gotBody(); got != want {
 		t.Fatalf("forwarded body differs from client body beyond the model rewrite:\n got %s\nwant %s", got, want)
-	}
-}
-
-func nativeEnumRoute(t *testing.T, protocol transcode.NativeProtocol, path string, allow bool) NativeRoute {
-	t.Helper()
-	r := nativeRoute(t, protocol, path)
-	r.TruncateEnums = true
-	allowed := map[transcode.Feature]struct{}{}
-	if allow {
-		allowed[transcode.FeatureToolSchemaEnumSize] = struct{}{}
-	}
-	r.LossPolicy = transcode.LossPolicy{Allowed: allowed}
-	return r
-}
-
-func nativeEnumSchema(count int) string {
-	enumVals := make([]string, count)
-	for i := range enumVals {
-		enumVals[i] = fmt.Sprintf(`"%03d%s"`, i, strings.Repeat("x", 97))
-	}
-	return `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(enumVals, ",") + `]}},"required":["choice"],"additionalProperties":false}`
-}
-
-// TestProxyNativeChatTruncatesOversizedEnumWhenOptedIn proves the opt-in
-// capability truncates an enum over both size arms on a native Chat route:
-// the upstream receives the longest valid prefix (250 values at 100
-// characters each do not exceed the count arm), every other byte identical.
-func TestProxyNativeChatTruncatesOversizedEnumWhenOptedIn(t *testing.T) {
-	up := &nativeUpstream{response: `{"id":"chatcmpl-1","object":"chat.completion","created":1710000000,"model":"wire-chat","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`}
-	p, _ := newNativeProxy(t, up, nativeEnumRoute(t, transcode.NativeChat, "/v1/chat/completions", true))
-
-	schema := nativeEnumSchema(300)
-	body := `{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"pick","parameters":` + schema + `}}]}`
-	rec := postNative(t, p, "/v1/chat/completions", body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	want := strings.Replace(body, schema, nativeEnumSchema(250), 1)
-	want = strings.Replace(want, `"model":"chat-model"`, `"model":"wire-chat"`, 1)
-	if up.gotBody() != want {
-		t.Fatal("forwarded body differs beyond the model and enum prefix rewrites")
-	}
-}
-
-// TestProxyNativeChatEnumTruncationRefusedWhenDenied proves a denied
-// tool_schema_enum_size policy refuses the oversized-enum request locally
-// with a 400 naming the feature, and the upstream is never contacted.
-func TestProxyNativeChatEnumTruncationRefusedWhenDenied(t *testing.T) {
-	up := &nativeUpstream{response: `{}`}
-	p, _ := newNativeProxy(t, up, nativeEnumRoute(t, transcode.NativeChat, "/v1/chat/completions", false))
-
-	schema := nativeEnumSchema(300)
-	body := `{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"pick","parameters":` + schema + `}}]}`
-	rec := postNative(t, p, "/v1/chat/completions", body)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "tool_schema_enum_size") {
-		t.Fatalf("body = %s, want it to name the denied feature", rec.Body.String())
-	}
-	if path, _, _ := up.got(); path != "" {
-		t.Fatalf("upstream reached at %q, want no upstream contact on refusal", path)
-	}
-}
-
-// TestProxyNativeResponsesTruncatesNestedNamespaceEnum proves the opt-in
-// truncation reaches namespace-children parameters on a native Responses
-// route, not only top-level function parameters.
-func TestProxyNativeResponsesTruncatesNestedNamespaceEnum(t *testing.T) {
-	up := &nativeUpstream{response: `{"id":"resp_1","object":"response","model":"wire-resp","status":"completed","output":[]}`}
-	p, _ := newNativeProxy(t, up, nativeEnumRoute(t, transcode.NativeResponses, "/v1/responses", true))
-
-	schema := nativeEnumSchema(300)
-	body := `{"model":"resp-model","input":"hi","tools":[{"type":"namespace","name":"ns","tools":[{"type":"function","name":"f","parameters":` + schema + `,"strict":true}]}]}`
-	rec := postNative(t, p, "/v1/responses", body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	want := strings.Replace(body, schema, nativeEnumSchema(250), 1)
-	want = strings.Replace(want, `"model":"resp-model"`, `"model":"wire-resp"`, 1)
-	if up.gotBody() != want {
-		t.Fatal("forwarded body differs beyond the model and nested enum prefix rewrites")
-	}
-}
-
-// TestProxyNativeMessagesTruncatesInputSchemaEnum proves the opt-in
-// truncation reaches Messages input_schema on a native Messages route.
-func TestProxyNativeMessagesTruncatesInputSchemaEnum(t *testing.T) {
-	up := &nativeUpstream{response: `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"hi"}],"model":"wire-msg","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`}
-	p, _ := newNativeProxy(t, up, nativeEnumRoute(t, transcode.NativeMessages, "/v1/messages", true))
-
-	schema := nativeEnumSchema(300)
-	body := `{"model":"msg-model","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":` + schema + `}]}`
-	rec := postNative(t, p, "/v1/messages", body)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	want := strings.Replace(body, schema, nativeEnumSchema(250), 1)
-	want = strings.Replace(want, `"model":"msg-model"`, `"model":"wire-msg"`, 1)
-	if up.gotBody() != want {
-		t.Fatal("forwarded body differs beyond the model and input_schema enum prefix rewrites")
 	}
 }
 

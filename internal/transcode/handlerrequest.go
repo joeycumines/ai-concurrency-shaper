@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -63,11 +64,26 @@ func (h *TranscodeHandler) readRequestBody(w http.ResponseWriter, r *http.Reques
 	if deadline := AdmissionDeadlineFromContext(readCtx); !deadline.IsZero() {
 		readCtx, cancel = context.WithDeadline(readCtx, deadline)
 		defer cancel()
+		// interruptDone closes only after an already-started callback has
+		// finished, so the deadline reset below cannot race the callback's
+		// own SetReadDeadline(time.Now()) and leave an expired deadline on
+		// the connection/stream after the reset (the callback may also
+		// Close origBody, which races the Close below without the wait).
+		interruptDone := make(chan struct{})
+		var interruptStarted atomic.Bool
 		stopInterrupt = context.AfterFunc(readCtx, func() {
+			interruptStarted.Store(true)
+			defer close(interruptDone)
 			if http.NewResponseController(w).SetReadDeadline(time.Now()) != nil {
 				_ = origBody.Close()
 			}
 		})
+		defer func() {
+			if stopInterrupt() || !interruptStarted.Load() {
+				return
+			}
+			<-interruptDone
+		}()
 	}
 	body, err := io.ReadAll(io.LimitReader(origBody, limit+1))
 	// Capture attribution BEFORE lifting the deadline / closing: the

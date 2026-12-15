@@ -17,12 +17,15 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
@@ -251,11 +254,52 @@ func (d *multiTranscodeDispatcher) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	if !resolved && clientModel == "" && r.Body != nil {
-		body, err := io.ReadAll(io.LimitReader(r.Body, d.acceptedBytes+1))
+		// The probe read is interruptible by the stamped admission deadline
+		// exactly like the handler's own body read: a stalled upload on a
+		// multi-mapping route must not pin its limiter slot (and any
+		// HALF_OPEN probe) past -queue-timeout. The interrupt moves the
+		// connection read deadline to now (Close alone blocks on the body
+		// mutex the read holds); the consumed bytes are replayed to the
+		// chosen handler, followed by the original error, so the handler
+		// observes the body exactly as sent. interruptDone closes only after
+		// an already-started callback finished, so the deadline reset below
+		// cannot race the callback's own SetReadDeadline(time.Now()).
+		origBody := r.Body
+		probeCtx := r.Context()
+		var cancel context.CancelFunc
+		var stopInterrupt func() bool
+		if deadline := transcode.AdmissionDeadlineFromContext(probeCtx); !deadline.IsZero() {
+			probeCtx, cancel = context.WithDeadline(probeCtx, deadline)
+			defer cancel()
+			interruptDone := make(chan struct{})
+			var interruptStarted atomic.Bool
+			stopInterrupt = context.AfterFunc(probeCtx, func() {
+				interruptStarted.Store(true)
+				defer close(interruptDone)
+				if http.NewResponseController(w).SetReadDeadline(time.Now()) != nil {
+					_ = origBody.Close()
+				}
+			})
+			defer func() {
+				if stopInterrupt() || !interruptStarted.Load() {
+					return
+				}
+				<-interruptDone
+			}()
+		}
+		body, err := io.ReadAll(io.LimitReader(origBody, d.acceptedBytes+1))
+		if stopInterrupt != nil {
+			stopInterrupt()
+		}
+		_ = origBody.Close()
+		if stopInterrupt != nil {
+			// Lift the read deadline the interrupt armed before dispatch
+			// (HTTP/2 stream deadlines outlive the handler otherwise).
+			_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		}
 		// Close the consumed original exactly like the native path does:
 		// the journal's request-body capture has seen every byte read
 		// here, and the connection is handed back cleanly.
-		_ = r.Body.Close()
 		out := *r
 		if err != nil {
 			out.Body = &errorBodyReader{rest: bytes.NewReader(body), err: err}

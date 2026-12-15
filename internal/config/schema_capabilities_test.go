@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,16 +9,6 @@ import (
 )
 
 func TestSchemaCapabilitiesPreserveSupportedRequests(t *testing.T) {
-	values := make([]string, 300)
-	for i := range values {
-		values[i] = fmt.Sprintf("%03d%s", i, strings.Repeat("x", 97))
-	}
-	enum, err := json.Marshal(values)
-	if err != nil {
-		t.Fatal(err)
-	}
-	toolSchema := `{"type":"object","properties":{"choice":{"type":"string","enum":` + string(enum) + `}},"required":["choice"],"additionalProperties":false}`
-	negatedToolSchema := `{"type":"object","properties":{"choice":{"type":"string","not":{"enum":` + string(enum) + `}}},"required":["choice"],"additionalProperties":false}`
 	outputSchema := `{"type":"object","properties":{"name":{"type":"string"},"age":{"type":"integer"}},"required":["name","age"]}`
 	for _, test := range []struct {
 		name       string
@@ -29,10 +18,6 @@ func TestSchemaCapabilitiesPreserveSupportedRequests(t *testing.T) {
 		schema     string
 		fields     string
 	}{
-		{"tool enum", "large_tool_enums", transcode.FeatureToolSchemaEnumSize, "chat", toolSchema,
-			`,"tools":[{"name":"pick","input_schema":` + toolSchema + `}]`},
-		{"negated tool enum", "large_tool_enums", transcode.FeatureToolSchemaEnumSize, "chat", negatedToolSchema,
-			`,"tools":[{"name":"pick","input_schema":` + negatedToolSchema + `}]`},
 		{"chat structured output", "extended_structured_outputs", transcode.FeatureStructuredOutputStrictness, "chat", outputSchema,
 			`,"output_config":{"format":{"type":"json_schema","schema":` + outputSchema + `}}`},
 		{"responses structured output", "extended_structured_outputs", transcode.FeatureStructuredOutputStrictness, "responses", outputSchema,
@@ -83,37 +68,29 @@ func TestSchemaCapabilitiesPreserveSupportedRequests(t *testing.T) {
 						rendered, report, err = transcode.RenderResponsesRequest(decoded.Request, context)
 					}
 					// Structured-output cases forward verbatim in every
-					// setting now (dialect-enforced strictness is a Note,
-					// never a refusal); only the enum cases refuse when
-					// the capability is off or negated under denial.
-					if test.feature == transcode.FeatureStructuredOutputStrictness {
-						if err != nil {
-							t.Fatalf("dialect-enforced strictness must never refuse: %v", err)
-						}
-						if !strings.Contains(string(rendered), test.schema) || !strings.Contains(string(rendered), `"strict":true`) {
-							t.Fatalf("supported schema was changed or omitted: %s", rendered)
-						}
-						return
-					}
-					if setting != "enabled" {
-						if err == nil || !strings.Contains(err.Error(), string(test.feature)) {
-							t.Fatalf("error = %v, want refusal of %s", err, test.feature)
-						}
-						return
-					}
+					// setting (dialect-enforced strictness is a Note, never a
+					// refusal); the extended_structured_outputs capability
+					// only suppresses that Note.
 					if err != nil {
-						t.Fatal(err)
+						t.Fatalf("dialect-enforced strictness must never refuse: %v", err)
 					}
-					if !strings.Contains(string(rendered), test.schema) {
-						t.Fatal("supported schema was changed or omitted")
+					if !strings.Contains(string(rendered), test.schema) || !strings.Contains(string(rendered), `"strict":true`) {
+						t.Fatalf("supported schema was changed or omitted: %s", rendered)
 					}
-					if test.feature == transcode.FeatureStructuredOutputStrictness && !strings.Contains(string(rendered), `"strict":true`) {
-						t.Fatal("structured-output enforcement was weakened")
-					}
+					wantNote := setting != "enabled"
+					foundNote := false
 					for _, loss := range report.Losses {
 						if loss.Feature == test.feature {
-							t.Fatalf("supported schema reported a conversion: %+v", loss)
+							if loss.Kind == transcode.NoteRecord {
+								foundNote = true
+							} else {
+								t.Fatalf("supported schema reported a policy-gated loss: %+v", loss)
+							}
 						}
+					}
+					if foundNote != wantNote {
+						t.Fatalf("setting=%s strict_defaults=%v: structured_output_strictness note present = %v, want %v (losses: %+v)",
+							setting, strictDefaults, foundNote, wantNote, report.Losses)
 					}
 				})
 			}

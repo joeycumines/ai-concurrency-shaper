@@ -11,70 +11,10 @@
 package proxy
 
 import (
-	"errors"
-	"log"
 	"net/http"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
-
-// truncateNativeEnumsOrRefuse applies the route's opt-in enum truncation
-// to a natively served request body. A denied or unsafe rewrite is answered
-// locally with the dialect's 400 naming the feature and path (the upstream
-// is never contacted, so the exchange classifies as a local failure); an
-// unexpected truncator failure is a local 500. Successful truncation is logged as
-// one native request loss line. refused reports that an error was already
-// written and the caller must stop.
-func truncateNativeEnumsOrRefuse(w http.ResponseWriter, r *http.Request, nr *NativeRoute, limits transcode.BodyLimits, body []byte, report *transcode.ConversionReport) ([]byte, bool) {
-	out, err := transcode.TruncateNativeRequestEnums(nr.Protocol, body, nr.LossPolicy, report)
-	if err != nil {
-		_, refused := transcode.IsNativeEnumRefused(err)
-		var unsafe *transcode.UnsafeEnumTruncationError
-		_, tooLarge := transcode.IsSchemaTooLarge(err)
-		if refused || errors.As(err, &unsafe) || tooLarge {
-			writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest,
-				transcode.BoundErrorMessage("natively served request: "+err.Error(), limits.ErrorMessageBytes))
-			return body, true
-		}
-		// The client sees only the generic 500; the operator log carries
-		// the truncator's own error so the failure is diagnosable without
-		// the client.
-		log.Printf("native: %s %s: enum truncation failed: %s",
-			transcode.LogSafeText(r.Method), transcode.LogSafeText(r.URL.Path),
-			transcode.LogSafeText(err.Error()))
-		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
-		return body, true
-	}
-	return out, false
-}
-
-// dropNativeToolResultContent applies the route's opt-in content drop
-// to a natively served Chat request body whose upstream rejects
-// non-empty tool output after an assistant tool_calls item. A denied
-// approval is answered locally with the dialect 400 naming the feature;
-// an unexpected failure is a local 500. The report collects the loss
-// for the caller to log after its size gate. refused reports that an
-// error was already written and the caller must stop. Other native
-// dialects carry no Chat tool messages and pass through unchanged.
-func dropNativeToolResultContent(w http.ResponseWriter, r *http.Request, nr *NativeRoute, limits transcode.BodyLimits, body []byte, report *transcode.ConversionReport) ([]byte, bool) {
-	if nr.Protocol != transcode.NativeChat {
-		return body, false
-	}
-	out, err := transcode.DropNativeToolResultContent(body, nr.LossPolicy, report)
-	if err != nil {
-		if _, refused := transcode.IsToolResultContentDropped(err); refused {
-			writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest,
-				transcode.BoundErrorMessage("natively served request: "+err.Error(), limits.ErrorMessageBytes))
-			return body, true
-		}
-		log.Printf("native: %s %s: tool result content drop failed: %s",
-			transcode.LogSafeText(r.Method), transcode.LogSafeText(r.URL.Path),
-			transcode.LogSafeText(err.Error()))
-		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
-		return body, true
-	}
-	return out, false
-}
 
 // writeNativeDialectError renders a local error in the route's client
 // dialect. Chat has no client error shape of its own, so it uses the

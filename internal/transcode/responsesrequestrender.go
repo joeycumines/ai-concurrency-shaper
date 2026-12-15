@@ -442,18 +442,10 @@ func RenderResponsesRequest(
 	// provide one: under strict policy the conversion is rejected, and under
 	// the tool_schema_strictness permission it emits explicit strict:false —
 	// the non-tightening value — never an omitted or guessed strict.
-	enumNoted := false
 	for _, tool := range request.Tools {
 		parameters := tool.JSONSchema
 		if len(parameters) == 0 {
 			parameters = json.RawMessage(`{"type":"object"}`)
-		}
-		// The oversized-enum gate is target-independent: a denying policy
-		// refuses locally on every dialect, not only on Chat renders.
-		if rewritten, changed, err := truncateToolSchemaEnum(parameters, context != nil && context.Capabilities.LargeToolEnums, context.lossPolicy(), &report, "tools[].parameters.enum", &enumNoted); err != nil {
-			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
-		} else if changed {
-			parameters = rewritten
 		}
 		strict, err := responsesToolStrictField(context, tool, &report)
 		if err != nil {

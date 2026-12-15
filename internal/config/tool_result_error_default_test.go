@@ -208,63 +208,6 @@ func TestNegationWithdrawsStructuredOutputStrictnessDefault(t *testing.T) {
 	}
 }
 
-// Oversized tool-schema enums are truncated on Chat renders under this
-// approval; the CLI default policy approves it for providers enforcing the
-// OpenAI-side size limit, while strict defaults and negation refuse the
-// truncation instead of silently narrowing the client's schema.
-func TestDefaultPolicyApprovesToolSchemaEnumSize(t *testing.T) {
-	cfg, err := Parse([]string{
-		"-upstream", "https://api.openai.com",
-		"-transcode-messages-chat",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.ResolveAndValidate(); err != nil {
-		t.Fatal(err)
-	}
-	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
-	if !policy.Allows(transcode.FeatureToolSchemaEnumSize) {
-		t.Fatal("the CLI default policy must approve tool_schema_enum_size (oversized enums truncate instead of failing at the upstream)")
-	}
-}
-
-func TestStrictDefaultsStillRejectToolSchemaEnumSize(t *testing.T) {
-	cfg, err := Parse([]string{
-		"-upstream", "https://api.openai.com",
-		"-transcode-messages-chat",
-		"-transcode-strict-defaults",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.ResolveAndValidate(); err != nil {
-		t.Fatal(err)
-	}
-	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
-	if policy.Allows(transcode.FeatureToolSchemaEnumSize) {
-		t.Fatal("-transcode-strict-defaults must withdraw the tool_schema_enum_size approval")
-	}
-}
-
-func TestNegationWithdrawsToolSchemaEnumSizeDefault(t *testing.T) {
-	cfg, err := Parse([]string{
-		"-upstream", "https://api.openai.com",
-		"-transcode-messages-chat",
-		"-transcode-allow-loss", "!tool_schema_enum_size",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.ResolveAndValidate(); err != nil {
-		t.Fatal(err)
-	}
-	policy := cfg.Providers[0].TranscodeMappings()[0].Mapping.LossPolicy
-	if policy.Allows(transcode.FeatureToolSchemaEnumSize) {
-		t.Fatal("an explicit negation must withdraw the tool_schema_enum_size default")
-	}
-}
-
 func TestStrictDefaultsStillRejectRequestCitations(t *testing.T) {
 	cfg, err := Parse([]string{
 		"-upstream", "https://api.openai.com",

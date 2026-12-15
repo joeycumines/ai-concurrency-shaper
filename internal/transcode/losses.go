@@ -77,16 +77,6 @@ const (
 	// carry: rejected under strict policy, deterministically encoded as the
 	// tool_result_json_envelope text under its own loss key when approved.
 	FeatureToolResultMultimodalContent Feature = "tool_result_multimodal_content"
-	// ToolResultContentDropped covers a tool result whose content bytes
-	// are omitted entirely: some Chat upstreams validate replayed
-	// tool-call history through their own Responses-shaped internal
-	// schema and reject any non-empty output after an assistant
-	// tool_calls item, while accepting a content-less tool message. The
-	// omission is destructive (the model never sees the result), so it
-	// is a policy-gated loss, never a silent default: it fires only when
-	// the operator enabled the tool_result_content_drop capability AND
-	// approved this key.
-	FeatureToolResultContentDropped Feature = "tool_result_content_dropped"
 	// ToolResultTextJoin is the SANCTIONED-ENCODING note for a multi-part
 	// all-text tool result rendered to a Chat tool message: the chat dialect
 	// carries tool content as a single string, so multiple text parts are
@@ -252,14 +242,6 @@ const (
 	// VacuousSchemaBounds records removal of tool-schema bounds admitting
 	// every finite float64 (a note within that numeric domain, never a loss).
 	FeatureVacuousSchemaBounds Feature = "vacuous_schema_bounds"
-	// ToolSchemaEnumSize covers the truncation of an oversized tool-schema
-	// enum (more than 250 values AND a combined string length over 15000
-	// characters, the OpenAI-side limit some chat providers enforce) to
-	// the longest prefix within that conditional limit. Truncation is applied
-	// only when it narrows the complete schema: a policy-gated loss (default-approved
-	// for the providers that reject the oversized form), rejected under
-	// strict policy.
-	FeatureToolSchemaEnumSize Feature = "tool_schema_enum_size"
 	// Metadata covers request metadata that the configured chat provider
 	// does not accept (the metadata capability is withdrawn).
 	FeatureMetadata Feature = "metadata"
@@ -462,8 +444,6 @@ const (
 	FeatureProviderAudioData Feature = "provider_audio_data"
 )
 
-const toolSchemaEnumTruncateDetail = "an enum over the upstream's size limit (more than 250 values and a combined string length over 15000 characters) is truncated to the longest prefix satisfying that rule; dropped values become unselectable"
-
 // lossEntry pairs a loss key with the description used by the per-request log
 // and the startup summary. The registry order is canonical.
 type lossEntry struct {
@@ -484,7 +464,6 @@ var lossRegistry = []lossEntry{
 	{FeatureToolSchemaStrictness, "the source tool schema has no strictness semantic; the Responses function-tool contract requires explicit strict, emitted as strict:false under this permission"},
 	{FeatureToolResultErrorStatus, "the tool result error status cannot be reproduced in the target; the permissive encoding is the visible error_status_prefix text"},
 	{FeatureToolResultMultimodalContent, "multimodal tool-result content cannot be carried by a Chat tool message; under this permission it is encoded as the tool_result_json_envelope text"},
-	{FeatureToolResultContentDropped, "the tool result content is omitted entirely for an upstream that rejects non-empty tool output after an assistant tool call; the model does not see the result"},
 	{FeatureNamespaceReplayUndeclared, "replayed function_call history names a namespace the rendering exchange does not declare for that name; the qualifier cannot be mapped to a flattening target, so the call is forwarded under its bare child name and may be unresolvable there. A target that carries the qualifier natively receives it unchanged, so no loss occurs there"},
 	{FeatureOutputItemBoundaries, "output item boundaries and conversation-state output items (function_call_output) cannot be reproduced in the target"},
 	{FeatureOutputPhase, "the output message phase (commentary vs final_answer) cannot be reproduced in the target"},
@@ -511,7 +490,6 @@ var lossRegistry = []lossEntry{
 	{FeatureStructuredOutput, "the structured-output format cannot be reproduced in the target"},
 	{FeatureStructuredOutputStrictness, "the structured-output schema uses constructs outside OpenAI strict mode (such as optional properties or open objects); strict:true forwards verbatim with the schema unchanged on every OpenAI target and the likely upstream rejection is noted (never a downgrade, never a local refusal); extended_structured_outputs suppresses the note"},
 	{FeatureVacuousSchemaBounds, "tool schema numeric bounds admitting every finite float64 are removed for a chat provider that rejects them"},
-	{FeatureToolSchemaEnumSize, toolSchemaEnumTruncateDetail},
 	{FeatureMetadata, "request metadata is not forwarded because the target provider does not accept it"},
 	{FeatureParallelToolCalls, "the parallel-tool-calls setting cannot be reproduced in the target"},
 	{FeatureStopSequences, "stop sequences cannot be reproduced in the target"},

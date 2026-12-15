@@ -411,7 +411,6 @@ func RenderChatRequest(
 	// decode-and-remarshal round trip can corrupt its numbers. An absent schema is omitted, matching the source's
 	// presence.
 	boundsNoted := false
-	enumNoted := false
 	for _, tool := range request.Tools {
 		parameters := tool.JSONSchema
 		if !capabilities.Float64Bounds {
@@ -432,16 +431,6 @@ func RenderChatRequest(
 					}
 				}
 			}
-		}
-		// Upstreams with larger enum support receive the original schema.
-		// Otherwise truncation must preserve whole-schema narrowing and
-		// the loss policy must approve the removed choices. A denying
-		// policy names the denial before any narrowing proof runs, so an
-		// unsafe schema cannot mask the operator's configured verdict.
-		if rewritten, changed, err := truncateToolSchemaEnum(parameters, capabilities.LargeToolEnums, context.lossPolicy(), &report, "tools[].function.parameters.enum", &enumNoted); err != nil {
-			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
-		} else if changed {
-			parameters = rewritten
 		}
 		out.Tools = append(out.Tools, ChatTool{
 			Type: ChatToolTypeFunction,

@@ -560,7 +560,6 @@ func renderMessagesTools(
 	out *anthropicmessages.Request,
 	report *ConversionReport,
 ) error {
-	enumNoted := false
 	for i, tool := range request.Tools {
 		// strict:false asserts NO enforcement, which is exactly what the
 		// Messages wire does, so only a truthy strict is a loss: gating on
@@ -583,11 +582,6 @@ func renderMessagesTools(
 		schema := tool.JSONSchema
 		if len(schema) == 0 {
 			schema = json.RawMessage(`{"type":"object"}`)
-		}
-		if rewritten, changed, err := truncateToolSchemaEnum(schema, context != nil && context.Capabilities.LargeToolEnums, context.lossPolicy(), report, "tools[].input_schema.enum", &enumNoted); err != nil {
-			return err
-		} else if changed {
-			schema = rewritten
 		}
 		rendered := anthropicmessages.Tool{
 			Name:        tool.Name,

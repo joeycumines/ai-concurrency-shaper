@@ -55,12 +55,8 @@ func RenderInteractionsRequest(request CanonicalRequest, context *ExchangeContex
 	if len(instruction) > 0 {
 		out.SystemInstruction = new(strings.Join(instruction, "\n"))
 	}
-	enumNoted := false
 	for i, tool := range request.Tools {
-		parameters, _, err := truncateToolSchemaEnum(tool.JSONSchema, context != nil && context.Capabilities.LargeToolEnums, policy, &report, "tools[].parameters.enum", &enumNoted)
-		if err != nil {
-			return nil, report, err
-		}
+		parameters := tool.JSONSchema
 		if tool.Strict != nil && *tool.Strict {
 			if err := report.Lose(policy, FeatureGeminiToolStrictness, fmt.Sprintf("tools[%d].strict", i),
 				"per-tool strictness cannot be reproduced in an Interactions request"); err != nil {
