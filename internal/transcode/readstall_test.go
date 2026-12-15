@@ -1,6 +1,8 @@
 package transcode
 
 import (
+	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -70,5 +72,102 @@ func TestTranscodedStalledUploadBoundedByAdmissionDeadline(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("stalled upload was not interrupted at the admission deadline")
+	}
+}
+
+// TestReadBoundedRequestBodyContentLengthLimitPlusOneDoesNotCancelContext pins
+// the HTTP/1.1 backgroundRead interaction: when Content-Length == limit+1,
+// io.ReadAll consumes the final byte and net/http starts backgroundRead().
+// Calling SetReadDeadline(time.Now()) afterward would wake backgroundRead with
+// os.ErrDeadlineExceeded and cancel r.Context() on a healthy client.
+func TestReadBoundedRequestBodyContentLengthLimitPlusOneDoesNotCancelContext(t *testing.T) {
+	const limit = int64(64)
+	ctxErrCh := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(WithAdmissionDeadline(r.Context(), time.Now().Add(5*time.Second)))
+		body, err := ReadBoundedRequestBody(w, r, limit)
+		if err != nil {
+			t.Errorf("ReadBoundedRequestBody err = %v, want nil", err)
+		}
+		if int64(len(body)) != limit+1 {
+			t.Errorf("len(body) = %d, want %d", len(body), limit+1)
+		}
+		// Give net/http's backgroundRead goroutine a moment to settle if
+		// SetReadDeadline(time.Now()) had been called spuriously.
+		time.Sleep(30 * time.Millisecond)
+		ctxErrCh <- r.Context().Err()
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+	}))
+	defer srv.Close()
+
+	client := srv.Client()
+	payload := bytes.Repeat([]byte("a"), int(limit+1))
+	resp, err := client.Post(srv.URL, "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", resp.StatusCode)
+	}
+	if ctxErr := <-ctxErrCh; ctxErr != nil {
+		t.Fatalf("r.Context().Err() = %v, want nil (ContentLength == limit+1 must not poison backgroundRead)", ctxErr)
+	}
+}
+
+// TestReadBoundedRequestBodyZeroLengthDoesNotPoisonBackgroundRead verifies that
+// a Content-Length == 0 request with an expired admission deadline does not arm
+// SetReadDeadline against HTTP/1.1's already-running backgroundRead().
+func TestReadBoundedRequestBodyZeroLengthDoesNotPoisonBackgroundRead(t *testing.T) {
+	ctxErrCh := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(WithAdmissionDeadline(r.Context(), time.Now().Add(-time.Second)))
+		body, err := ReadBoundedRequestBody(w, r, 1024)
+		if err != nil {
+			t.Errorf("ReadBoundedRequestBody err = %v, want nil", err)
+		}
+		if len(body) != 0 {
+			t.Errorf("len(body) = %d, want 0", len(body))
+		}
+		time.Sleep(30 * time.Millisecond)
+		ctxErrCh <- r.Context().Err()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	resp, err := srv.Client().Post(srv.URL, "application/json", http.NoBody)
+	if err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if ctxErr := <-ctxErrCh; ctxErr != nil {
+		t.Fatalf("r.Context().Err() = %v, want nil", ctxErr)
+	}
+}
+
+// TestReadBoundedRequestBodyExpiredStampOnLiveSocketReturnsDeadline verifies
+// that an already-expired controlling admission deadline on a non-empty live
+// socket fails immediately with ErrReadDeadlineExceeded rather than racing
+// SetReadDeadline against onHitEOF.
+func TestReadBoundedRequestBodyExpiredStampOnLiveSocketReturnsDeadline(t *testing.T) {
+	errCh := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(WithAdmissionDeadline(r.Context(), time.Now().Add(-time.Second)))
+		_, err := ReadBoundedRequestBody(w, r, 1024)
+		errCh <- err
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}))
+	defer srv.Close()
+
+	resp, err := srv.Client().Post(srv.URL, "application/json", bytes.NewReader([]byte(`{"hello":"world"}`)))
+	if err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if got := <-errCh; !errors.Is(got, ErrReadDeadlineExceeded) {
+		t.Fatalf("err = %v, want ErrReadDeadlineExceeded", got)
 	}
 }

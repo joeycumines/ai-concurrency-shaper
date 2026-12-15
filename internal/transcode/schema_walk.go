@@ -81,7 +81,7 @@ func (l *schemaLocation) child(segment string) *schemaLocation {
 // the walk's bound; the owning document reports whether the bound tripped.
 func (d *schemaDocument) allocIndex() bool {
 	d.indexAlloc++
-	return d.indexAlloc < maxSchemaIndexAllocs
+	return d.indexAlloc <= maxSchemaIndexAllocs
 }
 
 func (l *schemaLocation) pointer() string {

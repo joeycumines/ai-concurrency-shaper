@@ -146,7 +146,9 @@ func (p *Proxy) serveLimited(w http.ResponseWriter, r *http.Request, flightID ui
 	if p.queueComments > 0 && !transcode.IsGeminiOperationPath(r.URL.Path) {
 		if recIsRecorder && queueCommentsEligible(r) && transcode.AcceptIsEventStream(r.Header.Get("Accept")) {
 			if canCommitCommentsWithUnreadBody(r) || http.NewResponseController(rec).EnableFullDuplex() == nil {
-				commitComments = !bodyBlocksStreamCommit(w, r, ctx)
+				var blocks bool
+				r, blocks = bodyBlocksStreamCommit(w, r, ctx)
+				commitComments = !blocks
 			}
 		}
 	}
@@ -588,13 +590,20 @@ func (p *Proxy) writeAdmissionFailure(w http.ResponseWriter, ctx context.Context
 // the socket read and Close waits for the same mutex. The read deadline of
 // the underlying connection can, so it is moved to now; Close is the fallback
 // for writers without deadline support.
-func bodyBlocksStreamCommit(w http.ResponseWriter, r *http.Request, probeContext context.Context) bool {
+// When the inspection consumes the socket body to EOF (or records a read
+// error), the remaining body is purely in-memory, so the returned request
+// clears any stamped admission deadline: a downstream ReadBoundedRequestBody
+// will neither arm SetReadDeadline against HTTP/1.1's already-started
+// backgroundRead() nor misclassify a replayed read error as a 504 queue
+// timeout. When unread bytes remain beyond the 10 MiB probe cap, the stamp is
+// preserved so the downstream read remains bounded.
+func bodyBlocksStreamCommit(w http.ResponseWriter, r *http.Request, probeContext context.Context) (*http.Request, bool) {
 	if r == nil || r.Method != http.MethodPost || r.Body == nil || r.ContentLength == 0 {
-		return false
+		return r, false
 	}
 	const limit = int64(10 << 20)
 	if r.ContentLength > limit {
-		return true
+		return r, true
 	}
 	origBody := r.Body
 	// interruptArmed records that the callback actually moved the
@@ -626,26 +635,35 @@ func bodyBlocksStreamCommit(w http.ResponseWriter, r *http.Request, probeContext
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	}
 	if err != nil {
-		r.Body = &bodyReadCloser{
+		out := r.WithContext(transcode.WithAdmissionDeadline(r.Context(), time.Time{}))
+		out.Body = &bodyReadCloser{
 			Reader: &errorBodyReader{rest: bytes.NewReader(buf), err: err},
 			Closer: origBody,
 		}
-		return true
-	}
-	r.Body = &bodyReadCloser{
-		Reader: io.MultiReader(bytes.NewReader(buf), origBody),
-		Closer: origBody,
+		return out, true
 	}
 	if int64(len(buf)) > limit {
-		return true
+		r.Body = &bodyReadCloser{
+			Reader: io.MultiReader(bytes.NewReader(buf), origBody),
+			Closer: origBody,
+		}
+		return r, true
+	}
+	// The entire body was read to EOF into buf: clear the admission stamp and
+	// serve purely from memory (still closing origBody when the handler closes
+	// r.Body).
+	out := r.WithContext(transcode.WithAdmissionDeadline(r.Context(), time.Time{}))
+	out.Body = &bodyReadCloser{
+		Reader: bytes.NewReader(buf),
+		Closer: origBody,
 	}
 	var probe struct {
 		Stream *bool `json:"stream"`
 	}
 	if err := json.Unmarshal(buf, &probe); err != nil {
-		return true
+		return out, true
 	}
-	return probe.Stream != nil && !*probe.Stream
+	return out, probe.Stream != nil && !*probe.Stream
 }
 
 // startQueueComments commits the SSE streaming representation (200 +

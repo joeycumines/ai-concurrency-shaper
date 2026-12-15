@@ -598,3 +598,53 @@ func TestShorterParentDeadlineThanAdmissionStampNotQueueTimeout(t *testing.T) {
 		t.Fatalf("TotalTimeout = %d, want 0: shorter parent deadline is not a queue timeout", snap.TotalTimeout)
 	}
 }
+
+// TestBodyBlocksStreamCommitClearsAdmissionDeadlineWhenBuffered verifies that
+// once bodyBlocksStreamCommit buffers a request body (or records a read error),
+// the returned request clears any stamped admission deadline so a subsequent
+// handler read after the original stamp expires never arms SetReadDeadline
+// against HTTP/1.1 backgroundRead() or turns a replayed error into a 504.
+// When unread bytes remain beyond the 10 MiB probe cap, the stamp is preserved.
+func TestBodyBlocksStreamCommitClearsAdmissionDeadlineWhenBuffered(t *testing.T) {
+	deadline := time.Now().Add(time.Minute)
+
+	// 1. Small body read to EOF: stamp must be cleared.
+	smallReq := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"m","stream":true}`))
+	smallReq = smallReq.WithContext(transcode.WithAdmissionDeadline(smallReq.Context(), deadline))
+	out, blocked := bodyBlocksStreamCommit(httptest.NewRecorder(), smallReq, smallReq.Context())
+	if blocked {
+		t.Fatal("streaming body unexpectedly blocked stream commit")
+	}
+	if got := transcode.AdmissionDeadlineFromContext(out.Context()); !got.IsZero() {
+		t.Fatalf("buffered body still carries admission deadline %v, want zero", got)
+	}
+
+	// 2. Non-deadline read error: stamp must be cleared so downstream replay
+	// classifies as 400 rather than 504 queue timeout.
+	errReq := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	errReq.ContentLength = -1
+	errReq.Body = &failingReadBody{rest: []byte(`{"model":`), err: errors.New("connection reset")}
+	errReq = errReq.WithContext(transcode.WithAdmissionDeadline(errReq.Context(), deadline))
+	outErr, blockedErr := bodyBlocksStreamCommit(httptest.NewRecorder(), errReq, errReq.Context())
+	if !blockedErr {
+		t.Fatal("errored body must block stream commit")
+	}
+	if got := transcode.AdmissionDeadlineFromContext(outErr.Context()); !got.IsZero() {
+		t.Fatalf("errored body still carries admission deadline %v, want zero", got)
+	}
+
+	// 3. Oversize (>10 MiB) body with unknown length: unread bytes remain, so
+	// the admission deadline stamp must be preserved.
+	large := `{"padding":"` + strings.Repeat("x", (10<<20)+16) + `"}`
+	largeReq := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	largeReq.ContentLength = -1
+	largeReq.Body = io.NopCloser(strings.NewReader(large))
+	largeReq = largeReq.WithContext(transcode.WithAdmissionDeadline(largeReq.Context(), deadline))
+	outLarge, blockedLarge := bodyBlocksStreamCommit(httptest.NewRecorder(), largeReq, largeReq.Context())
+	if !blockedLarge {
+		t.Fatal("oversize body must block stream commit")
+	}
+	if got := transcode.AdmissionDeadlineFromContext(outLarge.Context()); !got.Equal(deadline) {
+		t.Fatalf("oversize body admission deadline = %v, want preserved %v", got, deadline)
+	}
+}
