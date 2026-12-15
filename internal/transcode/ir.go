@@ -396,6 +396,24 @@ func AdmissionDeadlineFromContext(ctx context.Context) time.Time {
 	return time.Time{}
 }
 
+type bufferedBodyKey struct{}
+
+// WithBufferedBody marks ctx as carrying an already-buffered in-memory request
+// body (whose underlying socket already reached EOF or failed) and clears any
+// stamped admission deadline. Downstream ReadBoundedRequestBody skips both
+// deadline arming and oversize close-drain SetReadDeadline calls so HTTP/1.1
+// connReader.backgroundRead() is never woken on a healthy client.
+func WithBufferedBody(ctx context.Context) context.Context {
+	ctx = WithAdmissionDeadline(ctx, time.Time{})
+	return context.WithValue(ctx, bufferedBodyKey{}, true)
+}
+
+// HasBufferedBody reports whether ctx was marked with WithBufferedBody.
+func HasBufferedBody(ctx context.Context) bool {
+	buffered, _ := ctx.Value(bufferedBodyKey{}).(bool)
+	return buffered
+}
+
 // lossPolicy returns the exchange loss policy, or the strictest policy when
 // the context is nil.
 func (c *ExchangeContext) lossPolicy() LossPolicy {

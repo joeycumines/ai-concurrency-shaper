@@ -171,3 +171,55 @@ func TestReadBoundedRequestBodyExpiredStampOnLiveSocketReturnsDeadline(t *testin
 		t.Fatalf("err = %v, want ErrReadDeadlineExceeded", got)
 	}
 }
+
+// TestReadBoundedRequestBodyBufferedOversizeDoesNotPoisonBackgroundRead
+// verifies that once an upstream stage has buffered the socket body to EOF and
+// marked the request with WithBufferedBody, a downstream ReadBoundedRequestBody
+// with a smaller limit (where ContentLength > limit+1) skips both deadline
+// arming and the oversize close-drain SetReadDeadline so HTTP/1.1
+// backgroundRead() never cancels r.Context().
+func TestReadBoundedRequestBodyBufferedOversizeDoesNotPoisonBackgroundRead(t *testing.T) {
+	const limit = int64(64)
+	ctxErrCh := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// First stage consumes the HTTP/1.1 socket to EOF (starting
+		// backgroundRead) and hands off a buffered body with WithBufferedBody.
+		full, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("initial read: %v", err)
+		}
+		_ = r.Body.Close()
+		out := r.WithContext(WithBufferedBody(r.Context()))
+		out.Body = io.NopCloser(bytes.NewReader(full))
+		// Even if an intermediate layer re-stamps an expired admission
+		// deadline (e.g. CatalogSuiteHandler -> serveLimited), HasBufferedBody
+		// still prevents touching the already-EOF socket.
+		out = out.WithContext(WithAdmissionDeadline(out.Context(), time.Now().Add(-time.Second)))
+
+		body, err := ReadBoundedRequestBody(w, out, limit)
+		if err != nil {
+			t.Errorf("ReadBoundedRequestBody err = %v, want nil", err)
+		}
+		if int64(len(body)) != limit+1 {
+			t.Errorf("len(body) = %d, want %d", len(body), limit+1)
+		}
+		time.Sleep(30 * time.Millisecond)
+		ctxErrCh <- out.Context().Err()
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+	}))
+	defer srv.Close()
+
+	payload := bytes.Repeat([]byte("z"), int(limit+256))
+	resp, err := srv.Client().Post(srv.URL, "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", resp.StatusCode)
+	}
+	if ctxErr := <-ctxErrCh; ctxErr != nil {
+		t.Fatalf("r.Context().Err() = %v, want nil (buffered oversize read must not poison backgroundRead)", ctxErr)
+	}
+}

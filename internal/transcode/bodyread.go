@@ -29,7 +29,8 @@ var ErrReadDeadlineExceeded = errors.New("read request body: admission deadline 
 // SetReadDeadline(time.Now()) after EOF wakes backgroundRead with
 // os.ErrDeadlineExceeded and cancels r.Context() on a healthy client. To avoid
 // poisoning r.Context():
-//   - Zero-length / http.NoBody requests skip deadline arming entirely.
+//   - Zero-length, http.NoBody, and already-buffered handoff requests
+//     (HasBufferedBody) skip deadline arming and oversize drain aborts entirely.
 //   - If the stamped admission deadline has already expired before reading a
 //     live body begins, fail immediately with ErrReadDeadlineExceeded instead
 //     of racing SetReadDeadline against EOF.
@@ -42,7 +43,7 @@ var ErrReadDeadlineExceeded = errors.New("read request body: admission deadline 
 //     ContentLength == limit+1 already reached EOF.
 func ReadBoundedRequestBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
 	origBody := r.Body
-	if origBody == http.NoBody || r.ContentLength == 0 {
+	if origBody == http.NoBody || r.ContentLength == 0 || HasBufferedBody(r.Context()) {
 		body, err := io.ReadAll(io.LimitReader(origBody, limit+1))
 		_ = origBody.Close()
 		return body, err
@@ -110,12 +111,18 @@ func ReadBoundedRequestBody(w http.ResponseWriter, r *http.Request, limit int64)
 	readCtxErr := readCtx.Err()
 	deadlineHit := stampedIsControlling && errors.Is(readCtxErr, context.DeadlineExceeded)
 
+	var interruptCtxErr error
 	if stopInterrupt != nil {
 		// stopInterrupt reports false once the callback goroutine has been
 		// SCHEDULED, not when it has finished: wait on interruptDone so its
 		// SetReadDeadline/Close cannot land after the reset below.
 		if !stopInterrupt() {
 			<-interruptDone
+			// Sample readCtx.Err() BEFORE cancel(): AfterFunc only runs when
+			// readCtx is done, so interruptCtxErr is guaranteed non-nil and
+			// captures an expiry that landed between the readCtxErr sample
+			// above and stopInterrupt().
+			interruptCtxErr = readCtx.Err()
 		}
 	}
 	if cancel != nil {
@@ -153,13 +160,13 @@ func ReadBoundedRequestBody(w http.ResponseWriter, r *http.Request, limit int64)
 	if err == nil && callbackArmedDeadline {
 		// The interrupt fired SetReadDeadline(time.Now()) concurrently with
 		// EOF; r.Context() may now be poisoned by HTTP/1.1 backgroundRead().
-		// Report the expiry honestly rather than returning (body, nil) into a
-		// cancelled context.
-		if deadlineHit {
+		// Report the expiry honestly using interruptCtxErr rather than
+		// returning (body, nil) into a cancelled context.
+		if stampedIsControlling && errors.Is(interruptCtxErr, context.DeadlineExceeded) {
 			return body, ErrReadDeadlineExceeded
 		}
-		if readCtxErr != nil {
-			return body, readCtxErr
+		if interruptCtxErr != nil {
+			return body, interruptCtxErr
 		}
 	}
 	return body, err

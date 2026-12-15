@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
@@ -261,7 +260,7 @@ func (d *multiTranscodeDispatcher) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		// The remaining reads replay buffered bytes: clear the admission
 		// stamp so an expired deadline cannot arm a socket deadline in the
 		// chosen handler or turn a replayed error into a 504.
-		out := *r.WithContext(transcode.WithAdmissionDeadline(r.Context(), time.Time{}))
+		out := *r.WithContext(transcode.WithBufferedBody(r.Context()))
 		if err != nil {
 			out.Body = &errorBodyReader{rest: bytes.NewReader(body), err: err}
 		} else {

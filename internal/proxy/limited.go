@@ -635,7 +635,7 @@ func bodyBlocksStreamCommit(w http.ResponseWriter, r *http.Request, probeContext
 		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	}
 	if err != nil {
-		out := r.WithContext(transcode.WithAdmissionDeadline(r.Context(), time.Time{}))
+		out := r.WithContext(transcode.WithBufferedBody(r.Context()))
 		out.Body = &bodyReadCloser{
 			Reader: &errorBodyReader{rest: bytes.NewReader(buf), err: err},
 			Closer: origBody,
@@ -649,10 +649,10 @@ func bodyBlocksStreamCommit(w http.ResponseWriter, r *http.Request, probeContext
 		}
 		return r, true
 	}
-	// The entire body was read to EOF into buf: clear the admission stamp and
-	// serve purely from memory (still closing origBody when the handler closes
-	// r.Body).
-	out := r.WithContext(transcode.WithAdmissionDeadline(r.Context(), time.Time{}))
+	// The entire body was read to EOF into buf: mark the handoff as buffered
+	// (clearing the admission stamp) and serve purely from memory (still
+	// closing origBody when the handler closes r.Body).
+	out := r.WithContext(transcode.WithBufferedBody(r.Context()))
 	out.Body = &bodyReadCloser{
 		Reader: bytes.NewReader(buf),
 		Closer: origBody,

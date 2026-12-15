@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
@@ -303,7 +302,7 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 	// an expired stamp must not arm a socket deadline downstream or
 	// misclassify a replayed non-deadline error as a 504 queue timeout.
 	restoreOriginal := func() *http.Request {
-		out := *r.WithContext(transcode.WithAdmissionDeadline(r.Context(), time.Time{}))
+		out := *r.WithContext(transcode.WithBufferedBody(r.Context()))
 		out.Body = io.NopCloser(bytes.NewReader(body))
 		out.GetBody = func() (io.ReadCloser, error) {
 			return io.NopCloser(bytes.NewReader(body)), nil
