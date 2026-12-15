@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-16
+
 ### Added
 
 - Provider schema capabilities `large_tool_enums` and `extended_structured_outputs` (`-transcode-chat-capability`, off by default): `large_tool_enums` forwards tool-schema enums unchanged on OpenAI-dialect transcoded targets (Chat and Responses) for upstreams that accept their original size, including under strict or denying loss policies; `extended_structured_outputs` preserves `strict:true` enforcement on Chat and Responses targets for non-OpenAI structured-output schemas outside OpenAI's strict subset instead of downgrading to `strict:false` (Chat still requires `structured_outputs` to send the format). The per-route startup loss summary names granted `large_tool_enums` and `extended_structured_outputs` capabilities whenever set.
@@ -279,7 +281,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - The four request renderers now agree on every turn role, not just the assistant role: a marker-signature thinking part is scrubbed from a system or user turn as well as an assistant one, and a thinking part with any other signature is refused centrally instead of being dropped by the first renderer that walked past it.
 
 
-[Unreleased]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.1...v0.9.2
