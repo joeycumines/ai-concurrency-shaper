@@ -1,14 +1,11 @@
 package transcode
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
-	"time"
 )
 
 // readRequestBody reads and bounds the client request body.
@@ -23,14 +20,6 @@ var errDecodedRequestTooLarge = errors.New("decoded request exceeds the decoded-
 // bound (checkEchoSize): the echo renders into every response envelope at up
 // to 6x JSON escaping, so it is bounded as a fail-closed resource limit. It
 // renders as 413 like the decoded-request bound.
-// errReadDeadlineExceeded marks a body read the stamped admission
-// deadline (queue timeout) cut short. It renders as the queue-timeout
-// outcome (504), never a generic 400: the client can be told truthfully
-// that the bound it hit is the admission bound. A client disconnect
-// during the read classifies as client abort instead (the request
-// context itself is done), so this fires only while r.Context() lives.
-var errReadDeadlineExceeded = errors.New("read request body: admission deadline exceeded")
-
 var errEchoTooLarge = errors.New("responses request echo exceeds the echo body limit")
 
 func (h *TranscodeHandler) readRequestBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
@@ -38,71 +27,7 @@ func (h *TranscodeHandler) readRequestBody(w http.ResponseWriter, r *http.Reques
 	if limit <= 0 {
 		limit = 32 << 20
 	}
-	// The read is interruptible by the stamped admission deadline plus
-	// client disconnect: (*http.body).Read holds the body mutex across
-	// the socket read, so Close alone cannot break a stalled upload —
-	// move the read deadline to now through the ResponseController
-	// (unwrapping the flow tap and status recorder), with Close as the
-	// fallback for writers without deadline support. Close alone is
-	// NOT sufficient: it blocks on the same mutex the read holds.
-	//
-	// The interrupt is armed ONLY when an admission deadline is stamped:
-	// with none (direct handler use, tests, unlimited passthrough) the
-	// plain read runs — arming on the bare request context would close
-	// the body under a pre-cancelled context and misclassify the
-	// exchange (client-abort races belong to classification, not here).
-	origBody := r.Body
-	readCtx := r.Context()
-	// Parent state captured BEFORE the interrupt arms: SetReadDeadline
-	// poisoning can cancel the server request context after it fires,
-	// so only a parent already done before arming proves a disconnect
-	// (as opposed to our own deadline).
-	parentDoneBeforeArm := readCtx.Err() != nil
-	var cancel context.CancelFunc
-	var stopInterrupt func() bool
-	if deadline := AdmissionDeadlineFromContext(readCtx); !deadline.IsZero() {
-		readCtx, cancel = context.WithDeadline(readCtx, deadline)
-		defer cancel()
-		stopInterrupt = context.AfterFunc(readCtx, func() {
-			if http.NewResponseController(w).SetReadDeadline(time.Now()) != nil {
-				_ = origBody.Close()
-			}
-		})
-	}
-	body, err := io.ReadAll(io.LimitReader(origBody, limit+1))
-	// Capture attribution BEFORE lifting the deadline / closing: the
-	// interrupt's own socket poison can cancel the parent context a
-	// moment later, which would flip a deadline expiry into a phantom
-	// client disconnect. The test is therefore pre-arm parent state
-	// (parentDoneBeforeArm) plus derived-deadline-done at failure time:
-	// a disconnect landing in the gap after the read failed but before
-	// this sample still classifies as the timeout (local provenance,
-	// probe cancelled) — bounded, never an upstream outcome.
-	deadlineHit := stopInterrupt != nil && !parentDoneBeforeArm && errors.Is(readCtx.Err(), context.DeadlineExceeded)
-	if stopInterrupt != nil {
-		stopInterrupt()
-	}
-	_ = origBody.Close()
-	// Lift the connection read deadline this read armed before dispatch
-	// (HTTP/2 stream deadlines outlive the handler otherwise; HTTP/1.1
-	// next-read bookkeeping can race it) — the suite handler's precedent.
-	if stopInterrupt != nil {
-		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
-	}
-	// A body that arrived whole is served even if the deadline fired in
-	// the gap after the final read: rejecting it would spuriously fail
-	// a compliant client at the bound. Only a failed read is attributed:
-	// stamped-deadline expiry is the typed timeout; a client disconnect
-	// (request context done) keeps the transport error for the caller's
-	// client-abort classification.
-	// Attribution (captured above, before cancel/restore): derived
-	// deadline done + parent alive BEFORE arming is the queue-timeout
-	// outcome. A disconnect landing after the read failed reads as the
-	// timeout (local provenance, probe cancelled) — disclosed in the
-	// capture comment above; bounded, never an upstream outcome.
-	if err != nil && deadlineHit {
-		return nil, errReadDeadlineExceeded
-	}
+	body, err := ReadBoundedRequestBody(w, r, limit)
 	if err != nil {
 		return nil, err
 	}

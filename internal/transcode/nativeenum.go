@@ -90,6 +90,7 @@ func TruncateNativeRequestEnums(protocol NativeProtocol, body []byte, policy Los
 func truncateNativeToolSchemas(protocol NativeProtocol, body []byte) ([]byte, string, error) {
 	var changedPath string
 	var truncErr error
+	var tooDeep string
 	truncate := func(schema []byte, path string) []byte {
 		rewritten, changed, err := truncateOversizedEnums(schema)
 		if err != nil {
@@ -129,7 +130,11 @@ func truncateNativeToolSchemas(protocol NativeProtocol, body []byte) ([]byte, st
 		})
 	case NativeResponses:
 		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
-			return truncateResponsesTool(tool, truncate), true
+			out, deep := truncateResponsesTool(tool, truncate)
+			if tooDeep == "" {
+				tooDeep = deep
+			}
+			return out, true
 		})
 	case NativeInteractions:
 		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
@@ -158,6 +163,16 @@ func truncateNativeToolSchemas(protocol NativeProtocol, body []byte) ([]byte, st
 	if truncErr != nil {
 		return body, changedPath, truncErr
 	}
+	if tooDeep != "" {
+		// The walk stopped at its depth bound while deeper tool objects
+		// (which may carry enums) remain: refuse instead of forwarding a
+		// schema whose rewrite is incomplete and whose loss record would
+		// not describe what was sent.
+		return body, changedPath, &UnsafeEnumTruncationError{
+			Path:   tooDeep + ".parameters.enum",
+			Reason: fmt.Sprintf("namespace nesting exceeds the supported depth (%d)", maxNativeNamespaceDepth),
+		}
+	}
 	return body, changedPath, nil
 }
 
@@ -165,31 +180,58 @@ func truncateNativeToolSchemas(protocol NativeProtocol, body []byte) ([]byte, st
 // and, recursively, its namespace children's parameters. Namespace
 // children nest below tools[].tools[], and the loss/refusal path names
 // the actual depth so operator debugging lands on the right tool entry.
-func truncateResponsesTool(tool []byte, truncate func(schema []byte, path string) []byte) []byte {
+// The second result names a location beyond the walk's depth bound when
+// deeper tool objects may carry enums the rewrite could not see.
+func truncateResponsesTool(tool []byte, truncate func(schema []byte, path string) []byte) ([]byte, string) {
 	return truncateResponsesToolAt(tool, truncate, "tools[]")
 }
 
 // maxNativeNamespaceDepth bounds Responses namespace recursion: each
 // level previously re-spliced and re-copied the enclosing tool object,
 // so crafted depth turned native truncation quadratic in depth. Real
-// namespaces nest one level; beyond the bound the walk stops descending
-// (leaving deeper schemas untouched) instead of amplifying copies.
+// namespaces nest one level. Past the bound the walk stops descending but
+// reports what it could not inspect: silently skipping deeper schemas
+// would disable the enum policy (a denied enum forwarded, an approved
+// rewrite incomplete).
 const maxNativeNamespaceDepth = 32
 
-func truncateResponsesToolAt(tool []byte, truncate func(schema []byte, path string) []byte, prefix string) []byte {
-	return truncateResponsesToolDepth(tool, truncate, prefix, 0)
+func truncateResponsesToolAt(tool []byte, truncate func(schema []byte, path string) []byte, prefix string) ([]byte, string) {
+	var tooDeep string
+	tool = truncateResponsesToolDepth(tool, truncate, prefix, 0, &tooDeep)
+	return tool, tooDeep
 }
 
-func truncateResponsesToolDepth(tool []byte, truncate func(schema []byte, path string) []byte, prefix string, depth int) []byte {
+func truncateResponsesToolDepth(tool []byte, truncate func(schema []byte, path string) []byte, prefix string, depth int, tooDeep *string) []byte {
 	tool = spliceSchemaMember(tool, "parameters", func(schema []byte) []byte {
 		return truncate(schema, prefix+".parameters.enum")
 	})
 	if depth >= maxNativeNamespaceDepth {
+		markNativeEnumDepth(tool, prefix, tooDeep)
 		return tool
 	}
 	return editMember(tool, "tools", func(child []byte) ([]byte, bool) {
-		return truncateResponsesToolDepth(child, truncate, prefix+".tools[]", depth+1), true
+		return truncateResponsesToolDepth(child, truncate, prefix+".tools[]", depth+1, tooDeep), true
 	})
+}
+
+// markNativeEnumDepth records that tool has namespace children beyond
+// the walk's depth bound carrying something that could be an enum
+// spelling. The check is deliberately conservative (an "enum" inside a
+// description counts): the bounded walk cannot parse what it refuses to
+// descend into, and a false refusal of an absurdly nested namespace is
+// safer than silently skipping the policy.
+func markNativeEnumDepth(tool []byte, prefix string, tooDeep *string) {
+	if *tooDeep != "" {
+		return
+	}
+	member, ok := jsonMember(tool, "tools")
+	if !ok {
+		return
+	}
+	children := tool[member.start:member.end]
+	if bytes.Contains(children, []byte(`"enum"`)) || bytes.Contains(children, []byte(`\u`)) {
+		*tooDeep = prefix + ".tools[]"
+	}
 }
 
 // nativeEnumOversizedPath reports the first oversized-enum loss path in a
@@ -226,7 +268,11 @@ func nativeEnumOversizedPath(protocol NativeProtocol, body []byte) (string, bool
 		})
 	case NativeResponses:
 		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
-			return probeResponsesTool(tool, probe, "tools[]"), true
+			out, deep := probeResponsesTool(tool, probe, "tools[]")
+			if found == "" && deep != "" {
+				found = deep + ".parameters.enum"
+			}
+			return out, true
 		})
 	case NativeInteractions:
 		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
@@ -252,19 +298,22 @@ func nativeEnumOversizedPath(protocol NativeProtocol, body []byte) (string, bool
 	return found, found != ""
 }
 
-func probeResponsesTool(tool []byte, probe func(schema []byte, path string) []byte, prefix string) []byte {
-	return probeResponsesToolDepth(tool, probe, prefix, 0)
+func probeResponsesTool(tool []byte, probe func(schema []byte, path string) []byte, prefix string) ([]byte, string) {
+	var tooDeep string
+	tool = probeResponsesToolDepth(tool, probe, prefix, 0, &tooDeep)
+	return tool, tooDeep
 }
 
-func probeResponsesToolDepth(tool []byte, probe func(schema []byte, path string) []byte, prefix string, depth int) []byte {
+func probeResponsesToolDepth(tool []byte, probe func(schema []byte, path string) []byte, prefix string, depth int, tooDeep *string) []byte {
 	tool = spliceSchemaMember(tool, "parameters", func(schema []byte) []byte {
 		return probe(schema, prefix+".parameters.enum")
 	})
 	if depth >= maxNativeNamespaceDepth {
+		markNativeEnumDepth(tool, prefix, tooDeep)
 		return tool
 	}
 	return editMember(tool, "tools", func(child []byte) ([]byte, bool) {
-		return probeResponsesToolDepth(child, probe, prefix+".tools[]", depth+1), true
+		return probeResponsesToolDepth(child, probe, prefix+".tools[]", depth+1, tooDeep), true
 	})
 }
 

@@ -29,9 +29,13 @@ func TestSchemaCapabilitiesPreserveSupportedRequests(t *testing.T) {
 		schema     string
 		fields     string
 	}{
-		{"tool enum", "large_tool_enums", transcode.FeatureToolSchemaEnumSize, "chat", toolSchema,
+		{"chat tool enum", "large_tool_enums", transcode.FeatureToolSchemaEnumSize, "chat", toolSchema,
 			`,"tools":[{"name":"pick","input_schema":` + toolSchema + `}]`},
-		{"negated tool enum", "large_tool_enums", transcode.FeatureToolSchemaEnumSize, "chat", negatedToolSchema,
+		{"chat negated tool enum", "large_tool_enums", transcode.FeatureToolSchemaEnumSize, "chat", negatedToolSchema,
+			`,"tools":[{"name":"pick","input_schema":` + negatedToolSchema + `}]`},
+		{"responses tool enum", "large_tool_enums", transcode.FeatureToolSchemaEnumSize, "responses", toolSchema,
+			`,"tools":[{"name":"pick","input_schema":` + toolSchema + `}]`},
+		{"responses negated tool enum", "large_tool_enums", transcode.FeatureToolSchemaEnumSize, "responses", negatedToolSchema,
 			`,"tools":[{"name":"pick","input_schema":` + negatedToolSchema + `}]`},
 		{"chat structured output", "extended_structured_outputs", transcode.FeatureStructuredOutputStrictness, "chat", outputSchema,
 			`,"output_config":{"format":{"type":"json_schema","schema":` + outputSchema + `}}`},
@@ -81,19 +85,6 @@ func TestSchemaCapabilitiesPreserveSupportedRequests(t *testing.T) {
 						rendered, report, err = transcode.RenderChatRequest(decoded.Request, context, mapping.ChatCapabilities)
 					} else {
 						rendered, report, err = transcode.RenderResponsesRequest(decoded.Request, context)
-					}
-					// Structured-output cases forward verbatim in every
-					// setting now (dialect-enforced strictness is a Note,
-					// never a refusal); only the enum cases refuse when
-					// the capability is off or negated under denial.
-					if test.feature == transcode.FeatureStructuredOutputStrictness {
-						if err != nil {
-							t.Fatalf("dialect-enforced strictness must never refuse: %v", err)
-						}
-						if !strings.Contains(string(rendered), test.schema) || !strings.Contains(string(rendered), `"strict":true`) {
-							t.Fatalf("supported schema was changed or omitted: %s", rendered)
-						}
-						return
 					}
 					if setting != "enabled" {
 						if err == nil || !strings.Contains(err.Error(), string(test.feature)) {

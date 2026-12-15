@@ -284,16 +284,6 @@ func New(opts ...Option) (*Proxy, error) {
 				nr.RouteKey.Method, nr.RouteKey.Path, verdict,
 			)
 		}
-		if nr.DropToolResultContent && nr.Protocol == transcode.NativeChat {
-			verdict := "denied"
-			if nr.LossPolicy.Allows(transcode.FeatureToolResultContentDropped) {
-				verdict = "approved"
-			}
-			log.Printf(
-				"native: %s %s: tool_result_content_dropped omission %s (loss policy)",
-				nr.RouteKey.Method, nr.RouteKey.Path, verdict,
-			)
-		}
 	}
 
 	// The catalog is a local answer, not an upstream route: build its handler

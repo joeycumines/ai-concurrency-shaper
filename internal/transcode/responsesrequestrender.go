@@ -448,8 +448,8 @@ func RenderResponsesRequest(
 		if len(parameters) == 0 {
 			parameters = json.RawMessage(`{"type":"object"}`)
 		}
-		// The oversized-enum gate is target-independent: a denying policy
-		// refuses locally on every dialect, not only on Chat renders.
+		// Truncate oversized tool-schema enums on OpenAI-dialect targets
+		// (Chat and Responses) unless LargeToolEnums is granted.
 		if rewritten, changed, err := truncateToolSchemaEnum(parameters, context != nil && context.Capabilities.LargeToolEnums, context.lossPolicy(), &report, "tools[].parameters.enum", &enumNoted); err != nil {
 			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
 		} else if changed {

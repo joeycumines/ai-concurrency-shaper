@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/queue"
@@ -56,11 +57,11 @@ func (p *Proxy) serveLimited(w http.ResponseWriter, r *http.Request, flightID ui
 		// request, where an expired queue deadline would be
 		// misclassified as a client cancellation. Only the deadline
 		// instant travels on r.Context() (a context value), so the
-		// handler-phase native body read shares this anchor via
-		// Proxy.readDeadlineContext instead of re-anchoring a fresh
+		// handler-phase body reads share this anchor via
+		// transcode.ReadBoundedRequestBody instead of re-anchoring a fresh
 		// bound: queue wait + read together stay within one timeout.
 		deadline, _ := ctx.Deadline()
-		r = r.WithContext(transcode.WithAdmissionDeadline(withAdmissionDeadline(r.Context(), deadline), deadline))
+		r = r.WithContext(transcode.WithAdmissionDeadline(r.Context(), deadline))
 	}
 
 	// Reject a request the breaker would refuse before reading its body. The
@@ -596,17 +597,33 @@ func bodyBlocksStreamCommit(w http.ResponseWriter, r *http.Request, probeContext
 		return true
 	}
 	origBody := r.Body
+	// interruptArmed records that the callback actually moved the
+	// connection read deadline, so only then is the reset below owed.
+	var interruptArmed atomic.Bool
+	interruptDone := make(chan struct{})
 	stopInterrupt := context.AfterFunc(probeContext, func() {
-		if http.NewResponseController(w).SetReadDeadline(time.Now()) != nil {
-			_ = origBody.Close()
+		defer close(interruptDone)
+		if http.NewResponseController(w).SetReadDeadline(time.Now()) == nil {
+			interruptArmed.Store(true)
+			return
 		}
+		_ = origBody.Close()
 	})
 	buf, err := io.ReadAll(io.LimitReader(origBody, limit+1))
-	if !stopInterrupt() && err == nil {
-		// The interrupt fired after the read finished: the request is
-		// over, and origBody may be closed concurrently, so it must not be
-		// read again.
-		err = probeContext.Err()
+	// stopInterrupt reports false once the callback goroutine has been
+	// SCHEDULED, not when it has run: wait on interruptDone so its
+	// SetReadDeadline/Close cannot land after the reset.
+	if !stopInterrupt() {
+		<-interruptDone
+		if err == nil {
+			// The interrupt fired after the read finished: the request is
+			// over, and origBody may be closed concurrently, so it must not
+			// be read again.
+			err = probeContext.Err()
+		}
+	}
+	if interruptArmed.Load() {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	}
 	if err != nil {
 		r.Body = &bodyReadCloser{

@@ -271,19 +271,19 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	body, err := h.readRequestBody(w, r)
 	if err != nil {
-		if errors.Is(err, errReadDeadlineExceeded) {
+		if errors.Is(err, ErrReadDeadlineExceeded) {
 			h.logRequestError(r, fmt.Errorf("[%s] %s", ProvenanceLocalRequestConversionError, err.Error()))
-			// Record the timeout fact BEFORE the error writer records its
-			// outcome (the sink is once-only): the proxy increments the
-			// timeout counter from it, exactly like an admission timeout.
-			h.recordOutcome(r, Outcome{
-				Provenance:    ProvenanceLocalRequestConversionError,
-				LocalFailure:  true,
-				QueueTimedOut: true,
-			})
+			// The outcome is recorded exactly once, AFTER the response is
+			// written: recording before the write both calls outcomeFn
+			// before any downstream bytes exist (breaching the
+			// once-after-writes contract) and lets the writer's own
+			// recordOutcome be swallowed by the once-only sink without
+			// the QueueTimedOut fact, misclassifying a cleanly written
+			// 504 timeout as aborted.
 			h.writeLocalError(r, w,
 				http.StatusGatewayTimeout, "queue timeout",
-				ProvenanceLocalRequestConversionError)
+				ProvenanceLocalRequestConversionError,
+				withQueueTimedOut())
 			return
 		}
 		if r.Context().Err() != nil && isContextCancellationError(err) {

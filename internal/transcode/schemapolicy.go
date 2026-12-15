@@ -44,14 +44,9 @@ const (
 //     (!Strict) is forwarded verbatim.
 //   - A dialect-enforced schema from a non-OpenAI client (Messages, Gemini,
 //     Interactions: Strict && !StrictExplicit) emits strict:true when the
-//     schema satisfies OpenAI's strict JSON Schema subset. Outside the
-//     subset it forwards strict:true verbatim with the schema bytes
-//     untouched — enforcement is the client's declared intent in its own
-//     dialect, and neither silently weakening it to strict:false nor
-//     refusing the exchange locally is the proxy's call: the upstream
-//     owns the verdict on its own schema support. The likely-rejection
-//     risk is noted observably (a Note, never a policy-gated loss), so
-//     the decision stays attributable in the per-request log.
+//     schema satisfies OpenAI's strict JSON Schema subset, and otherwise
+//     downgrades to strict:false under FeatureStructuredOutputStrictness while
+//     preserving the schema bytes untouched.
 func resolveOpenAIStructuredOutputStrict(
 	output *CanonicalStructuredOutput,
 	extendedSchema bool,
@@ -77,14 +72,15 @@ func resolveOpenAIStructuredOutputStrict(
 	if compatible {
 		return true, nil
 	}
-	if err := report.Note(
+	if err := report.Lose(
+		policy,
 		FeatureStructuredOutputStrictness,
 		"structured_output.strict",
-		fmt.Sprintf("dialect-enforced strict:true forwarded verbatim; schema is outside OpenAI strict mode (%s) and the upstream may reject it", reason),
+		fmt.Sprintf("schema cannot be enforced under OpenAI strict mode (%s); emitting strict:false", reason),
 	); err != nil {
 		return false, err
 	}
-	return true, nil
+	return false, nil
 }
 
 // openAIStrictAllowedKeywords is the subset of JSON Schema keywords
@@ -93,8 +89,8 @@ func resolveOpenAIStructuredOutputStrict(
 // (minLength, maxLength, pattern, a supported format), number (bounds,
 // multipleOf) and array (minItems, maxItems) restrictions. Keywords outside
 // this set (such as oneOf, allOf, not, patternProperties, default) cause
-// strict-mode rejection upstream, so schemas carrying them forward
-// verbatim with a Note (the resolver never downgrades or refuses).
+// strict-mode rejection, so schemas carrying them downgrade to
+// strict:false.
 var openAIStrictAllowedKeywords = map[string]struct{}{
 	"type":                 {},
 	"properties":           {},

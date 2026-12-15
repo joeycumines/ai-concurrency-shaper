@@ -225,3 +225,54 @@ func TestTruncateNativeRequestEnumsMessageContentUntouched(t *testing.T) {
 		t.Fatal("message content mutated, want byte-identical")
 	}
 }
+
+// TestTruncateNativeResponsesNamespaceDepthFailsClosed proves the depth
+// bound never disables the enum policy: a namespace nested past the bound
+// whose unseen children carry an enum is refused under a denying policy
+// (naming the feature) and under an approving one (the rewrite cannot be
+// completed, so no partial schema is sent).
+func TestTruncateNativeResponsesNamespaceDepthFailsClosed(t *testing.T) {
+	values := longEnumVals(300, 100)
+	schema := `{"type":"object","properties":{"choice":{"type":"string","enum":[` + strings.Join(values, ",") + `]}},"required":["choice"],"additionalProperties":false}`
+	nested := func(leaf string) []byte {
+		tool := leaf
+		for range maxNativeNamespaceDepth + 1 {
+			tool = `{"type":"namespace","name":"ns","tools":[` + tool + `]}`
+		}
+		return []byte(`{"model":"m","tools":[` + tool + `]}`)
+	}
+	approved := LossPolicy{Allowed: map[Feature]struct{}{FeatureToolSchemaEnumSize: {}}}
+
+	body := nested(`{"type":"function","name":"leaf","parameters":` + schema + `}`)
+	_, err := TruncateNativeRequestEnums(NativeResponses, body, StrictLossPolicy(), nil)
+	var refused *NativeEnumRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("denied policy: err = %T %v, want NativeEnumRefusedError", err, err)
+	}
+	if !strings.Contains(err.Error(), string(FeatureToolSchemaEnumSize)) {
+		t.Fatalf("denied policy error must name the feature: %v", err)
+	}
+	out, err := TruncateNativeRequestEnums(NativeResponses, body, approved, &ConversionReport{})
+	var unsafe *UnsafeEnumTruncationError
+	if !errors.As(err, &unsafe) {
+		t.Fatalf("approved policy: err = %T %v, want UnsafeEnumTruncationError", err, err)
+	}
+	if string(out) != string(body) {
+		t.Fatal("a refused deep rewrite must return the original body")
+	}
+
+	// No enum below the bound (the small enum sits on the outermost tool):
+	// the bounded walk forwards unchanged.
+	tool := `{"type":"function","name":"leaf","parameters":{"type":"object"}}`
+	for range maxNativeNamespaceDepth {
+		tool = `{"type":"namespace","name":"ns","tools":[` + tool + `]}`
+	}
+	clean := []byte(`{"model":"m","tools":[{"type":"namespace","name":"root","parameters":{"type":"object","properties":{"n":{"type":"string","enum":["a"]}}},"tools":[` + tool + `]}]}`)
+	out, err = TruncateNativeRequestEnums(NativeResponses, clean, approved, nil)
+	if err != nil {
+		t.Fatalf("deep namespace without an enum below the bound: %v", err)
+	}
+	if string(out) != string(clean) {
+		t.Fatal("deep namespace without an enum below the bound was changed")
+	}
+}

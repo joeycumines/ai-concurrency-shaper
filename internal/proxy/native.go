@@ -66,16 +66,6 @@ type NativeRoute struct {
 	// logged as one native request loss line.
 	TruncateEnums bool
 
-	// DropToolResultContent opts this route into omitting tool-result
-	// content on natively served Chat requests: tool messages keep their
-	// tool_call_id but lose their content member. Enable it only for an
-	// upstream that rejects non-empty tool output after an assistant
-	// tool_calls item in replayed history. Off by default: native
-	// serving stays byte-identical. When on, LossPolicy gates every
-	// omission — a denied feature refuses the exchange locally — and
-	// every omitted result is logged as one native request loss line.
-	DropToolResultContent bool
-
 	// LossPolicy gates the opt-in enum truncation above. It is required
 	// (non-nil Allowed map) whenever TruncateEnums is set, so the gate
 	// can never silently default to deny-all or allow-all by accident.
@@ -89,18 +79,6 @@ func (r NativeRoute) Validate() error {
 		return fmt.Errorf(
 			"native route %s %s: enum truncation requires a loss policy; configure one so the narrowing is gated, never silent",
 			r.RouteKey.Method, r.RouteKey.Path,
-		)
-	}
-	if r.DropToolResultContent && r.LossPolicy.Allowed == nil {
-		return fmt.Errorf(
-			"native route %s %s: tool result content drop requires a loss policy; configure one so the omission is gated, never silent",
-			r.RouteKey.Method, r.RouteKey.Path,
-		)
-	}
-	if r.DropToolResultContent && r.Protocol != transcode.NativeChat {
-		return fmt.Errorf(
-			"native route %s %s: tool result content drop applies only to chat routes, got %s",
-			r.RouteKey.Method, r.RouteKey.Path, r.Protocol,
 		)
 	}
 	if r.RouteKey.Method != http.MethodPost {
@@ -302,36 +280,8 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest, "missing request body")
 		return r, nativeError
 	}
-	// The read is interruptible by a bounded read context (the queue
-	// timeout, when configured, caps the handler-phase read without
-	// installing the admission deadline on r, plus client disconnect):
-	// (*http.body).Read holds the body mutex across the socket read, so
-	// Close alone cannot break a stalled upload — move the read
-	// deadline to now, with Close as the fallback for writers without
-	// deadline support (the same workaround the admission body
-	// inspection uses). Without this, a trickling upload pins the slot
-	// and any HALF_OPEN probe past every configured bound.
-	origBody := r.Body
-	parentDoneBeforeArm := r.Context().Err() != nil
-	readCtx, stopRead := p.readDeadlineContext(r.Context())
-	defer stopRead()
-	stopInterrupt := context.AfterFunc(readCtx, func() {
-		if http.NewResponseController(w).SetReadDeadline(time.Now()) != nil {
-			_ = origBody.Close()
-		}
-	})
-	body, err := io.ReadAll(io.LimitReader(origBody, limits.AcceptedRequestBytes+1))
-	deadlineHit := !parentDoneBeforeArm && errors.Is(readCtx.Err(), context.DeadlineExceeded)
-	stopInterrupt()
-	_ = origBody.Close()
-	// Lift the read deadline this read armed before dispatch (see the
-	// transcoded reader: HTTP/2 stream deadlines outlive the handler).
-	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
-	// A body that arrived whole is served even if the deadline fired in
-	// the gap after the final read; only a failed read is attributed,
-	// and stamped-deadline expiry is the timeout outcome (504), never a
-	// generic 400. A client disconnect keeps the transport error below.
-	if err != nil && deadlineHit {
+	body, err := transcode.ReadBoundedRequestBody(w, r, limits.AcceptedRequestBytes)
+	if errors.Is(err, transcode.ErrReadDeadlineExceeded) {
 		p.m.IncTimeout()
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusGatewayTimeout, "queue timeout")
 		return r, nativeError
@@ -348,9 +298,12 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		return r, nativeError
 	}
 	// restoreOriginal puts the consumed bytes back so a native miss falls
-	// through to transcode/transparent handling with the body intact.
+	// through to transcode/transparent handling with the body intact. The
+	// admission deadline is cleared: the remaining reads are in-memory, so
+	// an expired stamp must not arm a socket deadline downstream or
+	// misclassify a replayed non-deadline error as a 504 queue timeout.
 	restoreOriginal := func() *http.Request {
-		out := *r
+		out := *r.WithContext(transcode.WithAdmissionDeadline(r.Context(), time.Time{}))
 		out.Body = io.NopCloser(bytes.NewReader(body))
 		out.GetBody = func() (io.ReadCloser, error) {
 			return io.NopCloser(bytes.NewReader(body)), nil
@@ -469,13 +422,6 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 	}
 	out = transcode.ScrubNativeReasoning(nr.Protocol, out)
 	var enumReport transcode.ConversionReport
-	if nr.DropToolResultContent {
-		dropped, refused := dropNativeToolResultContent(w, r, nr, limits, out, &enumReport)
-		if refused {
-			return r, nativeError
-		}
-		out = dropped
-	}
 	if nr.TruncateEnums {
 		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, out, &enumReport)
 		if refused {
@@ -490,7 +436,7 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 	// The approved-loss lines are logged only once the exchange is
 	// actually admitted to forwarding: the size gate above can still
 	// refuse it.
-	if nr.TruncateEnums || nr.DropToolResultContent {
+	if nr.TruncateEnums {
 		transcode.LogNativeConversionReport(enumReport, r)
 	}
 

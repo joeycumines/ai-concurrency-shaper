@@ -59,30 +59,6 @@ func renderChatToolResult(
 		)
 	}
 
-	// Upstreams that reject non-empty tool output after an assistant
-	// tool_calls item (their internal validation faults every such
-	// output while accepting a content-less tool message): the result
-	// content is omitted entirely. Every byte is lost, so the omission
-	// needs both the capability and the loss approval; an empty result
-	// needs neither, because there is nothing to drop (and must stay
-	// byte-exact, matching the valid empty-content shape those
-	// upstreams already accept).
-	if capabilities.ToolResultContentDrop && !allTextPartsEmpty(parts) {
-		if err := report.Lose(
-			policy,
-			FeatureToolResultContentDropped,
-			path+".content",
-			toolResultContentDropDetail,
-		); err != nil {
-			return ChatMessage{}, err
-		}
-		callID := result.CallID
-		return ChatMessage{
-			Role:            ChatMessageRoleTool,
-			ChatToolMessage: &ChatToolMessage{ToolCallID: &callID},
-		}, nil
-	}
-
 	// Exact text results stay exact text: the string arm of the Chat
 	// message content union. A single text part renders byte-exact; a
 	// multi-part all-text result is joined with '\n' and recorded as a
@@ -273,19 +249,6 @@ func renderChatToolResultMultipart(
 		Content:         &ChatMessageContent{ContentBlocks: blocks},
 		ChatToolMessage: &ChatToolMessage{ToolCallID: &callID},
 	}, true, nil
-}
-
-// allTextPartsEmpty reports whether the result carries no content bytes
-// at all (no parts, or only empty text parts): such a result renders as
-// the empty string arm and needs no omission decision anywhere.
-func allTextPartsEmpty(parts []CanonicalPart) bool {
-	for _, part := range parts {
-		text, ok := part.(CanonicalText)
-		if !ok || text.Text != "" {
-			return false
-		}
-	}
-	return true
 }
 
 // allTextParts reports whether every part is ordinary text.

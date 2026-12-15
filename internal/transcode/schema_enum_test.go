@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -472,7 +473,7 @@ func TestRenderChatRequestTruncatesOversizedToolEnum(t *testing.T) {
 	// Under a policy allowing the loss, the enum is cut to the longest
 	// valid prefix (250 values; the count condition is false) and recorded as a loss.
 	context := testExchangeContext()
-	context.LossPolicy = LossPolicy{Allowed: map[Feature]struct{}{FeatureToolSchemaEnumSize: {}}}
+	context.LossPolicy = LossPolicy{Allowed: map[Feature]struct{}{FeatureToolSchemaEnumSize: {}, FeatureToolSchemaStrictness: {}}}
 	rendered, report, err := RenderChatRequest(request, context, ChatCapabilities{StructuredOutputs: true})
 	if err != nil {
 		t.Fatal(err)
@@ -513,5 +514,63 @@ func TestRenderChatRequestTruncatesOversizedToolEnum(t *testing.T) {
 	}
 	if reportHasFeature(report, FeatureToolSchemaEnumSize) {
 		t.Fatalf("small enum must not record the loss: %+v", report.Losses)
+	}
+}
+
+// TestOversizedToolEnumTruncationIsOpenAITargetsOnly pins the enum gate's
+// scope: the OpenAI-side size limit is a compatibility rewrite for OpenAI
+// dialects, so Chat and Responses truncate and record the loss, while
+// Messages, Gemini, and Interactions upstreams carry large enums natively and
+// receive the schema byte-exact (the upstream owns its own validation).
+func TestOversizedToolEnumTruncationIsOpenAITargetsOnly(t *testing.T) {
+	values := longEnumVals(300, 100)
+	schema := json.RawMessage(`{"type":"object","properties":{"c":{"type":"string","enum":[` + strings.Join(values, ",") + `]}}}`)
+	request := CanonicalRequest{
+		ClientModel: "m",
+		Turns: []CanonicalTurn{{
+			Role:  CanonicalUser,
+			Parts: []CanonicalPart{CanonicalText{Text: "hi"}},
+		}},
+		Tools: []CanonicalTool{{Name: "t", Description: "d", JSONSchema: schema}},
+	}
+	maxOutput := 64
+	request.MaxOutputTokens = &maxOutput
+	for _, tc := range []struct {
+		name      string
+		truncates bool
+		render    func(CanonicalRequest, *ExchangeContext) ([]byte, ConversionReport, error)
+	}{
+		{"chat", true, func(req CanonicalRequest, ctx *ExchangeContext) ([]byte, ConversionReport, error) {
+			return RenderChatRequest(req, ctx, ChatCapabilities{})
+		}},
+		{"responses", true, RenderResponsesRequest},
+		{"messages", false, RenderMessagesRequest},
+		{"gemini", false, RenderGeminiRequest},
+		{"interactions", false, RenderInteractionsRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			context := testExchangeContext()
+			context.LossPolicy = LossPolicy{Allowed: map[Feature]struct{}{FeatureToolSchemaEnumSize: {}, FeatureToolSchemaStrictness: {}}}
+			context.Capabilities.LargeToolEnums = false
+			out, report, err := tc.render(request, context)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(out, []byte(values[0])) {
+				t.Fatalf("enum prefix missing from the %s render: %s", tc.name, out)
+			}
+			if got := bytes.Contains(out, []byte(values[299])); got == tc.truncates {
+				t.Fatalf("%s truncates = %v, but oversized value present = %v: %s", tc.name, tc.truncates, got, out)
+			}
+			recorded := false
+			for _, loss := range report.Losses {
+				if loss.Feature == FeatureToolSchemaEnumSize {
+					recorded = true
+				}
+			}
+			if recorded != tc.truncates {
+				t.Fatalf("%s recorded tool_schema_enum_size = %v, want %v: %+v", tc.name, recorded, tc.truncates, report.Losses)
+			}
+		})
 	}
 }

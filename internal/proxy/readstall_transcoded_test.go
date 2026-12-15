@@ -15,10 +15,10 @@ import (
 )
 
 // TestTranscodedStalledUploadBoundedThroughAdmission drives a stalled
-// transcoded upload through the real admission path (serveLimited
-// stamps the deadline; servePassthrough path is covered by the native
-// sibling test): removing either production stamp must fail this test,
-// pinning the wiring the handler-level stall test stamps by hand.
+// transcoded upload through the real admission path (serveLimited stamps
+// the deadline; the servePassthrough path is covered in
+// readstall_passthrough_test.go): removing the production stamp must fail
+// this test, pinning the wiring the handler-level stall test stamps by hand.
 func TestTranscodedStalledUploadBoundedThroughAdmission(t *testing.T) {
 	upstreamHit := make(chan struct{}, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -77,16 +77,6 @@ const (
 	// carry: rejected under strict policy, deterministically encoded as the
 	// tool_result_json_envelope text under its own loss key when approved.
 	FeatureToolResultMultimodalContent Feature = "tool_result_multimodal_content"
-	// ToolResultContentDropped covers a tool result whose content bytes
-	// are omitted entirely: some Chat upstreams validate replayed
-	// tool-call history through their own Responses-shaped internal
-	// schema and reject any non-empty output after an assistant
-	// tool_calls item, while accepting a content-less tool message. The
-	// omission is destructive (the model never sees the result), so it
-	// is a policy-gated loss, never a silent default: it fires only when
-	// the operator enabled the tool_result_content_drop capability AND
-	// approved this key.
-	FeatureToolResultContentDropped Feature = "tool_result_content_dropped"
 	// ToolResultTextJoin is the SANCTIONED-ENCODING note for a multi-part
 	// all-text tool result rendered to a Chat tool message: the chat dialect
 	// carries tool content as a single string, so multiple text parts are
@@ -242,12 +232,9 @@ const (
 	// schema (from Messages, Gemini, or Interactions) whose JSON Schema uses
 	// constructs outside OpenAI's strict:true subset (such as optional
 	// properties omitted from required or omitted additionalProperties:false).
-	// strict:true forwards verbatim with the schema untouched on every
-	// OpenAI target — never downgraded, never refused locally — and the
-	// likely upstream rejection is recorded as a Note under this key (the
-	// extended_structured_outputs capability suppresses the note). The key
-	// stays registered so approvals remain parseable, but nothing calls
-	// Lose with it any more.
+	// OpenAI targets without ExtendedStructuredOutputs emit strict:false
+	// with the schema bytes untouched under this loss decision, and reject
+	// under strict policy.
 	FeatureStructuredOutputStrictness Feature = "structured_output_strictness"
 	// VacuousSchemaBounds records removal of tool-schema bounds admitting
 	// every finite float64 (a note within that numeric domain, never a loss).
@@ -484,7 +471,6 @@ var lossRegistry = []lossEntry{
 	{FeatureToolSchemaStrictness, "the source tool schema has no strictness semantic; the Responses function-tool contract requires explicit strict, emitted as strict:false under this permission"},
 	{FeatureToolResultErrorStatus, "the tool result error status cannot be reproduced in the target; the permissive encoding is the visible error_status_prefix text"},
 	{FeatureToolResultMultimodalContent, "multimodal tool-result content cannot be carried by a Chat tool message; under this permission it is encoded as the tool_result_json_envelope text"},
-	{FeatureToolResultContentDropped, "the tool result content is omitted entirely for an upstream that rejects non-empty tool output after an assistant tool call; the model does not see the result"},
 	{FeatureNamespaceReplayUndeclared, "replayed function_call history names a namespace the rendering exchange does not declare for that name; the qualifier cannot be mapped to a flattening target, so the call is forwarded under its bare child name and may be unresolvable there. A target that carries the qualifier natively receives it unchanged, so no loss occurs there"},
 	{FeatureOutputItemBoundaries, "output item boundaries and conversation-state output items (function_call_output) cannot be reproduced in the target"},
 	{FeatureOutputPhase, "the output message phase (commentary vs final_answer) cannot be reproduced in the target"},
@@ -509,7 +495,7 @@ var lossRegistry = []lossEntry{
 	{FeatureToolResultJSONEnvelope, "multimodal tool results are encoded as the deterministic transcode JSON text envelope (transcode_version 1) inside a Chat tool message"},
 	{FeatureDeveloperRole, "the developer-role distinction cannot be reproduced in the target"},
 	{FeatureStructuredOutput, "the structured-output format cannot be reproduced in the target"},
-	{FeatureStructuredOutputStrictness, "the structured-output schema uses constructs outside OpenAI strict mode (such as optional properties or open objects); strict:true forwards verbatim with the schema unchanged on every OpenAI target and the likely upstream rejection is noted (never a downgrade, never a local refusal); extended_structured_outputs suppresses the note"},
+	{FeatureStructuredOutputStrictness, "the structured-output schema uses constructs outside OpenAI strict mode (such as optional properties or open objects); targets without extended_structured_outputs emit strict:false with the schema unchanged under this permission; an explicit client strict:true forwards verbatim and is noted when its schema is outside the subset"},
 	{FeatureVacuousSchemaBounds, "tool schema numeric bounds admitting every finite float64 are removed for a chat provider that rejects them"},
 	{FeatureToolSchemaEnumSize, toolSchemaEnumTruncateDetail},
 	{FeatureMetadata, "request metadata is not forwarded because the target provider does not accept it"},

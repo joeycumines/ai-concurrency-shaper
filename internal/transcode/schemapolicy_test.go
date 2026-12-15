@@ -11,8 +11,7 @@ import (
 // The Responses renderer's empty-schema substitution happens before
 // strict resolution, so a dialect-enforced empty schema is judged by the
 // schema actually emitted ({"type":"object"} is strict-incompatible and
-// forwards verbatim with a Note — never a silent downgrade, never a
-// local refusal: the upstream owns the verdict).
+// downgrades), never strict:true over an incompatible substitute.
 func TestRenderResponsesEmptySchemaResolvedAfterSubstitution(t *testing.T) {
 	request := CanonicalRequest{
 		ClientModel: "m",
@@ -23,20 +22,19 @@ func TestRenderResponsesEmptySchemaResolvedAfterSubstitution(t *testing.T) {
 			Strict: true,
 		},
 	}
-	for name, policy := range map[string]LossPolicy{
-		"approved": {Allowed: map[Feature]struct{}{FeatureStructuredOutputStrictness: {}}},
-		"strict":   StrictLossPolicy(),
-	} {
-		rendered, report, err := RenderResponsesRequest(request, &ExchangeContext{UpstreamModel: "m", LossPolicy: policy})
-		if err != nil {
-			t.Fatalf("%s: dialect-enforced strictness must never refuse locally: %v", name, err)
-		}
-		if !strings.Contains(string(rendered), `"strict":true`) || !strings.Contains(string(rendered), `{"type":"object"}`) {
-			t.Fatalf("%s: expected verbatim strict:true with substituted schema: %s", name, rendered)
-		}
-		if !reportHasFeature(report, FeatureStructuredOutputStrictness) {
-			t.Fatalf("%s: report = %+v, want structured_output_strictness note", name, report.Losses)
-		}
+	allow := LossPolicy{Allowed: map[Feature]struct{}{FeatureStructuredOutputStrictness: {}}}
+	rendered, report, err := RenderResponsesRequest(request, &ExchangeContext{UpstreamModel: "m", LossPolicy: allow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rendered), `"strict":false`) || !strings.Contains(string(rendered), `{"type":"object"}`) {
+		t.Fatalf("expected strict:false with substituted schema: %s", rendered)
+	}
+	if !reportHasFeature(report, FeatureStructuredOutputStrictness) {
+		t.Fatalf("report = %+v, want structured_output_strictness loss", report.Losses)
+	}
+	if _, _, err := RenderResponsesRequest(request, &ExchangeContext{UpstreamModel: "m", LossPolicy: StrictLossPolicy()}); err == nil {
+		t.Fatal("strict policy must refuse the substituted-schema downgrade")
 	}
 }
 

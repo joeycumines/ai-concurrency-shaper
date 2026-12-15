@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -129,5 +130,26 @@ func TestDropVacuousNumericBounds(t *testing.T) {
 
 	if _, _, err := dropVacuousNumericBounds(json.RawMessage(`{"maximum":1e400} {}`)); err == nil {
 		t.Fatalf("trailing data must be an error")
+	}
+}
+
+// TestSchemaWalkBoundsIndexAllocations proves the schema index bound: a
+// document with a single node but a huge number of member/index entries
+// (each duplicate property charges a location and a member allocation)
+// refuses with SchemaTooLargeError instead of allocating without limit.
+func TestSchemaWalkBoundsIndexAllocations(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"enum":[],"properties":{`)
+	for i := range maxSchemaIndexAllocs {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`"0":0`)
+	}
+	b.WriteString(`}}`)
+	if _, err := readSchemaDocument(json.RawMessage(b.String())); err == nil {
+		t.Fatal("walk with more than maxSchemaIndexAllocs index allocations did not fail")
+	} else if _, ok := IsSchemaTooLarge(err); !ok {
+		t.Fatalf("err = %T %v, want SchemaTooLargeError", err, err)
 	}
 }

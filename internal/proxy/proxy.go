@@ -17,7 +17,6 @@
 package proxy
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
@@ -436,46 +435,6 @@ func (p *Proxy) statsRouteKey(r *http.Request) string {
 		return match.TemplatePath
 	}
 	return ""
-}
-
-// admissionDeadlineKey carries the single admission deadline (entry +
-// queue timeout) from serveLimited/servePassthrough to handler-phase
-// reads. The deadline context itself is never installed on r (it would
-// leak into upstream classification — see the serveLimited timeout
-// block); only its deadline instant travels, so a handler read shares
-// the admission anchor instead of re-anchoring a fresh bound and
-// doubling the configured limit.
-type admissionDeadlineKey struct{}
-
-func withAdmissionDeadline(ctx context.Context, deadline time.Time) context.Context {
-	return context.WithValue(ctx, admissionDeadlineKey{}, deadline)
-}
-
-// admissionDeadline returns the admission deadline carried on ctx, or
-// the zero time when admission installed none (no queue timeout, or a
-// path that never passed through admission).
-func admissionDeadline(ctx context.Context) time.Time {
-	if deadline, ok := ctx.Value(admissionDeadlineKey{}).(time.Time); ok {
-		return deadline
-	}
-	return time.Time{}
-}
-
-// readDeadlineContext derives the bounded context for a handler-phase
-// body read (the native route read): it ends at the stamped admission
-// deadline when one is carried (queue wait + read share the single
-// configured bound). With no stamp there is no admission to share an
-// anchor with, so the parent context alone bounds the read (client
-// disconnect) — deliberately NO fresh timeout here: re-anchoring would
-// let queue wait + read pin up to twice the configured bound. Both
-// admission paths stamp whenever a timeout is configured, so the
-// unstamped arm is unreachable in production. The returned cancel must
-// be called by the reader.
-func (p *Proxy) readDeadlineContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if deadline := admissionDeadline(ctx); !deadline.IsZero() {
-		return context.WithDeadline(ctx, deadline)
-	}
-	return ctx, func() {}
 }
 
 // dispatchAfterNativeRoute answers one request whose method+path sits on a

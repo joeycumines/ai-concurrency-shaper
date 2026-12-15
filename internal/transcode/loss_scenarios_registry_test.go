@@ -20,7 +20,6 @@ func lossScenariosReachable(t *testing.T) []lossScenario {
 		lossScenariosGemini(t),
 		lossScenariosAnthropicToolChanges(t),
 		lossScenariosAnthropicServerToolOutput(t),
-		lossScenariosToolResultContentDropped(t),
 	)
 }
 
@@ -66,31 +65,6 @@ func lossScenariosAnthropicServerToolOutput(t *testing.T) []lossScenario {
 						`"stop_reason":"end_turn","stop_sequence":null,`+
 						`"usage":{"input_tokens":3,"output_tokens":2}}`,
 				), policy)
-				return report, err
-			},
-		},
-	}
-}
-
-// lossScenariosToolResultContentDropped covers the gated content-drop
-// loss: with the drop capability granted, a non-empty tool result is
-// refused under strict policy and rendered content-less under its own
-// approval.
-func lossScenariosToolResultContentDropped(t *testing.T) []lossScenario {
-	t.Helper()
-	return []lossScenario{
-		{
-			key:  FeatureToolResultContentDropped,
-			perm: []Feature{FeatureToolResultContentDropped},
-			run: func(policy LossPolicy) (ConversionReport, error) {
-				report := ConversionReport{}
-				_, err := renderChatToolResult(
-					CanonicalFunctionResult{CallID: "call_1", Parts: []CanonicalPart{CanonicalText{Text: "bytes"}}},
-					"turns[0].parts[0]",
-					ChatCapabilities{ToolResultContentDrop: true},
-					policy,
-					&report,
-				)
 				return report, err
 			},
 		},

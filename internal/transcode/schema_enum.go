@@ -43,7 +43,8 @@ func (e *UnsafeEnumTruncationError) Error() string {
 }
 
 // truncateToolSchemaEnum applies the oversized-enum gate for one
-// transcoded tool schema on any target: with largeToolEnums granted the
+// transcoded tool schema on an OpenAI-dialect target (the Chat and
+// Responses renderers are its callers): with largeToolEnums granted the
 // schema forwards unchanged; otherwise a denying policy refuses before
 // any narrowing proof runs (naming the denial), an approved truncation
 // is recorded once at path, and the rewritten schema plus a changed flag

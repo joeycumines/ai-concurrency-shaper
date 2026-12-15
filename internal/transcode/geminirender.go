@@ -367,18 +367,11 @@ func RenderGeminiRequest(
 	// Tools.
 	if len(request.Tools) > 0 {
 		tools := make([]geminiRenderTool, 0, len(request.Tools))
-		enumNoted := false
 		for i, tool := range request.Tools {
-			parameters := tool.JSONSchema
-			if rewritten, changed, err := truncateToolSchemaEnum(parameters, context != nil && context.Capabilities.LargeToolEnums, policy, &report, "tools[].functionDeclarations[].parametersJsonSchema.enum", &enumNoted); err != nil {
-				return nil, report, err
-			} else if changed {
-				parameters = rewritten
-			}
 			decl := geminiRenderFunctionDeclaration{
 				Name:                 tool.Name,
 				Description:          tool.Description,
-				ParametersJSONSchema: parameters,
+				ParametersJSONSchema: tool.JSONSchema,
 			}
 			if tool.Strict != nil && *tool.Strict {
 				if err := report.Lose(

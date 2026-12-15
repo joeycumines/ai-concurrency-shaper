@@ -10,6 +10,16 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminiinteractions"
 )
 
+// outcomeOption adjusts the Outcome recorded by an error writer after the
+// response has been written.
+type outcomeOption func(*Outcome)
+
+// withQueueTimedOut marks the outcome as the queue-timeout fact so the proxy
+// increments its timeout counter, exactly like an admission timeout.
+func withQueueTimedOut() outcomeOption {
+	return func(o *Outcome) { o.QueueTimedOut = true }
+}
+
 // writeLocalError writes a plain-text local error. Dialect-correct rendering
 // is used for API errors; local infrastructure errors are plain text because
 // they are not provider API errors.
@@ -19,6 +29,7 @@ func (h *TranscodeHandler) writeLocalError(
 	status int,
 	message string,
 	provenance ExchangeProvenance,
+	options ...outcomeOption,
 ) {
 	apiErr := CanonicalAPIError{
 		Status:  status,
@@ -26,7 +37,7 @@ func (h *TranscodeHandler) writeLocalError(
 		Code:    codeForStatus(status),
 		Message: message,
 	}
-	h.writeDialectHTTPError(r, w, apiErr, provenance)
+	h.writeDialectHTTPError(r, w, apiErr, provenance, options...)
 }
 
 // WriteCommittedStreamError failed-closes an already-committed SSE stream
@@ -310,6 +321,7 @@ func (h *TranscodeHandler) writeDialectHTTPError(
 	w http.ResponseWriter,
 	apiErr CanonicalAPIError,
 	provenance ExchangeProvenance,
+	options ...outcomeOption,
 ) {
 	client := ClientProtocol(h.cfg.Mapping.ClientProtocol)
 	// Every client-visible error message respects the configured
@@ -362,6 +374,9 @@ func (h *TranscodeHandler) writeDialectHTTPError(
 		}
 	} else {
 		outcome.DownstreamComplete = true
+	}
+	for _, opt := range options {
+		opt(&outcome)
 	}
 	h.recordOutcome(r, outcome)
 }

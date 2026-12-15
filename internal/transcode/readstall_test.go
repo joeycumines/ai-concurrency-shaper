@@ -25,7 +25,6 @@ func TestTranscodedStalledUploadBoundedByAdmissionDeadline(t *testing.T) {
 
 	pipeReader, pipeWriter := io.Pipe()
 	defer pipeReader.Close()
-	defer pipeWriter.Close()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		deadline := time.Now().Add(300 * time.Millisecond)
@@ -33,6 +32,10 @@ func TestTranscodedStalledUploadBoundedByAdmissionDeadline(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer srv.Close()
+	// Registered after the server close so it runs first: on failure the
+	// handler is blocked reading the pipe, and closing the server first
+	// would wait for it forever.
+	defer pipeWriter.Close()
 
 	type result struct {
 		status int

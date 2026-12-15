@@ -48,9 +48,10 @@ func (n *schemaNode) member(name string) *schemaMember {
 }
 
 type schemaDocument struct {
-	raw   json.RawMessage
-	nodes []*schemaNode
-	root  *schemaLocation
+	raw        json.RawMessage
+	nodes      []*schemaNode
+	root       *schemaLocation
+	indexAlloc int
 }
 
 // Locations share their ancestors rather than copying a complete JSON Pointer
@@ -74,6 +75,13 @@ func (l *schemaLocation) child(segment string) *schemaLocation {
 	child := &schemaLocation{parent: l, segment: segment}
 	l.children[segment] = child
 	return child
+}
+
+// allocIndex charges one index allocation (a location or a member) against
+// the walk's bound; the owning document reports whether the bound tripped.
+func (d *schemaDocument) allocIndex() bool {
+	d.indexAlloc++
+	return d.indexAlloc < maxSchemaIndexAllocs
 }
 
 func (l *schemaLocation) pointer() string {
@@ -117,16 +125,34 @@ func schemaMemberContext(name string) schemaContext {
 // magnitude below it, and a schema needing no rewrite never pays.
 const maxSchemaNodes = 200000
 
-// SchemaTooLargeError means a schema walk exceeded maxSchemaNodes. It
-// is a client-shaped resource refusal (the document is simply too
-// large to index), distinct from a proxy bug: native classification
-// maps it to a local 400 naming the size limit, never a bare 500.
+// maxSchemaIndexAllocs bounds the schemaLocation/schemaMember allocations
+// the walk makes in addition to schema nodes: location.child allocates a
+// struct plus a map entry per child BEFORE inspecting the child token,
+// and node.members appends every member unconditionally, so valid large
+// documents like {"enum":[],"allOf":[0,0,...]} or
+// {"enum":[],"properties":{"0":0,...}} would allocate millions of
+// locations/members (>1 GB) while len(nodes) stays at 1. The bound is a
+// small multiple of maxSchemaNodes — every node contributes at most its
+// member/child allocations — and tripping it refuses the walk with the
+// same SchemaTooLargeError as the node bound.
+const maxSchemaIndexAllocs = 4 * maxSchemaNodes
+
+// SchemaTooLargeError means a schema walk exceeded a structural index bound
+// (maxSchemaNodes or maxSchemaIndexAllocs). It is a client-shaped resource
+// refusal (the document is simply too large to index), distinct from a proxy
+// bug: native classification maps it to a local 400 naming the size limit,
+// never a bare 500.
 type SchemaTooLargeError struct {
 	Limit int
+	Kind  string
 }
 
 func (e *SchemaTooLargeError) Error() string {
-	return fmt.Sprintf("tool schema exceeds %d schema nodes", e.Limit)
+	kind := e.Kind
+	if kind == "" {
+		kind = "schema nodes"
+	}
+	return fmt.Sprintf("tool schema exceeds %d %s", e.Limit, kind)
 }
 
 // IsSchemaTooLarge reports whether err is a SchemaTooLargeError.
@@ -208,6 +234,9 @@ func (d *schemaDocument) readValue(decoder *json.Decoder, context schemaContext,
 			}
 			var childLocation *schemaLocation
 			if childContext != schemaData {
+				if !d.allocIndex() {
+					return nil, &SchemaTooLargeError{Limit: maxSchemaIndexAllocs, Kind: "schema index entries"}
+				}
 				childLocation = location.child(name)
 			}
 			nested, err := d.readValue(decoder, childContext, childLocation)
@@ -216,6 +245,9 @@ func (d *schemaDocument) readValue(decoder *json.Decoder, context schemaContext,
 			}
 			value.end = int(decoder.InputOffset())
 			if node != nil {
+				if !d.allocIndex() {
+					return nil, &SchemaTooLargeError{Limit: maxSchemaIndexAllocs, Kind: "schema index entries"}
+				}
 				for _, child := range nested {
 					child.parent = node
 				}
@@ -235,6 +267,9 @@ func (d *schemaDocument) readValue(decoder *json.Decoder, context schemaContext,
 		for i := 0; decoder.More(); i++ {
 			var childLocation *schemaLocation
 			if childContext != schemaData {
+				if !d.allocIndex() {
+					return nil, &SchemaTooLargeError{Limit: maxSchemaIndexAllocs, Kind: "schema index entries"}
+				}
 				childLocation = location.child(strconv.Itoa(i))
 			}
 			nested, err := d.readValue(decoder, childContext, childLocation)
