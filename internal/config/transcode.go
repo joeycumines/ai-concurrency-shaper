@@ -355,14 +355,16 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	}
 
 	opts := transcodeCLIOptions{
-		lossPolicy:          transcode.LossPolicy{Allowed: allowedLosses},
-		negatedLosses:       negatedLosses,
-		capabilities:        chatCaps,
-		negatedCapabilities: negatedCaps,
-		clientQuery:         allowedQuery,
-		negatedQuery:        negatedQuery,
-		strictDefaults:      p.TranscodeStrictDefaults,
-		responsesMessages:   p.TranscodeResponsesMessages,
+		nativeTruncateEnums:         p.NativeTruncateEnums,
+		nativeDropToolResultContent: p.NativeDropToolResultContent,
+		lossPolicy:                  transcode.LossPolicy{Allowed: allowedLosses},
+		negatedLosses:               negatedLosses,
+		capabilities:                chatCaps,
+		negatedCapabilities:         negatedCaps,
+		clientQuery:                 allowedQuery,
+		negatedQuery:                negatedQuery,
+		strictDefaults:              p.TranscodeStrictDefaults,
+		responsesMessages:           p.TranscodeResponsesMessages,
 		geminiPresets: geminiPresetFlags{
 			GeminiChat:      p.TranscodeGeminiChat,
 			GeminiResponses: p.TranscodeGeminiResponses,
@@ -640,11 +642,19 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		if p.TranscodeMaxResponseMB > 0 {
 			nativeRoutes[i].BodyLimits.SuccessfulResponseBytes = p.TranscodeMaxResponseMB << 20
 		}
+		// The opt-in enum truncation gate is the provider's merged loss
+		// policy (defaults, explicit approvals, negations, and
+		// strict-defaults withdrawal all apply), so -native-truncate-enums
+		// can never narrow a schema the operator's policy refuses.
+		nativeRoutes[i].TruncateEnums = opts.nativeTruncateEnums
+		nativeRoutes[i].DropToolResultContent = opts.nativeDropToolResultContent
+		nativeRoutes[i].LossPolicy = mergedLossPolicy(opts.lossPolicy, opts.negatedLosses, opts.strictDefaults)
 		if err := nativeRoutes[i].Validate(); err != nil {
 			return fmt.Errorf("native route %s %s: %w",
 				nativeRoutes[i].RouteKey.Method, nativeRoutes[i].RouteKey.Path, err)
 		}
 	}
+
 	p.transcodeMappings = mappings
 	p.nativeRoutes = nativeRoutes
 	for i := range p.nativeRoutes {

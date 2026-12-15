@@ -4,19 +4,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
-### Removed
-
-- The vendor-guessing schema rewrites are gone: the upstream owns its rules, so tool schemas (including oversized enums) now forward byte-exact on every transcoded target and on native routes, and the upstream's own verdict — accept, or its dialect error relayed — is authoritative. Removed: per-target oversized-enum truncation, the `large_tool_enums` chat capability, the `tool_schema_enum_size` loss key (and its default approval), the native-side `-native-truncate-enums` flag with `NativeRoute.TruncateEnums`, and the `tool_result_content_drop` chat capability with the native-side `-native-drop-tool-result-content` flag and the `tool_result_content_dropped` loss key. The bounded schema-index walk (`SchemaTooLargeError`) stays: it still guards the `float64_bounds` compatibility rewrite, which is a documented float64-domain convention, not a vendor guess.
-
-### Fixed
-
-- A transcoded request that times out in the admission queue now records exactly one exchange outcome (a single 504 with `queue_timed_out`), instead of recording the timeout and then recording the local error write a second time.
-- Read-deadline races on interrupted request-body reads no longer let a `SetReadDeadline`/`Close` interrupt finish after the body read, racing the deadline reset and the body close; the interrupt handshake now completes before either runs, on the native, transcoded-handler, and multi-mapping dispatch read paths.
-- `servePassthrough` stamps its admission deadline from a single anchor at function entry, so the queue wait and the handler read share one bound instead of the handler read getting a fresh full window after the queue wait.
-- The multi-mapping dispatcher's body probe read is now interruptible by the stamped admission deadline, so a stalled upload cannot pin the route slot past the queue timeout.
-- The Chat tool-result renderer's is_error prefix is prepended to the rendered parts only after the error-status loss is recorded, keeping the loss's "visible error_status_prefix text" claim truthful (the prefix is part of what reaches the wire).
-- The schema-index walk is allocation-bounded (`SchemaTooLargeError` past 800000 index entries), so a hostile `allOf`-of-scalars schema can no longer drive hundreds of megabytes of allocations for a handful of nodes.
-
 ## [0.11.0] - 2026-12-13
 
 ### Added

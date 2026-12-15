@@ -12,17 +12,13 @@ import (
 
 // writeLocalError writes a plain-text local error. Dialect-correct rendering
 // is used for API errors; local infrastructure errors are plain text because
-// they are not provider API errors. opts amend the recorded outcome (e.g.
-// withQueueTimedOut marks an admission-deadline 504) without recording a
-// second outcome: the sink is once-only, so the extra fact folds into the
-// single outcome this writer records after the response is written.
+// they are not provider API errors.
 func (h *TranscodeHandler) writeLocalError(
 	r *http.Request,
 	w http.ResponseWriter,
 	status int,
 	message string,
 	provenance ExchangeProvenance,
-	opts ...outcomeOption,
 ) {
 	apiErr := CanonicalAPIError{
 		Status:  status,
@@ -30,17 +26,7 @@ func (h *TranscodeHandler) writeLocalError(
 		Code:    codeForStatus(status),
 		Message: message,
 	}
-	h.writeDialectHTTPError(r, w, apiErr, provenance, opts...)
-}
-
-// outcomeOption amends the Outcome one error writer records.
-type outcomeOption func(*Outcome)
-
-// withQueueTimedOut marks the exchange as cut by the admission deadline
-// during the handler-phase body read: the proxy increments the timeout
-// counter from it, exactly like an admission-phase queue timeout.
-func withQueueTimedOut() outcomeOption {
-	return func(o *Outcome) { o.QueueTimedOut = true }
+	h.writeDialectHTTPError(r, w, apiErr, provenance)
 }
 
 // WriteCommittedStreamError failed-closes an already-committed SSE stream
@@ -324,7 +310,6 @@ func (h *TranscodeHandler) writeDialectHTTPError(
 	w http.ResponseWriter,
 	apiErr CanonicalAPIError,
 	provenance ExchangeProvenance,
-	opts ...outcomeOption,
 ) {
 	client := ClientProtocol(h.cfg.Mapping.ClientProtocol)
 	// Every client-visible error message respects the configured
@@ -377,11 +362,6 @@ func (h *TranscodeHandler) writeDialectHTTPError(
 		}
 	} else {
 		outcome.DownstreamComplete = true
-	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&outcome)
-		}
 	}
 	h.recordOutcome(r, outcome)
 }

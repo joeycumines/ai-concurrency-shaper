@@ -215,6 +215,16 @@ type Provider struct {
 	// NativeRouteFlags holds the raw -native-route values; resolved into
 	// NativeRoute declarations by resolveTranscode.
 	NativeRouteFlags []string
+	// NativeTruncateEnums opts this provider's native routes into
+	// oversized tool-schema enum truncation (-native-truncate-enums),
+	// gated by the merged loss policy's tool_schema_enum_size approval.
+	// Off by default: native serving stays byte-identical.
+	NativeTruncateEnums bool
+	// NativeDropToolResultContent opts this provider's native Chat
+	// routes into omitting tool-result content (-native-drop-tool-result-content),
+	// gated by the merged loss policy's tool_result_content_dropped
+	// approval. Off by default: native serving stays byte-identical.
+	NativeDropToolResultContent bool
 	// Opencode enables first-party header emission for this provider.
 	Opencode bool
 	// OpencodeUserAgent and OpencodeClient override the pinned
@@ -430,6 +440,11 @@ func (p *Provider) NativeRoutes() []proxy.NativeRoute {
 			exact := make(map[string]transcode.ModelMapping, len(n.ModelMap.Exact))
 			maps.Copy(exact, n.ModelMap.Exact)
 			cloned.ModelMap.Exact = exact
+		}
+		if n.LossPolicy.Allowed != nil {
+			allowed := make(map[transcode.Feature]struct{}, len(n.LossPolicy.Allowed))
+			maps.Copy(allowed, n.LossPolicy.Allowed)
+			cloned.LossPolicy.Allowed = allowed
 		}
 		out[i] = cloned
 	}

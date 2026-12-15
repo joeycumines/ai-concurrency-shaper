@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -30,38 +29,6 @@ const (
 	openAIStrictMaxEnumChars   = 15000
 	openAIStrictEnumCountLimit = 250
 )
-
-// utf16CodeUnits counts s in UTF-16 code units — the length unit of the
-// JavaScript-descended validators that enforce the strict-mode limits, and
-// never less than the rune count. Counting in runes let astral-heavy
-// strings (each emoji is one rune but two code units) slip under a
-// code-unit-counting limit; code units agree with runes everywhere below
-// the astral plane, so the conservative unit changes nothing for BMP text.
-func utf16CodeUnits(s string) int {
-	n := 0
-	for _, r := range s {
-		n++
-		if r > 0xFFFF {
-			n++
-		}
-	}
-	return n
-}
-
-// longEnumVals builds n string enum literals of contentLen characters each
-// (plus quotes), the shape that trips BOTH arms of the strict-mode enum
-// limits.
-func longEnumVals(n, contentLen int) []string {
-	vals := make([]string, n)
-	for i := range vals {
-		s := strconv.Itoa(i)
-		if len(s) < contentLen {
-			s += strings.Repeat("x", contentLen-len(s))
-		}
-		vals[i] = `"` + s + `"`
-	}
-	return vals
-}
 
 // resolveOpenAIStructuredOutputStrict determines the wire strict boolean for an
 // OpenAI structured-output target (Chat Completions response_format or
