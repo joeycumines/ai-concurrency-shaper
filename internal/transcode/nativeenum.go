@@ -250,42 +250,44 @@ func nativeEnumOversizedPath(protocol NativeProtocol, body []byte) (string, bool
 	}
 	switch protocol {
 	case NativeMessages:
-		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
-			return spliceSchemaMember(tool, "input_schema", func(schema []byte) []byte {
+		editMember(body, "tools", func(tool []byte) ([]byte, bool) {
+			spliceSchemaMember(tool, "input_schema", func(schema []byte) []byte {
 				return probe(schema, "tools[].input_schema.enum")
-			}), true
+			})
+			return tool, true
 		})
 	case NativeChat:
-		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
+		editMember(body, "tools", func(tool []byte) ([]byte, bool) {
 			fn, ok := jsonMember(tool, "function")
 			if !ok {
 				return tool, true
 			}
-			rest := spliceSchemaMember(tool[fn.start:fn.end], "parameters", func(schema []byte) []byte {
+			spliceSchemaMember(tool[fn.start:fn.end], "parameters", func(schema []byte) []byte {
 				return probe(schema, "tools[].function.parameters.enum")
 			})
-			return fn.splice(tool, rest), true
+			return tool, true
 		})
 	case NativeResponses:
-		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
-			out, deep := probeResponsesTool(tool, probe, "tools[]")
+		editMember(body, "tools", func(tool []byte) ([]byte, bool) {
+			_, deep := probeResponsesTool(tool, probe, "tools[]")
 			if found == "" && deep != "" {
 				found = deep + ".parameters.enum"
 			}
-			return out, true
+			return tool, true
 		})
 	case NativeInteractions:
-		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
-			return spliceSchemaMember(tool, "parameters", func(schema []byte) []byte {
+		editMember(body, "tools", func(tool []byte) ([]byte, bool) {
+			spliceSchemaMember(tool, "parameters", func(schema []byte) []byte {
 				return probe(schema, "tools[].parameters.enum")
-			}), true
+			})
+			return tool, true
 		})
 	case NativeGemini:
-		body = editMember(body, "tools", func(tool []byte) ([]byte, bool) {
+		editMember(body, "tools", func(tool []byte) ([]byte, bool) {
 			for _, declarationsKey := range []string{"functionDeclarations", "function_declarations"} {
-				tool = editMember(tool, declarationsKey, func(decl []byte) ([]byte, bool) {
+				editMember(tool, declarationsKey, func(decl []byte) ([]byte, bool) {
 					for _, parametersKey := range []string{"parametersJsonSchema", "parameters_json_schema"} {
-						decl = spliceSchemaMember(decl, parametersKey, func(schema []byte) []byte {
+						spliceSchemaMember(decl, parametersKey, func(schema []byte) []byte {
 							return probe(schema, fmt.Sprintf("tools[].%s[].%s.enum", declarationsKey, parametersKey))
 						})
 					}
