@@ -411,6 +411,7 @@ func RenderChatRequest(
 	// decode-and-remarshal round trip can corrupt its numbers. An absent schema is omitted, matching the source's
 	// presence.
 	boundsNoted := false
+	enumNoted := false
 	for _, tool := range request.Tools {
 		parameters := tool.JSONSchema
 		if !capabilities.Float64Bounds {
@@ -425,12 +426,22 @@ func RenderChatRequest(
 					if err := report.Note(
 						FeatureVacuousSchemaBounds,
 						"tools[].function.parameters",
-						"numeric bounds at ±float64 max (which admit every finite number) are removed from tool schemas",
+						"numeric bounds admitting every finite float64 are removed from tool schemas",
 					); err != nil {
 						return nil, report, err
 					}
 				}
 			}
+		}
+		// Upstreams with larger enum support receive the original schema.
+		// Otherwise truncation must preserve whole-schema narrowing and
+		// the loss policy must approve the removed choices. A denying
+		// policy names the denial before any narrowing proof runs, so an
+		// unsafe schema cannot mask the operator's configured verdict.
+		if rewritten, changed, err := truncateToolSchemaEnum(parameters, capabilities.LargeToolEnums, context.lossPolicy(), &report, "tools[].function.parameters.enum", &enumNoted); err != nil {
+			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
+		} else if changed {
+			parameters = rewritten
 		}
 		out.Tools = append(out.Tools, ChatTool{
 			Type: ChatToolTypeFunction,
@@ -517,6 +528,26 @@ func RenderChatRequest(
 				return nil, report, err
 			}
 		} else {
+			// The empty-schema substitution precedes resolution so the
+			// resolver judges the schema actually emitted, exactly as
+			// the Responses renderer does: an absent schema emits the
+			// substituted object with its own strictness verdict, never
+			// an empty schema judged incompatible.
+			schema := request.StructuredOutput.Schema
+			if len(schema) == 0 {
+				schema = json.RawMessage(`{"type":"object"}`)
+			}
+			effective := *request.StructuredOutput
+			effective.Schema = schema
+			strict, err := resolveOpenAIStructuredOutputStrict(
+				&effective,
+				capabilities.ExtendedStructuredOutputs || context.extendedStructuredOutputs(),
+				context.lossPolicy(),
+				&report,
+			)
+			if err != nil {
+				return nil, report, err
+			}
 			// The canonical schema is passed through byte-exact (validated
 			// as exactly one JSON object at decode).
 			out.ResponseFormat = &ChatResponseFormat{
@@ -524,8 +555,8 @@ func RenderChatRequest(
 				JSONSchema: &ChatJSONSchemaFormat{
 					Name:        request.StructuredOutput.Name,
 					Description: presentString(request.StructuredOutput.Description),
-					Schema:      request.StructuredOutput.Schema,
-					Strict:      new(request.StructuredOutput.Strict),
+					Schema:      schema,
+					Strict:      &strict,
 				},
 			}
 		}

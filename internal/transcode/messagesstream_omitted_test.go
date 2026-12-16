@@ -175,7 +175,7 @@ func TestGeminiStreamMessagesListingOmissionPreservesAnswer(t *testing.T) {
 func TestAnthropicStreamOmittedBlockKinds(t *testing.T) {
 	policy := usageOnlyPolicy()
 	policy.Allowed[FeatureAuthenticatedThinking] = struct{}{}
-	policy.Allowed[FeatureAnthropicServerTools] = struct{}{}
+	policy.Allowed[FeatureAnthropicServerToolOutput] = struct{}{}
 	for _, tc := range []struct {
 		name, block string
 		deltas      []string
@@ -189,14 +189,10 @@ func TestAnthropicStreamOmittedBlockKinds(t *testing.T) {
 		{"server tool call", `{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{}}`, []string{
 			`{"type":"input_json_delta","partial_json":"{\"q\":\"x\"}"}`,
 		}},
-		{"MCP tool call", `{"type":"mcp_tool_use","id":"mcp_1","server_name":"s","name":"echo","input":{}}`, []string{
-			`{"type":"input_json_delta","partial_json":"{}"}`,
-		}},
 		{"legacy code execution call", `{"type":"code_execution","id":"code_1","input":{}}`, []string{
 			`{"type":"input_json_delta","partial_json":"{}"}`,
 		}},
 		{"web result", `{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[]}`, nil},
-		{"MCP result", `{"type":"mcp_tool_result","tool_use_id":"mcp_1","content":"result"}`, nil},
 		{"code execution result", `{"type":"code_execution_tool_result","tool_use_id":"code_1","content":{}}`, nil},
 		{"container upload", `{"type":"container_upload","file_id":"file_1"}`, nil},
 	} {
@@ -246,7 +242,7 @@ func TestAnthropicStreamOmittedBlockKinds(t *testing.T) {
 func TestAnthropicStreamContentDeltaArms(t *testing.T) {
 	policy := usageOnlyPolicy()
 	policy.Allowed[FeatureAuthenticatedThinking] = struct{}{}
-	policy.Allowed[FeatureAnthropicServerTools] = struct{}{}
+	policy.Allowed[FeatureAnthropicServerToolOutput] = struct{}{}
 	for _, tc := range []struct {
 		name, block, delta string
 	}{

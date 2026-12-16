@@ -3,7 +3,6 @@ package transcode
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -23,12 +22,12 @@ var errDecodedRequestTooLarge = errors.New("decoded request exceeds the decoded-
 // renders as 413 like the decoded-request bound.
 var errEchoTooLarge = errors.New("responses request echo exceeds the echo body limit")
 
-func (h *TranscodeHandler) readRequestBody(r *http.Request) ([]byte, error) {
+func (h *TranscodeHandler) readRequestBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	limit := h.cfg.BodyLimits.AcceptedRequestBytes
 	if limit <= 0 {
 		limit = 32 << 20
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	body, err := ReadBoundedRequestBody(w, r, limit)
 	if err != nil {
 		return nil, err
 	}

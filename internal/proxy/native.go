@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,11 +52,34 @@ type NativeRoute struct {
 	// BodyLimits bounds request/response bodies on this route. Zero
 	// values fall back to the proxy defaults.
 	BodyLimits transcode.BodyLimits
+
+	// TruncateEnums opts this route into oversized tool-schema enum
+	// truncation: a natively served request whose tool enum trips BOTH
+	// arms of the OpenAI-side size limit (more than 250 values and a
+	// combined string length over 15000 characters) has the enum
+	// truncated to the longest in-limit prefix, splicing only the schema
+	// span so every other byte is preserved. Off by default: the native
+	// contract stays byte-identical and the upstream's own verdict is
+	// authoritative. When on, LossPolicy gates the narrowing — a denied
+	// feature refuses the exchange locally, and every truncation is
+	// logged as one native request loss line.
+	TruncateEnums bool
+
+	// LossPolicy gates the opt-in enum truncation above. It is required
+	// (non-nil Allowed map) whenever TruncateEnums is set, so the gate
+	// can never silently default to deny-all or allow-all by accident.
+	LossPolicy transcode.LossPolicy
 }
 
 // Validate checks the route shape so a misconfigured native route fails at
 // startup, never on the first request.
 func (r NativeRoute) Validate() error {
+	if r.TruncateEnums && r.LossPolicy.Allowed == nil {
+		return fmt.Errorf(
+			"native route %s %s: enum truncation requires a loss policy; configure one so the narrowing is gated, never silent",
+			r.RouteKey.Method, r.RouteKey.Path,
+		)
+	}
 	if r.RouteKey.Method != http.MethodPost {
 		return fmt.Errorf(
 			"native serving is supported only for POST create routes, got %s %s",
@@ -255,8 +279,12 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest, "missing request body")
 		return r, nativeError
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, limits.AcceptedRequestBytes+1))
-	_ = r.Body.Close()
+	body, err := transcode.ReadBoundedRequestBody(w, r, limits.AcceptedRequestBytes)
+	if errors.Is(err, transcode.ErrReadDeadlineExceeded) {
+		p.m.IncTimeout()
+		writeNativeDialectError(w, r, nr.Protocol, http.StatusGatewayTimeout, "queue timeout")
+		return r, nativeError
+	}
 	if err != nil {
 		// Bounded for the same reason as the decode failure below: the text
 		// originates in the transport and need not be free of request bytes.
@@ -269,9 +297,12 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		return r, nativeError
 	}
 	// restoreOriginal puts the consumed bytes back so a native miss falls
-	// through to transcode/transparent handling with the body intact.
+	// through to transcode/transparent handling with the body intact. The
+	// admission deadline is cleared: the remaining reads are in-memory, so
+	// an expired stamp must not arm a socket deadline downstream or
+	// misclassify a replayed non-deadline error as a 504 queue timeout.
 	restoreOriginal := func() *http.Request {
-		out := *r
+		out := *r.WithContext(transcode.WithBufferedBody(r.Context()))
 		out.Body = io.NopCloser(bytes.NewReader(body))
 		out.GetBody = func() (io.ReadCloser, error) {
 			return io.NopCloser(bytes.NewReader(body)), nil
@@ -389,9 +420,23 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		return r, nativeError
 	}
 	out = transcode.ScrubNativeReasoning(nr.Protocol, out)
+	var enumReport transcode.ConversionReport
+	if nr.TruncateEnums {
+		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, out, &enumReport)
+		if refused {
+			return r, nativeError
+		}
+		out = truncated
+	}
 	if int64(len(out)) > limits.DecodedRequestBytes {
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusRequestEntityTooLarge, "request body too large")
 		return r, nativeError
+	}
+	// The approved-loss lines are logged only once the exchange is
+	// actually admitted to forwarding: the size gate above can still
+	// refuse it.
+	if nr.TruncateEnums {
+		transcode.LogNativeConversionReport(enumReport, r)
 	}
 
 	rewritten := *r
@@ -530,12 +575,23 @@ func (p *Proxy) nativeGeminiServe(
 		finalBody = rewritten
 	}
 	finalBody = transcode.ScrubNativeReasoning(nr.Protocol, finalBody)
+	var enumReport transcode.ConversionReport
+	if nr.TruncateEnums {
+		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, finalBody, &enumReport)
+		if refused {
+			return r, nativeError
+		}
+		finalBody = truncated
+	}
 	// The decoded-body bound applies to the final forwarded body in both
 	// branches, exactly as the other native dialects enforce it after their
 	// rewrite: the accepted-request read above bounds a different limit.
 	if int64(len(finalBody)) > limits.DecodedRequestBytes {
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusRequestEntityTooLarge, "request body too large")
 		return r, nativeError
+	}
+	if nr.TruncateEnums {
+		transcode.LogNativeConversionReport(enumReport, r)
 	}
 	out.Body = io.NopCloser(bytes.NewReader(finalBody))
 	out.GetBody = func() (io.ReadCloser, error) {
@@ -751,53 +807,4 @@ func isNativeUpgrade(r *http.Request) bool {
 		return false
 	}
 	return transcode.IsUpgradeRequest(r)
-}
-
-// writeNativeDialectError renders a local error in the route's client
-// dialect. Chat has no client error shape of its own, so it uses the
-// OpenAI (responses) envelope like every other non-messages path.
-//
-// Every refusal from this path is a proxy-local fact: the upstream was never
-// contacted, so the recorder's proxyGeneratedError is set for the rendered
-// status at any code (4xx and 5xx alike) — the exchange classification must
-// count it as a local failure, never an upstream one, and a HALF_OPEN probe
-// must never close on it. A purely local bug must not open the circuit breaker
-// against a healthy upstream.
-//
-// When the streaming representation was already committed before admission
-// (SSE queue comments), the status is fixed and the request is locked to the
-// stream, so the refusal is delivered as the dialect's SSE error terminal —
-// never as a JSON body spliced into a committed stream, and never as the
-// upstream-blame ": queue-wait failed: upstream" close comment, which would
-// misattribute a purely local refusal.
-func writeNativeDialectError(w http.ResponseWriter, r *http.Request, protocol transcode.NativeProtocol, status int, message string) {
-	target := transcode.ClientResponses
-	switch protocol {
-	case transcode.NativeMessages:
-		target = transcode.ClientMessages
-	case transcode.NativeGemini:
-		target = transcode.ClientGemini
-	case transcode.NativeInteractions:
-		target = transcode.ClientInteractions
-	}
-	{
-		// Set regardless of an earlier write: under the SSE queue comments the
-		// 200 commit already marked the exchange terminal, and the fact is a
-		// classification input, not a WriteHeader guard. Without it a local
-		// refusal would be classified from the status (or its override) as an
-		// upstream outcome and could open the breaker or close a probe against
-		// a healthy upstream.
-		if rec := recorderFrom(w); rec != nil {
-			rec.proxyGeneratedError = true
-		}
-	}
-	apiErr := transcode.CanonicalAPIError{
-		Status:  status,
-		Message: message,
-	}
-	if r != nil && transcode.CommittedStreamFromContext(r.Context()) {
-		_ = transcode.WriteCommittedStreamError(w, target, apiErr)
-		return
-	}
-	_ = transcode.WriteDialectHTTPError(w, target, apiErr)
 }

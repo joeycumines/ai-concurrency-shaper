@@ -642,6 +642,7 @@ func TestAnthropicToolsTypeDiscriminantIsNotOverAdmitted(t *testing.T) {
 		definition string
 	}{
 		{name: "unknown type", definition: `{"type":"future_server_tool","name":"f"}`},
+		{name: "advisor", definition: `{"type":"advisor_20260301","name":"advisor","model":"claude-opus-4-6"}`},
 		{name: "web search", definition: `{"type":"web_search_20250305","name":"web_search"}`},
 		{name: "MCP toolset", definition: `{"type":"mcp_toolset","mcp_server_name":"calendar"}`},
 	} {

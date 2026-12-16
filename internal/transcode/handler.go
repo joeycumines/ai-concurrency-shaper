@@ -103,11 +103,17 @@ func NewTranscodeHandler(
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
+	// The two schema capabilities change what the loss approvals above
+	// mean (a granted capability makes its key inert), so the startup
+	// line names them whenever set: the operator must be able to tell
+	// "truncation approved" from "large enums forwarded verbatim".
+	caps := enabledSchemaCapabilities(cfg.Mapping.ChatCapabilities)
 	if len(keys) == 0 {
 		log.Printf(
-			"transcode: %s %s: loss policy approves: none (strict)",
+			"transcode: %s %s: loss policy approves: none (strict)%s",
 			cfg.Mapping.ClientRoute.Method,
 			cfg.Mapping.ClientRoute.Path,
+			caps,
 		)
 	} else {
 		var b strings.Builder
@@ -121,10 +127,11 @@ func NewTranscodeHandler(
 			}
 		}
 		log.Printf(
-			"transcode: %s %s: loss policy approves: %s",
+			"transcode: %s %s: loss policy approves: %s%s",
 			cfg.Mapping.ClientRoute.Method,
 			cfg.Mapping.ClientRoute.Path,
 			b.String(),
+			caps,
 		)
 	}
 	if cfg.FlowLogDir != "" {
@@ -262,8 +269,23 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := h.readRequestBody(r)
+	body, err := h.readRequestBody(w, r)
 	if err != nil {
+		if errors.Is(err, ErrReadDeadlineExceeded) {
+			h.logRequestError(r, fmt.Errorf("[%s] %s", ProvenanceLocalRequestConversionError, err.Error()))
+			// The outcome is recorded exactly once, AFTER the response is
+			// written: recording before the write both calls outcomeFn
+			// before any downstream bytes exist (breaching the
+			// once-after-writes contract) and lets the writer's own
+			// recordOutcome be swallowed by the once-only sink without
+			// the QueueTimedOut fact, misclassifying a cleanly written
+			// 504 timeout as aborted.
+			h.writeLocalError(r, w,
+				http.StatusGatewayTimeout, "queue timeout",
+				ProvenanceLocalRequestConversionError,
+				withQueueTimedOut())
+			return
+		}
 		if r.Context().Err() != nil && isContextCancellationError(err) {
 			h.recordOutcome(r, Outcome{Provenance: ProvenanceClientAbort, ClientAborted: true})
 			// A cancelled client context means the exchange is already over.
@@ -499,8 +521,6 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ProvenanceUpstreamBodyError)
 	}
 }
-
-// readRequestBody reads and bounds the client request body.
 
 func (h *TranscodeHandler) recordOutcome(r *http.Request, outcome Outcome) {
 	// Diagnostic tap: stash the outcome on the per-exchange flow capture.

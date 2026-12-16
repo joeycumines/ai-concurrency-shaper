@@ -337,10 +337,11 @@ func DecodeResponsesRequest(
 			}
 			strict := format.Strict != nil && *format.Strict
 			result.Request.StructuredOutput = &CanonicalStructuredOutput{
-				Name:        format.Name,
-				Description: format.Description,
-				Schema:      format.Schema,
-				Strict:      strict,
+				Name:           format.Name,
+				Description:    format.Description,
+				Schema:         format.Schema,
+				Strict:         strict,
+				StrictExplicit: true,
 			}
 		case "json_object":
 			if err := result.Report.Lose(

@@ -83,24 +83,37 @@ func TestRequestStoragePreferenceReachesUpstreamAndContinuity(t *testing.T) {
 }
 
 func TestStructuredOutputEnforcementSurvivesOpenAIRendering(t *testing.T) {
-	for _, schema := range []string{
-		`{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`,
-		// An upstream that cannot enforce optional properties owns that
-		// rejection. The gateway must not weaken or rewrite the schema.
-		`{"type":"object","properties":{"answer":{"type":"string"}}}`,
+	strictSchema := `{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`
+	optionalPropSchema := `{"type":"object","properties":{"ok":{"type":"boolean"},"reason":{"type":"string"},"impossible":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`
+	openObjectSchema := `{"properties":{"name":{"title":"Name","type":"string"},"age":{"title":"Age","type":"integer"}},"required":["name","age"],"title":"People","type":"object"}`
+
+	for _, schemaCase := range []struct {
+		name           string
+		schema         string
+		openAIStrictOK bool
+	}{
+		{"openai-strict-compatible", strictSchema, true},
+		{"string-min-length", `{"type":"object","properties":{"answer":{"type":"string","minLength":1}},"required":["answer"],"additionalProperties":false}`, true},
+		{"string-max-length", `{"type":"object","properties":{"answer":{"type":"string","maxLength":8}},"required":["answer"],"additionalProperties":false}`, true},
+		{"nullable-string-length-bounds", `{"type":"object","properties":{"answer":{"type":["string","null"],"minLength":0,"maxLength":8}},"required":["answer"],"additionalProperties":false}`, true},
+		{"optional-properties", optionalPropSchema, false},
+		// Ordinary Pydantic models omit additionalProperties:false. Providers
+		// such as vLLM support these schemas directly through response_format.
+		{"open-object", openObjectSchema, false},
 	} {
 		for _, source := range []struct {
-			name string
-			body string
-			want bool
+			name     string
+			body     string
+			explicit bool
+			want     bool
 		}{
-			{"messages", `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}],"output_config":{"format":{"type":"json_schema","schema":` + schema + `}}}`, true},
-			{"gemini", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"responseMimeType":"application/json","responseJsonSchema":` + schema + `}}`, true},
-			{"interactions", `{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":` + schema + `}}`, true},
-			{"responses strict", `{"model":"m","input":"hi","text":{"format":{"type":"json_schema","name":"response","schema":` + schema + `,"strict":true}}}`, true},
-			{"responses best effort", `{"model":"m","input":"hi","text":{"format":{"type":"json_schema","name":"response","schema":` + schema + `,"strict":false}}}`, false},
+			{"messages", `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"}],"output_config":{"format":{"type":"json_schema","schema":` + schemaCase.schema + `}}}`, false, true},
+			{"gemini", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"responseMimeType":"application/json","responseJsonSchema":` + schemaCase.schema + `}}`, false, true},
+			{"interactions", `{"model":"m","input":"hi","response_format":{"type":"text","mime_type":"application/json","schema":` + schemaCase.schema + `}}`, false, true},
+			{"responses strict", `{"model":"m","input":"hi","text":{"format":{"type":"json_schema","name":"response","schema":` + schemaCase.schema + `,"strict":true}}}`, true, true},
+			{"responses best effort", `{"model":"m","input":"hi","text":{"format":{"type":"json_schema","name":"response","schema":` + schemaCase.schema + `,"strict":false}}}`, true, false},
 		} {
-			t.Run(source.name+"/"+schema, func(t *testing.T) {
+			t.Run(source.name+"/"+schemaCase.name, func(t *testing.T) {
 				var decoded DecodeResult
 				var err error
 				switch source.name {
@@ -117,35 +130,122 @@ func TestStructuredOutputEnforcementSurvivesOpenAIRendering(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, target := range []string{"chat", "responses"} {
-					t.Run(target, func(t *testing.T) {
-						ctx := &ExchangeContext{UpstreamModel: "m", LossPolicy: StrictLossPolicy()}
-						var rendered []byte
-						var report ConversionReport
-						if target == "chat" {
-							rendered, report, err = RenderChatRequest(decoded.Request, ctx, ChatCapabilities{StructuredOutputs: true})
-						} else {
-							rendered, report, err = RenderResponsesRequest(decoded.Request, ctx)
-						}
-						if err != nil {
-							t.Fatal(err)
-						}
-						var doc obj
-						if err := json.Unmarshal(rendered, &doc); err != nil {
-							t.Fatal(err)
-						}
-						format := sub(doc, "text", "format")
-						if target == "chat" {
-							format = sub(doc, "response_format", "json_schema")
-						}
-						if sub(format, "strict") != source.want || !strings.Contains(string(rendered), schema) {
-							t.Fatalf("schema or enforcement changed: %s", rendered)
-						}
-						if reportHasFeature(report, FeatureStructuredOutput) {
-							t.Fatalf("lossless schema carriage reported a loss or weakening: %+v", report)
-						}
-					})
+					for _, extendedSchema := range []bool{false, true} {
+						t.Run(fmt.Sprintf("%s/extended=%t", target, extendedSchema), func(t *testing.T) {
+							needsDowngrade := !extendedSchema && !source.explicit && source.want && !schemaCase.openAIStrictOK
+							render := func(policy LossPolicy) ([]byte, ConversionReport, error) {
+								ctx := &ExchangeContext{UpstreamModel: "m", LossPolicy: policy}
+								capabilities := ChatCapabilities{StructuredOutputs: true, ExtendedStructuredOutputs: extendedSchema}
+								if target == "chat" {
+									// Chat reads its explicit capability argument; Responses
+									// uses the exchange context's capability carrier.
+									return RenderChatRequest(decoded.Request, ctx, capabilities)
+								}
+								ctx.Capabilities = capabilities
+								return RenderResponsesRequest(decoded.Request, ctx)
+							}
+
+							if needsDowngrade {
+								if _, _, err := render(StrictLossPolicy()); err == nil || !strings.Contains(err.Error(), string(FeatureStructuredOutputStrictness)) {
+									t.Fatalf("strict policy error = %v, want %s rejection", err, FeatureStructuredOutputStrictness)
+								}
+								allow := LossPolicy{Allowed: map[Feature]struct{}{FeatureStructuredOutputStrictness: {}}}
+								rendered, report, err := render(allow)
+								if err != nil {
+									t.Fatal(err)
+								}
+								var doc obj
+								if err := json.Unmarshal(rendered, &doc); err != nil {
+									t.Fatal(err)
+								}
+								format := sub(doc, "text", "format")
+								if target == "chat" {
+									format = sub(doc, "response_format", "json_schema")
+								}
+								if sub(format, "strict") != false || !strings.Contains(string(rendered), schemaCase.schema) {
+									t.Fatalf("expected strict:false with byte-exact schema: %s", rendered)
+								}
+								if !reportHasAt(report, FeatureStructuredOutputStrictness, "structured_output.strict") {
+									t.Fatalf("report = %+v, want %s at structured_output.strict", report.Losses, FeatureStructuredOutputStrictness)
+								}
+								return
+							}
+
+							for _, approved := range []bool{false, true} {
+								t.Run(fmt.Sprintf("allow_strictness_loss=%t", approved), func(t *testing.T) {
+									policy := StrictLossPolicy()
+									if approved {
+										policy = LossPolicy{Allowed: map[Feature]struct{}{FeatureStructuredOutputStrictness: {}}}
+									}
+									rendered, report, err := render(policy)
+									if err != nil {
+										t.Fatal(err)
+									}
+									var doc obj
+									if err := json.Unmarshal(rendered, &doc); err != nil {
+										t.Fatal(err)
+									}
+									format := sub(doc, "text", "format")
+									if target == "chat" {
+										format = sub(doc, "response_format", "json_schema")
+									}
+									if sub(format, "strict") != source.want || !strings.Contains(string(rendered), schemaCase.schema) {
+										t.Fatalf("schema or enforcement changed: %s", rendered)
+									}
+									if reportHasFeature(report, FeatureStructuredOutput) {
+										t.Fatalf("lossless schema carriage reported a structured-output loss: %+v", report)
+									}
+									// With extended schemas enabled, forwarding needs no
+									// OpenAI-subset warning. Otherwise an explicit strict:true
+									// outside the subset still forwards with a note.
+									explicitIncompatible := !extendedSchema && source.explicit && source.want && !schemaCase.openAIStrictOK
+									if explicitIncompatible {
+										found := false
+										for _, loss := range report.Losses {
+											if loss.Feature == FeatureStructuredOutputStrictness && loss.Kind == NoteRecord && loss.Path == "structured_output.strict" {
+												found = true
+											}
+										}
+										if !found {
+											t.Fatalf("explicit incompatible strict:true must record a Note: %+v", report.Losses)
+										}
+									} else if reportHasFeature(report, FeatureStructuredOutputStrictness) {
+										t.Fatalf("lossless schema carriage reported a strictness record: %+v", report)
+									}
+								})
+							}
+						})
+					}
 				}
 			})
 		}
+	}
+}
+
+func TestExtendedStructuredOutputsDoesNotEnableChatFormat(t *testing.T) {
+	request := CanonicalRequest{
+		ClientModel: "m",
+		Turns:       []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}}},
+		StructuredOutput: &CanonicalStructuredOutput{
+			Name:   "response",
+			Schema: json.RawMessage(`{"type":"object","properties":{"answer":{"type":"string"}}}`),
+			Strict: true,
+		},
+	}
+	capabilities := ChatCapabilities{ExtendedStructuredOutputs: true}
+	ctx := &ExchangeContext{LossPolicy: StrictLossPolicy()}
+	if _, _, err := RenderChatRequest(request, ctx, capabilities); err == nil || !strings.Contains(err.Error(), `"`+string(FeatureStructuredOutput)+`"`) {
+		t.Fatalf("withdrawn structured_outputs must reject without approval: %v", err)
+	}
+	ctx.LossPolicy = LossPolicy{Allowed: map[Feature]struct{}{FeatureStructuredOutput: {}}}
+	rendered, report, err := RenderChatRequest(request, ctx, capabilities)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rendered), `"response_format"`) {
+		t.Fatalf("extended schemas enabled a withdrawn response_format: %s", rendered)
+	}
+	if !reportHasFeature(report, FeatureStructuredOutput) || reportHasFeature(report, FeatureStructuredOutputStrictness) {
+		t.Fatalf("report = %+v, want only the structured-output loss", report)
 	}
 }

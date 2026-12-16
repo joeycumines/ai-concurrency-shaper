@@ -373,6 +373,8 @@ var chatCapabilityNames = []struct {
 }{
 	{"metadata", func(c *transcode.ChatCapabilities) *bool { return &c.Metadata }},
 	{"float64_bounds", func(c *transcode.ChatCapabilities) *bool { return &c.Float64Bounds }},
+	{"large_tool_enums", func(c *transcode.ChatCapabilities) *bool { return &c.LargeToolEnums }},
+	{"extended_structured_outputs", func(c *transcode.ChatCapabilities) *bool { return &c.ExtendedStructuredOutputs }},
 	{"developer_role", func(c *transcode.ChatCapabilities) *bool { return &c.DeveloperRole }},
 	{"image_input", func(c *transcode.ChatCapabilities) *bool { return &c.ImageInput }},
 	{"tool_result_images", func(c *transcode.ChatCapabilities) *bool { return &c.ToolResultImages }},
@@ -542,8 +544,15 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	// under the inline-tools beta). A chat target cannot reproduce availability
 	// timing, so the decision is a policy-gated loss — approved by default so
 	// the flagship client works, denyable with '!anthropic_tool_changes'.
-	transcode.FeatureAnthropicToolChanges:              {},
-	transcode.FeatureBuiltinTools:                      {},
+	transcode.FeatureAnthropicToolChanges: {},
+	transcode.FeatureBuiltinTools:         {},
+	// Claude Code sends provider-defined server tools automatically — the
+	// advisor tool (advisor_20260301) rides on every request under its beta,
+	// so refusing server tools by default would break the flagship client
+	// outright. Dropping them observably (like builtin_tools) keeps ordinary
+	// traffic working; deny with '-transcode-allow-loss !anthropic_server_tools'
+	// to restore the strict refusal.
+	transcode.FeatureAnthropicServerTools:              {},
 	transcode.FeatureUsageUnknown:                      {},
 	transcode.FeatureUsageCacheReadUnknown:             {},
 	transcode.FeatureUsageCacheWriteUnknown:            {},
@@ -571,6 +580,8 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	transcode.FeatureGeminiModelStatus:                 {},
 	transcode.FeatureGeminiToolStrictness:              {},
 	transcode.FeatureGeminiImageDetail:                 {},
+	transcode.FeatureStructuredOutputStrictness:        {},
+	transcode.FeatureToolSchemaEnumSize:                {},
 }
 
 func mergedLossPolicy(
@@ -612,39 +623,11 @@ func mergedChatCapabilities(
 	// only an explicit !metadata or !float64_bounds withdraws them.
 	out.Metadata = true
 	out.Float64Bounds = true
-	fields := map[string]*bool{
-		"metadata":                    &out.Metadata,
-		"float64_bounds":              &out.Float64Bounds,
-		"developer_role":              &out.DeveloperRole,
-		"image_input":                 &out.ImageInput,
-		"tool_result_images":          &out.ToolResultImages,
-		"structured_outputs":          &out.StructuredOutputs,
-		"parallel_tool_calls":         &out.ParallelToolCalls,
-		"stop_sequences":              &out.StopSequences,
-		"reasoning_effort":            &out.ReasoningEffort,
-		"provider_reasoning_text":     &out.ProviderReasoningText,
-		"provider_reasoning_thinking": &out.ProviderReasoningThinking,
-		"system_anywhere":             &out.SystemAnywhere,
-		"multi_agent_priming":         &out.MultiAgentPriming,
-	}
-	cli := map[string]bool{
-		"metadata":                    capabilities.Metadata,
-		"float64_bounds":              capabilities.Float64Bounds,
-		"developer_role":              capabilities.DeveloperRole,
-		"image_input":                 capabilities.ImageInput,
-		"tool_result_images":          capabilities.ToolResultImages,
-		"structured_outputs":          capabilities.StructuredOutputs,
-		"parallel_tool_calls":         capabilities.ParallelToolCalls,
-		"stop_sequences":              capabilities.StopSequences,
-		"reasoning_effort":            capabilities.ReasoningEffort,
-		"provider_reasoning_text":     capabilities.ProviderReasoningText,
-		"provider_reasoning_thinking": capabilities.ProviderReasoningThinking,
-		"system_anywhere":             capabilities.SystemAnywhere,
-		"multi_agent_priming":         capabilities.MultiAgentPriming,
-	}
-	for name, field := range fields {
-		_, deny := negated[name]
-		*field = (*field || cli[name]) && !(deny && !cli[name])
+	for _, entry := range chatCapabilityNames {
+		field := entry.field(&out)
+		explicit := *entry.field(&capabilities)
+		_, deny := negated[entry.name]
+		*field = explicit || (*field && !deny)
 	}
 	return out
 }
@@ -687,6 +670,7 @@ type geminiPresetFlags struct {
 
 type transcodeCLIOptions struct {
 	geminiPresets       geminiPresetFlags
+	nativeTruncateEnums bool
 	lossPolicy          transcode.LossPolicy
 	negatedLosses       map[transcode.Feature]struct{}
 	capabilities        transcode.ChatCapabilities

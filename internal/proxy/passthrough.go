@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/retry"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
 
 func (p *Proxy) servePassthrough(w http.ResponseWriter, r *http.Request, flightID uint64) {
@@ -67,7 +68,19 @@ func (p *Proxy) servePassthrough(w http.ResponseWriter, r *http.Request, flightI
 		r = r.WithContext(p.withRetryAttemptContext(r.Context(), &retryAttempt))
 	}
 
+	// Stamp the admission deadline only when passthrough actually enters
+	// global-limiter admission (non-unlimited and a global limiter exists).
+	// When no global limiter is configured, or on an :unlimited route, the
+	// request never queues and holds no slot, so -queue-timeout must not
+	// cut off a slow upload with 504 "queue timeout". When it does queue,
+	// the single deadline instant travels on r.Context() (never the deadline
+	// context, which would leak into upstream classification) so queue wait
+	// and handler-phase body read share one anchor.
 	if p.globalLimiter != nil && !p.matcher.IsUnlimited(r.Method, r.URL.Path) {
+		if p.timeout > 0 {
+			deadline := time.Now().Add(p.timeout)
+			r = r.WithContext(transcode.WithAdmissionDeadline(r.Context(), deadline))
+		}
 		// Track queue metrics for passthrough requests waiting in the
 		// global limiter so the TUI reports queue depth accurately.
 		p.m.IncQueued()
@@ -83,11 +96,14 @@ func (p *Proxy) servePassthrough(w http.ResponseWriter, r *http.Request, flightI
 		// Apply the configured queue timeout so passthrough requests
 		// do not block indefinitely when the global limiter is saturated.
 		// This mirrors the timeout wrapping in serveLimited and ensures
-		// QueueTimeoutOption is honored for ALL request paths.
+		// QueueTimeoutOption is honored for ALL request paths. The context
+		// shares the stamp's anchor: a fresh now+timeout here would let the
+		// queue wait and the handler read each consume the full bound.
 		ctx := r.Context()
 		if p.timeout > 0 {
+			deadline := transcode.AdmissionDeadlineFromContext(ctx)
 			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, p.timeout)
+			ctx, cancel = context.WithDeadline(ctx, deadline)
 			defer cancel()
 		}
 

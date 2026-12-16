@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
@@ -260,6 +261,7 @@ func New(opts ...Option) (*Proxy, error) {
 		p.nativeRoutes = append(p.nativeRoutes, cfg.nativeRoutes[i])
 		nr := &p.nativeRoutes[len(p.nativeRoutes)-1]
 		nr.ModelMap = cloneModelMap(nr.ModelMap)
+		nr.LossPolicy = cloneLossPolicy(nr.LossPolicy)
 		if nr.Protocol == transcode.NativeGemini {
 			p.geminiRoutes = true
 		}
@@ -268,6 +270,20 @@ func New(opts ...Option) (*Proxy, error) {
 				nr.RouteKey.Method, nr.RouteKey.Path)
 		}
 		p.nativeRouteMap[nr.RouteKey] = nr
+		// Startup observability for the opt-in narrowing: name the route
+		// and whether its loss policy currently approves truncating
+		// oversized enums, so an operator enabling the capability sees
+		// the gate state before the first truncated (or refused) request.
+		if nr.TruncateEnums {
+			verdict := "denied"
+			if nr.LossPolicy.Allows(transcode.FeatureToolSchemaEnumSize) {
+				verdict = "approved"
+			}
+			log.Printf(
+				"native: %s %s: tool_schema_enum_size truncation %s (loss policy)",
+				nr.RouteKey.Method, nr.RouteKey.Path, verdict,
+			)
+		}
 	}
 
 	// The catalog is a local answer, not an upstream route: build its handler

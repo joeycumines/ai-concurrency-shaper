@@ -9,6 +9,7 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,80 @@ type failingReadCloser struct {
 
 func (f *failingReadCloser) Read([]byte) (int, error) { return 0, f.err }
 func (f *failingReadCloser) Close() error             { return nil }
+
+// An approved enum loss still cannot authorize a rewrite that widens the
+// complete tool schema. The renderer's typed refusal must remain a local
+// client error through the HTTP handler, without an upstream attempt.
+func TestHandlerUnsafeToolEnumIsLocalRequestError(t *testing.T) {
+	enum := `{"enum":[` + strings.Join(longEnumVals(300, 100), ",") + `]}`
+	type schemaCase struct {
+		name   string
+		schema string
+	}
+	cases := []schemaCase{{
+		"direct",
+		`{"type":"object","properties":{"choice":{"type":"string","not":` + enum + `}},"required":["choice"],"additionalProperties":false}`,
+	}}
+	// Legacy drafts bind #E through id/$id; the $anchor on F is inert.
+	// Resolving to F would hide the enum's negative reference use.
+	for _, draft := range []string{"04", "06", "07"} {
+		id := "$id"
+		if draft == "04" {
+			id = "id"
+		}
+		cases = append(cases, schemaCase{
+			"draft_" + draft,
+			fmt.Sprintf(`{"$schema":"http://json-schema.org/draft-%s/schema#","type":"object","properties":{"choice":{"type":"string","not":{"$ref":"#E"}}},"required":["choice"],"additionalProperties":false,"definitions":{"E":{%q:"#E",%s,"F":{"$anchor":"E","type":"number"}}}`, draft, id, enum[1:]),
+		})
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			mapping := messagesMapping(t, UpstreamChatCompletions)
+			mapping.LossPolicy = LossPolicy{Allowed: map[Feature]struct{}{FeatureToolSchemaEnumSize: {}}}
+			upstreamCalls := 0
+			handler := testHandler(t, mapping, func(*http.Request) (*http.Response, error) {
+				upstreamCalls++
+				return nil, errors.New("unexpected upstream request")
+			})
+			body := `{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"choose"}],"tools":[{"name":"pick","input_schema":` + test.schema + `}]}`
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			ctx, sink := WithOutcomeSink(req.Context())
+			req = req.WithContext(ctx)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want local 400: %s", rec.Code, rec.Body.String())
+			}
+			var envelope struct {
+				Type  string `json:"type"`
+				Error struct {
+					Type    string `json:"type"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if envelope.Type != "error" || envelope.Error.Type != "invalid_request_error" {
+				t.Fatalf("refusal is not a Messages request error: %s", rec.Body.String())
+			}
+			if !strings.Contains(envelope.Error.Message, `tool "pick" schema`) || !strings.Contains(envelope.Error.Message, string(FeatureToolSchemaEnumSize)) || !strings.Contains(envelope.Error.Message, "cannot safely narrow") {
+				t.Fatalf("refusal does not describe the unsafe enum rewrite: %s", envelope.Error.Message)
+			}
+			if upstreamCalls != 0 {
+				t.Fatalf("upstream attempts = %d, want zero", upstreamCalls)
+			}
+			outcome, recorded := sink.Load()
+			if !recorded || outcome.Provenance != ProvenanceLocalRequestConversionError || !outcome.LocalFailure || outcome.UpstreamAttempted || outcome.UpstreamFailure || outcome.ClientAborted || !outcome.DownstreamComplete {
+				t.Fatalf("unsafe rewrite was not classified as a delivered local request error: %+v (recorded=%v)", outcome, recorded)
+			}
+			if !outcome.UpstreamStatus.Set || outcome.UpstreamStatus.Value != http.StatusBadRequest {
+				t.Fatalf("recorded response status = %+v, want 400", outcome.UpstreamStatus)
+			}
+		})
+	}
+}
 
 // TestWrongUpstreamMediaTypeIsUpstreamFailure proves a 2xx upstream response
 // carrying the wrong representation for the negotiated stream mode is an

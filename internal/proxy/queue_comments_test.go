@@ -360,7 +360,9 @@ func TestBodyBlocksStreamCommitPreservesReadError(t *testing.T) {
 	req.ContentLength = 10
 	req.Body = &readErrorAfterChunkBody{chunk: []byte("prefix"), err: wantErr}
 
-	if !bodyBlocksStreamCommit(httptest.NewRecorder(), req, req.Context()) {
+	var blocked bool
+	req, blocked = bodyBlocksStreamCommit(httptest.NewRecorder(), req, req.Context())
+	if !blocked {
 		t.Fatal("bodyBlocksStreamCommit = false, want indeterminate intent")
 	}
 	got, err := io.ReadAll(req.Body)
@@ -383,7 +385,9 @@ func TestBodyBlocksStreamCommitInspectsBodyOfUnknownLength(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 		req.ContentLength = -1
 		req.Body = io.NopCloser(strings.NewReader(tc.body))
-		if got := bodyBlocksStreamCommit(httptest.NewRecorder(), req, req.Context()); got != tc.block {
+		var got bool
+		req, got = bodyBlocksStreamCommit(httptest.NewRecorder(), req, req.Context())
+		if got != tc.block {
 			t.Errorf("bodyBlocksStreamCommit(%.40q) = %v, want %v", tc.body, got, tc.block)
 		}
 		if replayed, err := io.ReadAll(req.Body); err != nil || string(replayed) != tc.body {

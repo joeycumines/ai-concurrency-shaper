@@ -350,6 +350,7 @@ func (h *CatalogSuiteHandler) serveCompletion(w http.ResponseWriter, r *http.Req
 		slotHandedOff = true
 		defer handoff.drain()
 
+		r = r.WithContext(transcode.WithBufferedBody(r.Context()))
 		r.Body = handoff.primaryBody()
 		r.GetBody = func() (io.ReadCloser, error) {
 			return handoff.replayBody(), nil

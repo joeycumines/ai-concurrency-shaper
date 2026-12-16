@@ -46,6 +46,28 @@ func lossScenariosRequestFidelity(t *testing.T) []lossScenario {
 			},
 		},
 		{
+			key:  FeatureStructuredOutputStrictness,
+			perm: []Feature{FeatureStructuredOutputStrictness},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				request := CanonicalRequest{
+					ClientModel: "m",
+					Turns: []CanonicalTurn{{
+						Role:  CanonicalUser,
+						Parts: []CanonicalPart{CanonicalText{Text: "hi"}},
+					}},
+					StructuredOutput: &CanonicalStructuredOutput{
+						Name:   "response",
+						Schema: json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"},"impossible":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`),
+						Strict: true,
+					},
+				}
+				context := testExchangeContext()
+				context.LossPolicy = policy
+				_, report, err := RenderChatRequest(request, context, ChatCapabilities{StructuredOutputs: true})
+				return report, err
+			},
+		},
+		{
 			// A parallel-tools disable the target cannot express is a real loss
 			// only when a tool call could actually happen: with no tools (or a
 			// none choice) the client's setting is already satisfied and the

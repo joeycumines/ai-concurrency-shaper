@@ -87,23 +87,40 @@ func editNested(element []byte, key string, each func([]byte) ([]byte, bool)) ([
 	return member.splice(element, out), !empty
 }
 
-// dropMember removes one member of an object, with one separator.
+// dropMember removes EVERY member of an object with the given name,
+// with one separator each. Every occurrence goes: jsonMember resolves
+// last-wins, so dropping only the first duplicate would leave the
+// effective (last) member spliced in under a loss line claiming it was
+// removed. Dropping all occurrences keeps the splice honest under both
+// the first-wins and last-wins readings.
 func dropMember(object []byte, key string) []byte {
+	for {
+		next, ok := dropMemberOnce(object, key)
+		if !ok {
+			return object
+		}
+		object = next
+	}
+}
+
+// dropMemberOnce removes the first member named key, reporting whether
+// one was present.
+func dropMemberOnce(object []byte, key string) ([]byte, bool) {
 	dec := json.NewDecoder(bytes.NewReader(object))
 	if _, err := dec.Token(); err != nil {
-		return object
+		return object, false
 	}
 	previous := int(dec.InputOffset())
 	first := true
 	for dec.More() {
 		name, err := dec.Token()
 		if err != nil {
-			return object
+			return object, false
 		}
 		nameEnd := int(dec.InputOffset())
 		var value json.RawMessage
 		if err := dec.Decode(&value); err != nil {
-			return object
+			return object, false
 		}
 		end := int(dec.InputOffset())
 		if name != key {
@@ -111,7 +128,7 @@ func dropMember(object []byte, key string) []byte {
 			continue
 		}
 		if !first {
-			return bytes.Join([][]byte{object[:previous], object[end:]}, nil)
+			return bytes.Join([][]byte{object[:previous], object[end:]}, nil), true
 		}
 		// The first member's separator is the one that follows it.
 		if dec.More() {
@@ -120,11 +137,11 @@ func dropMember(object []byte, key string) []byte {
 				start++
 			}
 			name := bytes.IndexByte(object[previous:nameEnd], '"') + previous
-			return bytes.Join([][]byte{object[:name], object[start:]}, nil)
+			return bytes.Join([][]byte{object[:name], object[start:]}, nil), true
 		}
-		return bytes.Join([][]byte{object[:previous], object[end:]}, nil)
+		return bytes.Join([][]byte{object[:previous], object[end:]}, nil), true
 	}
-	return object
+	return object, false
 }
 
 // jsonSpan is the byte range of one value in a JSON document.
@@ -142,12 +159,16 @@ func stringMember(object []byte, key string) (value string) {
 	return value
 }
 
-// jsonMember locates the value of an object's member.
+// jsonMember locates the value of an object's member: the LAST
+// occurrence wins, matching the map-decode semantics downstream
+// consumers see — a shadowed earlier duplicate is never spliced.
 func jsonMember(raw []byte, key string) (jsonSpan, bool) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return jsonSpan{}, false
 	}
+	var span jsonSpan
+	found := false
 	for dec.More() {
 		name, err := dec.Token()
 		if err != nil {
@@ -159,10 +180,11 @@ func jsonMember(raw []byte, key string) (jsonSpan, bool) {
 		}
 		if name == key {
 			end := int(dec.InputOffset())
-			return jsonSpan{end - len(value), end}, true
+			span = jsonSpan{end - len(value), end}
+			found = true
 		}
 	}
-	return jsonSpan{}, false
+	return span, found
 }
 
 // filterJSONArray maps the elements of an array, dropping those for which keep

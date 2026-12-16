@@ -19,6 +19,7 @@ func lossScenariosReachable(t *testing.T) []lossScenario {
 		lossScenariosImageMetadata(t),
 		lossScenariosGemini(t),
 		lossScenariosAnthropicToolChanges(t),
+		lossScenariosAnthropicServerToolOutput(t),
 	)
 }
 
@@ -42,6 +43,29 @@ func lossScenariosAnthropicToolChanges(t *testing.T) []lossScenario {
 					`{"role":"assistant","content":"ok"},`+
 					`{"role":"user","content":"go"}]}`), policy)
 				return result.Report, err
+			},
+		},
+	}
+}
+
+// lossScenariosAnthropicServerToolOutput covers the response-side
+// server-tool key: a Messages upstream response carrying a
+// web_search_tool_result block is refused under strict policy and under
+// the request-side key alone, and drops observably under its own key.
+func lossScenariosAnthropicServerToolOutput(t *testing.T) []lossScenario {
+	t.Helper()
+	return []lossScenario{
+		{
+			key:  FeatureAnthropicServerToolOutput,
+			perm: []Feature{FeatureAnthropicServerToolOutput},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				_, report, err := DecodeMessagesResponse([]byte(
+					`{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",`+
+						`"content":[{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[]}],`+
+						`"stop_reason":"end_turn","stop_sequence":null,`+
+						`"usage":{"input_tokens":3,"output_tokens":2}}`,
+				), policy)
+				return report, err
 			},
 		},
 	}

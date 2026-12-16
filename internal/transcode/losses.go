@@ -228,9 +228,25 @@ const (
 	// StructuredOutput covers a structured-output format that the target
 	// cannot reproduce.
 	FeatureStructuredOutput Feature = "structured_output"
-	// VacuousSchemaBounds records the removal of ±math.MaxFloat64 numeric
-	// bounds from tool schemas (a lossless rewrite; a note, never a loss).
+	// StructuredOutputStrictness covers a dialect-enforced structured-output
+	// schema (from Messages, Gemini, or Interactions) whose JSON Schema uses
+	// constructs outside OpenAI's strict:true subset (such as optional
+	// properties omitted from required or omitted additionalProperties:false).
+	// OpenAI targets without ExtendedStructuredOutputs emit strict:false
+	// with the schema bytes untouched under this loss decision, and reject
+	// under strict policy.
+	FeatureStructuredOutputStrictness Feature = "structured_output_strictness"
+	// VacuousSchemaBounds records removal of tool-schema bounds admitting
+	// every finite float64 (a note within that numeric domain, never a loss).
 	FeatureVacuousSchemaBounds Feature = "vacuous_schema_bounds"
+	// ToolSchemaEnumSize covers the truncation of an oversized tool-schema
+	// enum (more than 250 values AND a combined string length over 15000
+	// characters, the OpenAI-side limit some chat providers enforce) to
+	// the longest prefix within that conditional limit. Truncation is applied
+	// only when it narrows the complete schema: a policy-gated loss (default-approved
+	// for the providers that reject the oversized form), rejected under
+	// strict policy.
+	FeatureToolSchemaEnumSize Feature = "tool_schema_enum_size"
 	// Metadata covers request metadata that the configured chat provider
 	// does not accept (the metadata capability is withdrawn).
 	FeatureMetadata Feature = "metadata"
@@ -307,16 +323,33 @@ const (
 	// upstream request, a rejection refuses the request.
 	FeatureBuiltinTools Feature = "builtin_tools"
 	// AnthropicServerTools covers Anthropic Messages server-side tools and
-	// server-executed content (type-discriminated tools[] definitions such as
-	// web_search_20250305, server_tool_use / web_search_tool_result /
-	// code_execution blocks, container_upload references): a chat upstream
-	// executes no server tools, so an approved loss drops them observably
-	// and a rejection refuses the request. Strict by default: approve with
-	// -transcode-allow-loss anthropic_server_tools. Client-side tools that
-	// happen to arrive under a server spelling (mcp_tool_use /
-	// mcp_tool_result, which carry the same fields as tool_use /
-	// tool_result) map 1:1 and never touch this key.
+	// server-executed REQUEST content (type-discriminated tools[]
+	// definitions such as web_search_20250305, and server_tool_use /
+	// web_search_tool_result / code_execution blocks replayed in a
+	// request): a chat upstream executes no server tools, so an approved
+	// loss drops them observably and a rejection refuses the request.
+	// Approved by default (like builtin_tools): Claude Code sends
+	// provider-defined tools automatically — the advisor tool rides on
+	// every request under its beta — so a strict refusal would break
+	// ordinary flagship-client traffic; deny with
+	// -transcode-allow-loss '!anthropic_server_tools'. Server-executed
+	// content on the RESPONSE surface is the separate
+	// AnthropicServerToolOutput key. Client-side tools that happen to
+	// arrive under a server spelling (mcp_tool_use / mcp_tool_result,
+	// which carry the same fields as tool_use / tool_result) map 1:1 and
+	// never touch either key.
 	FeatureAnthropicServerTools Feature = "anthropic_server_tools"
+	// AnthropicServerToolOutput is the response-side twin of
+	// AnthropicServerTools: server-executed content an upstream Messages
+	// response carries (server_tool_use, web_search_tool_result,
+	// code_execution(+result) and container_upload blocks) that the
+	// client dialect cannot reproduce. It is deliberately distinct from
+	// the request-side key: approving the advisor-tool definition drop
+	// must never silently approve losing upstream response content, so
+	// the response side stays strict until named. Client-side
+	// mcp_tool_use / mcp_tool_result blocks never touch either key: they
+	// map 1:1 onto tool_use / tool_result.
+	FeatureAnthropicServerToolOutput Feature = "anthropic_server_tool_output"
 	// ResponseServiceTier covers the upstream chat service tier ACTUALLY
 	// SERVED (distinct from the requested tier): the client dialects cannot
 	// represent the tier served.
@@ -416,6 +449,8 @@ const (
 	FeatureProviderAudioData Feature = "provider_audio_data"
 )
 
+const toolSchemaEnumTruncateDetail = "an enum over the upstream's size limit (more than 250 values and a combined string length over 15000 characters) is truncated to the longest prefix satisfying that rule; dropped values become unselectable"
+
 // lossEntry pairs a loss key with the description used by the per-request log
 // and the startup summary. The registry order is canonical.
 type lossEntry struct {
@@ -460,7 +495,9 @@ var lossRegistry = []lossEntry{
 	{FeatureToolResultJSONEnvelope, "multimodal tool results are encoded as the deterministic transcode JSON text envelope (transcode_version 1) inside a Chat tool message"},
 	{FeatureDeveloperRole, "the developer-role distinction cannot be reproduced in the target"},
 	{FeatureStructuredOutput, "the structured-output format cannot be reproduced in the target"},
-	{FeatureVacuousSchemaBounds, "tool schema numeric bounds at ±float64 max admit every finite number and are removed for a chat provider that rejects them"},
+	{FeatureStructuredOutputStrictness, "the structured-output schema uses constructs outside OpenAI strict mode (such as optional properties or open objects); targets without extended_structured_outputs emit strict:false with the schema unchanged under this permission; an explicit client strict:true forwards verbatim and is noted when its schema is outside the subset"},
+	{FeatureVacuousSchemaBounds, "tool schema numeric bounds admitting every finite float64 are removed for a chat provider that rejects them"},
+	{FeatureToolSchemaEnumSize, toolSchemaEnumTruncateDetail},
 	{FeatureMetadata, "request metadata is not forwarded because the target provider does not accept it"},
 	{FeatureParallelToolCalls, "the parallel-tool-calls setting cannot be reproduced in the target"},
 	{FeatureStopSequences, "stop sequences cannot be reproduced in the target"},
@@ -474,7 +511,8 @@ var lossRegistry = []lossEntry{
 	{FeatureRequestCitations, "request citations on text blocks cannot be reproduced in the target request"},
 	{FeatureAnthropicToolChanges, "Anthropic mid-conversation tool changes use a global tool list: new and unchanged definitions are hoisted with a timing Note; changed definitions also require a policy-gated loss and their Note explains supersession; withdrawals, references and replayed MCP listings are policy-gated losses, while upstream response listings produce a Note"},
 	{FeatureBuiltinTools, "Responses built-in tools (web_search, file_search, code_interpreter, computer_use, and other non-function tool types) cannot be reproduced in a chat request; an approved loss drops them, and a tool_choice the drop leaves dangling is reconciled (auto drops with a note, required and named references reject)"},
-	{FeatureAnthropicServerTools, "Anthropic Messages server-side tools and server-executed content (type-discriminated tools[] definitions, server_tool_use / web_search_tool_result / code_execution blocks, container_upload references) cannot be reproduced in a chat request; an approved loss drops them observably"},
+	{FeatureAnthropicServerTools, "Anthropic Messages server-side tools and server-executed request content (type-discriminated tools[] definitions such as the advisor tool, server_tool_use / web_search_tool_result / code_execution blocks, container_upload references) cannot be reproduced in a chat request; an approved loss drops them observably"},
+	{FeatureAnthropicServerToolOutput, "Anthropic Messages server-executed response content (server_tool_use / web_search_tool_result / code_execution(+result) blocks, container_upload references) returned by an upstream cannot be reproduced in the client dialect; an approved loss drops it observably while the strict policy refuses the exchange"},
 	{FeatureResponseServiceTier, "the upstream service tier actually served cannot be reproduced in the target"},
 	{FeatureLegacyFunctionCall, "the upstream chat response uses the legacy non-tool_calls function_call spelling; the single invocation maps to one canonical tool call with a synthesized id derived from the response id (the note names the synthesis)"},
 	{FeatureGeminiGenerationControls, "Gemini generation controls (frequency and presence penalties, seed, logprobs, media resolution, affective dialog, enhanced civic answers) cannot be reproduced in the target request"},
