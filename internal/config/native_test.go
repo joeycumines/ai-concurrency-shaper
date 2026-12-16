@@ -61,6 +61,52 @@ func TestModelTable_ViaFactSuffix(t *testing.T) {
 	}
 }
 
+// TestNativeTruncateEnumsFlagStampsMergedPolicy proves the provider flag
+// resolves onto every native route with the merged loss policy, so the
+// enum-truncation gate honors defaults, negations, and strict-defaults.
+func TestNativeTruncateEnumsFlagStampsMergedPolicy(t *testing.T) {
+	base := []string{
+		"-upstream", "https://api.example.com",
+		"-model-table", "c@example=chat-wire;via=chat",
+		"-native-route", "chat@/v1/chat/completions",
+	}
+	withFlag := func(extra ...string) []proxyNativeRouteView {
+		cfg := resolveModelTableArgs(t, append(append([]string{}, base...), extra...)...)
+		routes := cfg.Providers[0].NativeRoutes()
+		if len(routes) != 1 {
+			t.Fatalf("native routes = %d, want 1", len(routes))
+		}
+		return []proxyNativeRouteView{{TruncateEnums: routes[0].TruncateEnums, Allows: routes[0].LossPolicy.Allows(transcode.FeatureToolSchemaEnumSize)}}
+	}
+	off := withFlag()
+	if off[0].TruncateEnums {
+		t.Fatal("TruncateEnums on by default, want off (byte-identical native serving)")
+	}
+	on := withFlag("-native-truncate-enums=true")
+	if !on[0].TruncateEnums {
+		t.Fatal("TruncateEnums off with -native-truncate-enums=true, want on")
+	}
+	if !on[0].Allows {
+		t.Fatal("default policy denies tool_schema_enum_size, want approved (the CLI default carries it)")
+	}
+	negated := withFlag("-native-truncate-enums=true", "-transcode-allow-loss", "!tool_schema_enum_size")
+	if !negated[0].TruncateEnums {
+		t.Fatal("TruncateEnums off under negation, want on (the capability stays; the gate denies)")
+	}
+	if negated[0].Allows {
+		t.Fatal("negated policy allows tool_schema_enum_size, want denied")
+	}
+	strict := withFlag("-native-truncate-enums=true", "-transcode-strict-defaults=true")
+	if strict[0].Allows {
+		t.Fatal("-transcode-strict-defaults allows tool_schema_enum_size, want denied")
+	}
+}
+
+type proxyNativeRouteView struct {
+	TruncateEnums bool
+	Allows        bool
+}
+
 // TestResolveTranscode_NativeRoutes proves native declarations resolve with
 // the projected model map (Via included), collide loudly with transcode
 // routes, and require table coverage exactly like transcode routes.

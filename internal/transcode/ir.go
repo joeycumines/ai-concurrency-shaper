@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -201,11 +202,10 @@ type CanonicalStructuredOutput struct {
 	Name        string
 	Description string
 	Schema      json.RawMessage
-	// Strict preserves the client's requirement that output follow the
-	// schema, whether explicit or inherent in the source dialect. Renderers
-	// forward the schema unchanged; the upstream decides which schemas it
-	// can enforce.
-	Strict bool
+	// Strict is true when output must follow the schema (explicitly or by the
+	// source dialect); StrictExplicit is true only when an OpenAI client set it.
+	Strict         bool
+	StrictExplicit bool
 }
 
 // SourceArtifacts carries provider-specific data that is not portable. These
@@ -447,6 +447,55 @@ type ExchangeContext struct {
 	// streamContinuation shares a continuation handle between a Gemini
 	// upstream stream state and the reader that switches bodies between hops.
 	streamContinuation *continuationHandle
+}
+
+// extendedStructuredOutputs reports whether the exchange granted
+// extended structured-output support. The exchange context is the single
+// source: production builds it from the mapping, and every OpenAI-target
+// renderer (Chat argument included) resolves through here so the two
+// paths can never diverge for a hand-built context.
+func (c *ExchangeContext) extendedStructuredOutputs() bool {
+	return c != nil && c.Capabilities.ExtendedStructuredOutputs
+}
+
+// AdmissionDeadlineKey carries the admission deadline instant stamped by
+// the proxy at entry (entry + queue timeout). The deadline context itself
+// never reaches handlers (it would leak into upstream classification);
+// only the instant travels, so handler-phase body reads share the anchor.
+// The proxy stamps it via WithAdmissionDeadline; readers use
+// AdmissionDeadlineFromContext.
+type AdmissionDeadlineKey struct{}
+
+// WithAdmissionDeadline stamps the admission deadline instant on ctx.
+func WithAdmissionDeadline(ctx context.Context, deadline time.Time) context.Context {
+	return context.WithValue(ctx, AdmissionDeadlineKey{}, deadline)
+}
+
+// AdmissionDeadlineFromContext returns the stamped admission deadline, or
+// the zero time when admission installed none.
+func AdmissionDeadlineFromContext(ctx context.Context) time.Time {
+	if deadline, ok := ctx.Value(AdmissionDeadlineKey{}).(time.Time); ok {
+		return deadline
+	}
+	return time.Time{}
+}
+
+type bufferedBodyKey struct{}
+
+// WithBufferedBody marks ctx as carrying an already-buffered in-memory request
+// body (whose underlying socket already reached EOF or failed) and clears any
+// stamped admission deadline. Downstream ReadBoundedRequestBody skips both
+// deadline arming and oversize close-drain SetReadDeadline calls so HTTP/1.1
+// connReader.backgroundRead() is never woken on a healthy client.
+func WithBufferedBody(ctx context.Context) context.Context {
+	ctx = WithAdmissionDeadline(ctx, time.Time{})
+	return context.WithValue(ctx, bufferedBodyKey{}, true)
+}
+
+// HasBufferedBody reports whether ctx was marked with WithBufferedBody.
+func HasBufferedBody(ctx context.Context) bool {
+	buffered, _ := ctx.Value(bufferedBodyKey{}).(bool)
+	return buffered
 }
 
 // lossPolicy returns the exchange loss policy, or the strictest policy when

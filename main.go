@@ -83,11 +83,11 @@ func isPseudoVersion(v string) bool {
 // A tagged build with uncommitted changes embeds +dirty (or +incompatible.dirty
 // for a +incompatible tag), which is not a release version.
 func isDirtyVersion(v string) bool {
-	i := strings.IndexByte(v, '+')
-	if i < 0 {
+	_, after, ok := strings.Cut(v, "+")
+	if !ok {
 		return false
 	}
-	for _, part := range strings.Split(v[i+1:], ".") {
+	for part := range strings.SplitSeq(after, ".") {
 		if part == "dirty" {
 			return true
 		}

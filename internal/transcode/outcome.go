@@ -54,6 +54,11 @@ type Outcome struct {
 	// increments shaper_circuit_rejected_total without recording a breaker
 	// failure.
 	CircuitRejected bool
+	// QueueTimedOut is true when the exchange was cut by the admission
+	// deadline during the handler-phase body read (a stalled upload):
+	// renders 504 queue timeout and increments the timeout counter
+	// exactly like an admission-phase queue timeout.
+	QueueTimedOut bool
 
 	// StreamOutcome is the stream classification for streaming exchanges.
 	StreamOutcome streamOutcome

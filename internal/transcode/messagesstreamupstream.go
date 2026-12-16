@@ -322,7 +322,11 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 		s.blocks[index] = tracked
 		return nil, nil
 
-	case anthropicmessages.ContentBlockTypeToolUse:
+	case anthropicmessages.ContentBlockTypeToolUse,
+		anthropicmessages.ContentBlockTypeMCPToolUse:
+		// mcp_tool_use starts exactly like tool_use (client-side call
+		// under a server spelling); server_name has no client-dialect
+		// form and is dropped without a loss decision.
 		if input := strings.TrimSpace(string(block.Input)); input != "" && input != "{}" {
 			return nil, upstreamWireError(
 				UpstreamMessages,
@@ -419,10 +423,15 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 			"content block %d is a request-only tool change block", index,
 		))
 
+	case anthropicmessages.ContentBlockTypeMCPToolResult:
+		// A tool result is request-surface content; on the response
+		// surface it is contradictory upstream wire.
+		return nil, s.wireError(fmt.Errorf(
+			"content block %d is a request-only tool result block", index,
+		))
+
 	case anthropicmessages.ContentBlockTypeServerToolUse,
 		anthropicmessages.ContentBlockTypeWebSearchToolResult,
-		anthropicmessages.ContentBlockTypeMCPToolUse,
-		anthropicmessages.ContentBlockTypeMCPToolResult,
 		anthropicmessages.ContentBlockTypeCodeExecution,
 		anthropicmessages.ContentBlockTypeCodeExecutionResult,
 		anthropicmessages.ContentBlockTypeContainerUpload:
@@ -433,7 +442,7 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 			s.serverToolsLossRecorded = true
 			if err := s.report.Lose(
 				s.policy,
-				FeatureAnthropicServerTools,
+				FeatureAnthropicServerToolOutput,
 				"content_block",
 				"server-side tool output cannot be reproduced in the client dialect",
 			); err != nil {
@@ -638,7 +647,8 @@ func (s *anthropicUpstreamResponsesStreamState) blockStop(
 			},
 		}, nil
 
-	case anthropicmessages.ContentBlockTypeToolUse:
+	case anthropicmessages.ContentBlockTypeToolUse,
+		anthropicmessages.ContentBlockTypeMCPToolUse:
 		arguments := tracked.args.String()
 		if arguments == "" {
 			// A tool call without argument deltas has an empty object as its input.

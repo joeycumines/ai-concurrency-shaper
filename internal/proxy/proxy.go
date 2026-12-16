@@ -385,6 +385,9 @@ func (p *Proxy) serveTranscodeHandler(w http.ResponseWriter, r *http.Request, ha
 	if outcome.CircuitRejected {
 		p.m.IncCircuitRejected()
 	}
+	if outcome.QueueTimedOut {
+		p.m.IncTimeout()
+	}
 	if rec, ok := w.(*statusRecorder); ok {
 		outcomeCopy := outcome
 		rec.transcodeOutcome = &outcomeCopy

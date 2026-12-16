@@ -291,6 +291,31 @@ func TestStartupLossProfileSummary(t *testing.T) {
 	if !strings.Contains(out2, "loss policy approves: none (strict)") {
 		t.Fatalf("strict route summary missing 'none (strict)': %q", out2)
 	}
+
+	// Granted schema capabilities are named: they make the matching loss
+	// approval inert, and the startup line must say so. testHandler
+	// overwrites capabilities with its defaults, so construct directly.
+	buf.Reset()
+	m3 := messagesMapping(t, UpstreamChatCompletions)
+	m3.ModelMap = ModelMap{AllowIdentity: true}
+	m3.ChatCapabilities.LargeToolEnums = true
+	m3.ChatCapabilities.ExtendedStructuredOutputs = true
+	_ = NewTranscodeHandler(
+		HandlerConfig{
+			Mapping:  m3,
+			Upstream: mustParseURL(t, "https://upstream.example"),
+			BodyLimits: BodyLimits{
+				AcceptedRequestBytes:    1 << 20,
+				SuccessfulResponseBytes: 1 << 20,
+			},
+		},
+		func(*http.Request) (*http.Response, error) { return nil, nil },
+		nil,
+	)
+	out3 := buf.String()
+	if !strings.Contains(out3, "[capabilities: large_tool_enums, extended_structured_outputs]") {
+		t.Fatalf("startup summary missing capability naming: %q", out3)
+	}
 }
 
 // TestLogConversionReportIncludesEnvelopeMissCause proves the normal

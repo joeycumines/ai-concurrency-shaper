@@ -17,6 +17,7 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -258,12 +259,15 @@ func (d *multiTranscodeDispatcher) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	if !resolved && clientModel == "" && r.Body != nil {
-		body, err := io.ReadAll(io.LimitReader(r.Body, d.acceptedBytes+1))
-		// Close the consumed original exactly like the native path does:
-		// the journal's request-body capture has seen every byte read
-		// here, and the connection is handed back cleanly.
-		_ = r.Body.Close()
-		out := *r
+		body, err := transcode.ReadBoundedRequestBody(w, r, d.acceptedBytes)
+		if errors.Is(err, transcode.ErrReadDeadlineExceeded) {
+			d.writeQueueTimeout(w, r)
+			return
+		}
+		// The remaining reads replay buffered bytes: clear the admission
+		// stamp so an expired deadline cannot arm a socket deadline in the
+		// chosen handler or turn a replayed error into a 504.
+		out := *r.WithContext(transcode.WithBufferedBody(r.Context()))
 		if err != nil {
 			out.Body = &errorBodyReader{rest: bytes.NewReader(body), err: err}
 		} else {
@@ -766,6 +770,17 @@ func recorderFrom(w http.ResponseWriter) *statusRecorder {
 // failure (Provenance + LocalFailure), which is exactly how the identical
 // refusal is counted when a handler renders it.
 func (d *multiTranscodeDispatcher) writeRouteError(w http.ResponseWriter, r *http.Request, status int, message string) {
+	d.writeRouteErrorOutcome(w, r, status, message, false)
+}
+
+// writeQueueTimeout renders the probe read's queue-timeout refusal: the
+// same dialect error as writeRouteError, carrying the QueueTimedOut fact
+// the proxy counts (serveTranscodeHandler increments TotalTimeout on it).
+func (d *multiTranscodeDispatcher) writeQueueTimeout(w http.ResponseWriter, r *http.Request) {
+	d.writeRouteErrorOutcome(w, r, http.StatusGatewayTimeout, "queue timeout", true)
+}
+
+func (d *multiTranscodeDispatcher) writeRouteErrorOutcome(w http.ResponseWriter, r *http.Request, status int, message string, queueTimedOut bool) {
 	if status >= 500 {
 		// A 5xx refusal is a proxy-local defect (no upstream was seen), so
 		// the recorder's proxyGeneratedError fact keeps the exchange out of
@@ -794,6 +809,7 @@ func (d *multiTranscodeDispatcher) writeRouteError(w http.ResponseWriter, r *htt
 		UpstreamStatus:    transcode.Optional[int]{Value: status, Set: true},
 		Provenance:        transcode.ProvenanceLocalRequestConversionError,
 		LocalFailure:      true,
+		QueueTimedOut:     queueTimedOut,
 	}
 	if writeErr != nil {
 		// The refusal was never delivered: the exchange did not complete

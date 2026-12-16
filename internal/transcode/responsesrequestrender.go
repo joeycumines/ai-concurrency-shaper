@@ -586,10 +586,18 @@ func RenderResponsesRequest(
 	// provide one: under strict policy the conversion is rejected, and under
 	// the tool_schema_strictness permission it emits explicit strict:false —
 	// the non-tightening value — never an omitted or guessed strict.
+	enumNoted := false
 	for _, tool := range request.Tools {
 		parameters := tool.JSONSchema
 		if len(parameters) == 0 {
 			parameters = json.RawMessage(`{"type":"object"}`)
+		}
+		// Truncate oversized tool-schema enums on OpenAI-dialect targets
+		// (Chat and Responses) unless LargeToolEnums is granted.
+		if rewritten, changed, err := truncateToolSchemaEnum(parameters, context != nil && context.Capabilities.LargeToolEnums, context.lossPolicy(), &report, "tools[].parameters.enum", &enumNoted); err != nil {
+			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
+		} else if changed {
+			parameters = rewritten
 		}
 		strict, err := responsesToolStrictField(context, tool, &report)
 		if err != nil {
@@ -613,11 +621,23 @@ func RenderResponsesRequest(
 		out.ToolChoice = &choice
 	}
 
-	// Structured output.
+	// Structured output. The empty-schema substitution precedes
+	// resolution so the resolver judges the schema actually emitted.
 	if request.StructuredOutput != nil {
 		schema := request.StructuredOutput.Schema
 		if len(schema) == 0 {
 			schema = json.RawMessage(`{"type":"object"}`)
+		}
+		effective := *request.StructuredOutput
+		effective.Schema = schema
+		strict, err := resolveOpenAIStructuredOutputStrict(
+			&effective,
+			context.extendedStructuredOutputs(),
+			context.lossPolicy(),
+			&report,
+		)
+		if err != nil {
+			return nil, report, err
 		}
 		out.Text = &ResponsesEnvelopeText{
 			Format: &ResponsesEnvelopeTextFormat{
@@ -625,7 +645,7 @@ func RenderResponsesRequest(
 				Name:        request.StructuredOutput.Name,
 				Description: request.StructuredOutput.Description,
 				Schema:      schema,
-				Strict:      new(request.StructuredOutput.Strict),
+				Strict:      &strict,
 			},
 		}
 	}

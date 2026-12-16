@@ -169,7 +169,12 @@ func messagesItems(
 			}
 			message.Parts = append(message.Parts, CanonicalText{Text: derefString(block.Text)})
 
-		case anthropicmessages.ContentBlockTypeToolUse:
+		case anthropicmessages.ContentBlockTypeToolUse,
+			anthropicmessages.ContentBlockTypeMCPToolUse:
+			// mcp_tool_use is the client-side tool call under a server
+			// spelling: same fields as tool_use, mapped 1:1 (the
+			// server_name is provider attribution with no client-dialect
+			// form and is dropped without a loss decision).
 			message = nil
 			args := ParseToolArguments(string(block.Input))
 			if !args.IsObject {
@@ -221,6 +226,16 @@ func messagesItems(
 			}
 			items = append(items, item)
 
+		case anthropicmessages.ContentBlockTypeMCPToolResult:
+			// A tool RESULT is request-surface content (the client sends
+			// it back); one on the response surface is contradictory
+			// upstream wire, never absorbable content.
+			return nil, upstreamWireError(
+				UpstreamMessages,
+				http.StatusOK,
+				fmt.Errorf("%s carries a request-only tool result block", path),
+			)
+
 		case anthropicmessages.ContentBlockTypeMCPToolListing:
 			// The MCP connector's fetched tool list (mcp-client-2026-09-15): a
 			// client pins a server's tools by sending this block back. It
@@ -252,15 +267,13 @@ func messagesItems(
 
 		case anthropicmessages.ContentBlockTypeServerToolUse,
 			anthropicmessages.ContentBlockTypeWebSearchToolResult,
-			anthropicmessages.ContentBlockTypeMCPToolUse,
-			anthropicmessages.ContentBlockTypeMCPToolResult,
 			anthropicmessages.ContentBlockTypeCodeExecution,
 			anthropicmessages.ContentBlockTypeCodeExecutionResult,
 			anthropicmessages.ContentBlockTypeContainerUpload:
 			message = nil
 			if err := report.Lose(
 				policy,
-				FeatureAnthropicServerTools,
+				FeatureAnthropicServerToolOutput,
 				path,
 				"server-side tool output cannot be reproduced in the client dialect",
 			); err != nil {

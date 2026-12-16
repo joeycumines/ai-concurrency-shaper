@@ -164,6 +164,58 @@ const anthropicThinkingSSE = "" +
 	"event: content_block_stop\n" +
 	`data: {"type":"content_block_stop","index":1}` + "\n\n"
 
+// TestGeminiStreamMessagesMCPToolCall proves a streamed mcp_tool_use block
+// becomes a function call downstream: the client-side call under a server
+// spelling maps 1:1 across the stream start and stop arms alike.
+func TestGeminiStreamMessagesMCPToolCall(t *testing.T) {
+	sse := anthropicStartSSE +
+		"event: content_block_start\n" +
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"mcp_tool_use","id":"mcp_tool_1","server_name":"calendar","name":"create_event","input":{}}}` + "\n\n" +
+		"event: content_block_delta\n" +
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"title\":\"x\"}"}}` + "\n\n" +
+		"event: content_block_stop\n" +
+		`data: {"type":"content_block_stop","index":0}` + "\n\n" +
+		anthropicStopSSE("tool_use")
+	rec := serveGeminiStreamBody(t,
+		geminiMessagesStreamHandler(t, sse, nil),
+		geminiMessagesStreamTarget,
+		geminiMessagesBody,
+	)
+	frames := geminiStreamFrames(t, rec.Body.String())
+	assertSingleTerminal(t, frames)
+	body := rec.Body.String()
+	if !strings.Contains(body, `"functionCall"`) || !strings.Contains(body, `"name":"create_event"`) {
+		t.Fatalf("no function call in stream: %s", body)
+	}
+	if !strings.Contains(body, `"title":"x"`) {
+		t.Fatalf("arguments not carried through: %s", body)
+	}
+}
+
+// TestGeminiStreamMessagesResultBlockFails proves a streamed
+// mcp_tool_result block on the response surface fails the exchange
+// instead of being absorbed.
+func TestGeminiStreamMessagesResultBlockFails(t *testing.T) {
+	sse := anthropicStartSSE +
+		"event: content_block_start\n" +
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"mcp_tool_result","tool_use_id":"mcp_tool_1","content":"done"}}` + "\n\n" +
+		anthropicStopSSE("end_turn")
+	rec := serveGeminiStreamBody(t,
+		geminiMessagesStreamHandler(t, sse, nil, FeatureAnthropicServerToolOutput),
+		geminiMessagesStreamTarget,
+		geminiMessagesBody,
+	)
+	frames := geminiStreamFrames(t, rec.Body.String())
+	for _, frame := range frames {
+		if geminiFrameFinish(frame) != "" {
+			t.Fatalf("a request-only result block reported success: %v", frame)
+		}
+	}
+	if _, ok := frames[len(frames)-1]["error"]; !ok {
+		t.Fatalf("result block did not end in an error frame: %v", frames)
+	}
+}
+
 func TestGeminiStreamMessagesThinkingNeedsApproval(t *testing.T) {
 	t.Run("refused when the loss is not approved", func(t *testing.T) {
 		sse := anthropicStartSSE + anthropicThinkingSSE + anthropicStopSSE("end_turn")
@@ -552,8 +604,8 @@ func TestGeminiStreamMessagesStopFailuresLatch(t *testing.T) {
 
 func TestAnthropicUpstreamIgnoredBlockLossesAreGated(t *testing.T) {
 	policy := LossPolicy{Allowed: map[Feature]struct{}{
-		FeatureAuthenticatedThinking: {},
-		FeatureAnthropicServerTools:  {},
+		FeatureAuthenticatedThinking:     {},
+		FeatureAnthropicServerToolOutput: {},
 	}}
 	newState := func(t *testing.T) *anthropicUpstreamResponsesStreamState {
 		t.Helper()
@@ -597,7 +649,7 @@ func TestAnthropicUpstreamIgnoredBlockLossesAreGated(t *testing.T) {
 			t.Fatalf("server tool block %d: %v", index, err)
 		}
 	}
-	if n := countReportFeature(s.report, FeatureAnthropicServerTools); n != 1 {
+	if n := countReportFeature(s.report, FeatureAnthropicServerToolOutput); n != 1 {
 		t.Fatalf("server-tool loss recorded %d times, want 1: %+v", n, s.report.Losses)
 	}
 
@@ -615,7 +667,7 @@ func TestAnthropicUpstreamIgnoredBlockLossesAreGated(t *testing.T) {
 	if _, err := s.Convert(blockStart(0, anthropicmessages.ContentBlockTypeServerToolUse)); err == nil {
 		t.Fatal("server tool block over the state-entry budget: nil error")
 	}
-	if reportHasFeature(s.report, FeatureAnthropicServerTools) {
+	if reportHasFeature(s.report, FeatureAnthropicServerToolOutput) {
 		t.Fatalf("server-tool loss recorded for a rejected block: %+v", s.report.Losses)
 	}
 }

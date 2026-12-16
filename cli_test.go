@@ -540,7 +540,7 @@ func goDirective(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "go" {
 			return fields[1]
 		}
