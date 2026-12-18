@@ -218,11 +218,9 @@ func (s *RedisReferenceStore) Put(ctx context.Context, key string, value []byte,
 	if ttl <= 0 {
 		ttl = DefaultReferenceStoreTTL
 	}
-	millis := ttl.Milliseconds()
-	if millis < 1 {
+	millis := max(ttl.Milliseconds(),
 		// Redis refuses a zero PX expiry.
-		millis = 1
-	}
+		1)
 	_, err := s.do(ctx, "SET", key, string(value), "PX", strconv.FormatInt(millis, 10))
 	return err
 }

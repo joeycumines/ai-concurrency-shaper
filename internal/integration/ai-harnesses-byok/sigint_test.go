@@ -99,7 +99,6 @@ var byokSigintTargets = []byokSigintTarget{
 // the upstream cancel, the slot was released, and a recovery run works.
 func TestBYOKSIGINT(t *testing.T) {
 	for _, target := range byokSigintTargets {
-		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
 			turns := make([]map[string]any, 0, target.prelude+2)

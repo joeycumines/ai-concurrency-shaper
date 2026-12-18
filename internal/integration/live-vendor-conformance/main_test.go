@@ -394,10 +394,8 @@ func TestLiveVendorConformance(t *testing.T) {
 		t.Fatalf("no live vendor is configured: set LIVE_<VENDOR>_BASE_URL, LIVE_<VENDOR>_KEY and LIVE_<VENDOR>_MODEL")
 	}
 	for _, v := range configured {
-		v := v
 		t.Run(v.name, func(t *testing.T) {
 			for _, dialect := range []clientDialect{dialectMessages, dialectResponses, dialectGemini, dialectInteractions} {
-				dialect := dialect
 				t.Run(string(dialect), func(t *testing.T) {
 					runVendorDirection(t, v, dialect)
 				})

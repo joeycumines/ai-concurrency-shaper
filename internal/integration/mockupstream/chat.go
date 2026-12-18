@@ -169,7 +169,7 @@ func handleChat(ex *exchange, b chatBehavior) {
 		if req.Messages == nil {
 			missing = "messages"
 		}
-		ex.reject(http.StatusBadRequest, "missing required field "+missing, chatError(missing+": field required", "invalid_request_error", strPtr(missing), nil))
+		ex.reject(http.StatusBadRequest, "missing required field "+missing, chatError(missing+": field required", "invalid_request_error", new(missing), nil))
 		return
 	}
 
@@ -198,7 +198,7 @@ func handleChat(ex *exchange, b chatBehavior) {
 					param := fmt.Sprintf("messages.%d.%s", i, field.name)
 					ex.reject(http.StatusBadRequest, "unrecognized reasoning field", chatError(
 						"Unrecognized request argument supplied: "+field.name,
-						"invalid_request_error", &param, strPtr("unrecognized_field")))
+						"invalid_request_error", &param, new("unrecognized_field")))
 					return
 				}
 			}
@@ -207,7 +207,7 @@ func handleChat(ex *exchange, b chatBehavior) {
 					param := fmt.Sprintf("messages.%d.tool_calls", i)
 					ex.reject(http.StatusBadRequest, "unrecognized tool call extension", chatError(
 						"Unrecognized request argument supplied: extra_content",
-						"invalid_request_error", &param, strPtr("unrecognized_field")))
+						"invalid_request_error", &param, new("unrecognized_field")))
 					return
 				}
 			}
@@ -216,13 +216,13 @@ func handleChat(ex *exchange, b chatBehavior) {
 				if message.ReasoningContent == nil || *message.ReasoningContent == "" {
 					ex.reject(http.StatusBadRequest, "missing reasoning_content on a tool-call turn", chatError(
 						"The reasoning_content in the thinking mode must be passed back to the API.",
-						"invalid_request_error", nil, strPtr("invalid_request_error")))
+						"invalid_request_error", nil, new("invalid_request_error")))
 					return
 				}
 				if !ex.profile.reasoningIssued(*message.ReasoningContent) {
 					ex.reject(http.StatusBadRequest, "reasoning_content was not issued for this turn", chatError(
 						"The reasoning_content in the thinking mode must be passed back to the API.",
-						"invalid_request_error", nil, strPtr("invalid_request_error")))
+						"invalid_request_error", nil, new("invalid_request_error")))
 					return
 				}
 			}
@@ -438,11 +438,11 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 		case "deepseek-legacy":
 			message.ReasoningContent = reasoningFieldContent()
 			if reasoning != "" {
-				message.Content = stringPtr(" thinking" + reasoning + "</think>" + text)
+				message.Content = new(" thinking" + reasoning + "</think>" + text)
 			}
 		case "none":
 			if reasoning != "" {
-				message.Content = stringPtr(" thinking" + reasoning + "</think>" + text)
+				message.Content = new(" thinking" + reasoning + "</think>" + text)
 			}
 		default: // deepseek
 			message.ReasoningContent = reasoningFieldContent()
@@ -459,7 +459,7 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 	if ex.turn.EmptyToolCalls {
 		empty := []chatToolCall{}
 		message.ToolCalls = &empty
-		message.Content = stringPtr("")
+		message.Content = new("")
 	}
 	if reasoning != "" && (b.kind == "deepseek" || b.kind == "vllm" || b.kind == "llamacpp") {
 		ex.profile.recordReasoningIssued(reasoning)
@@ -570,7 +570,7 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 
 	// Final content delta carries finish_reason in the same chunk.
 	final := base
-	final.Choices = []chatChoice{{Index: 0, Delta: &chatMessage{Role: "assistant", Content: stringPtr("")}, FinishReason: &finish}}
+	final.Choices = []chatChoice{{Index: 0, Delta: &chatMessage{Role: "assistant", Content: new("")}, FinishReason: &finish}}
 	if b.kind == "llamacpp" {
 		final.Timings = timings
 	}
@@ -596,14 +596,14 @@ func (ex *exchange) openRouterDetails(reasoning string) json.RawMessage {
 	details := []chatReasoningDetail{}
 	if reasoning != "" {
 		details = append(details,
-			chatReasoningDetail{Type: "reasoning.text", Index: intPtr(0), Text: &reasoning, Signature: stringPtr(ex.sim.issueSignature(ex.profile, binding([]byte("reasoning-text"), []byte(reasoning))))},
-			chatReasoningDetail{Type: "reasoning.summary", Index: intPtr(1), Summary: &reasoning},
+			chatReasoningDetail{Type: "reasoning.text", Index: new(0), Text: &reasoning, Signature: new(ex.sim.issueSignature(ex.profile, binding([]byte("reasoning-text"), []byte(reasoning))))},
+			chatReasoningDetail{Type: "reasoning.summary", Index: new(1), Summary: &reasoning},
 		)
 	}
 	data := ex.sim.issueSignature(ex.profile, binding([]byte("openrouter-encrypted"), []byte("enc_0")))
 	details = append(details,
-		chatReasoningDetail{Type: "reasoning.encrypted", Index: intPtr(2), ID: stringPtr("enc_0"), Format: stringPtr("openai-responses-v1"), Data: &data},
-		chatReasoningDetail{Type: "reasoning.server_tool_call", Index: intPtr(3), ID: stringPtr("stc_0")},
+		chatReasoningDetail{Type: "reasoning.encrypted", Index: new(2), ID: new("enc_0"), Format: new("openai-responses-v1"), Data: &data},
+		chatReasoningDetail{Type: "reasoning.server_tool_call", Index: new(3), ID: new("stc_0")},
 	)
 	raw, _ := json.Marshal(details)
 	return raw
@@ -630,17 +630,17 @@ func (ex *exchange) openRouterFragments(reasoning string) []json.RawMessage {
 	if reasoning != "" {
 		halves := splitText(reasoning, 2)
 		for i, half := range halves {
-			fragment := fragment{Type: "reasoning.text", Index: 0, Text: stringPtr(half)}
+			fragment := fragment{Type: "reasoning.text", Index: 0, Text: new(half)}
 			if i == len(halves)-1 {
-				fragment.Signature = stringPtr(ex.sim.issueSignature(ex.profile, binding([]byte("reasoning-text"), []byte(reasoning))))
+				fragment.Signature = new(ex.sim.issueSignature(ex.profile, binding([]byte("reasoning-text"), []byte(reasoning))))
 			}
 			add(fragment)
 		}
-		add(fragment{Type: "reasoning.summary", Index: 1, Summary: stringPtr(reasoning)})
+		add(fragment{Type: "reasoning.summary", Index: 1, Summary: new(reasoning)})
 	}
 	data := ex.sim.issueSignature(ex.profile, binding([]byte("openrouter-encrypted"), []byte("enc_0")))
-	add(fragment{Type: "reasoning.encrypted", Index: 2, ID: stringPtr("enc_0"), Format: stringPtr("openai-responses-v1"), Data: &data})
-	add(fragment{Type: "reasoning.server_tool_call", Index: 3, ID: stringPtr("stc_0")})
+	add(fragment{Type: "reasoning.encrypted", Index: 2, ID: new("enc_0"), Format: new("openai-responses-v1"), Data: &data})
+	add(fragment{Type: "reasoning.server_tool_call", Index: 3, ID: new("stc_0")})
 	return out
 }
 

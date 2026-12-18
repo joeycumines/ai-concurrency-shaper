@@ -100,8 +100,7 @@ func runSSH(args []string) error {
 	}
 	stdout, stderr, err := sshRun(*target, *command, *timeout)
 	exitCode := 0
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		exitCode = exitErr.ExitCode()
 	} else if err != nil {
 		exitCode = -1

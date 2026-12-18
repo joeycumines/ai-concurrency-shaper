@@ -234,7 +234,6 @@ func checkByokPin(t *testing.T, key string, ok bool, detail string) {
 // TestBYOKHeadless drives every listed direction and pins its outcome.
 func TestBYOKHeadless(t *testing.T) {
 	for _, target := range byokTargets {
-		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
 			turns := target.turns

@@ -472,7 +472,7 @@ func metricSeries(t *testing.T, endpoint, family string, labels ...string) float
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if !strings.HasPrefix(line, family) {
 			continue
 		}

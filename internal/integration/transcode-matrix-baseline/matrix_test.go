@@ -121,12 +121,9 @@ func drainSlots(t *testing.T) {
 // profile in both modes.
 func TestTranscodeMatrixBaseline(t *testing.T) {
 	for _, cell := range matrixCells {
-		cell := cell
 		t.Run(string(cell.client)+"_to_"+string(cell.upstream), func(t *testing.T) {
 			for _, profile := range cell.profiles {
-				profile := profile
 				for _, stream := range []bool{false, true} {
-					stream := stream
 					t.Run(profile+"/"+streamName(stream), func(t *testing.T) {
 						run := func(name string, fn func(*testing.T)) {
 							t.Run(name, func(t *testing.T) {

@@ -127,7 +127,6 @@ var byokToolTargets = []byokToolTarget{
 // is an editing agent and proves a workspace edit instead).
 func TestBYOKToolLoop(t *testing.T) {
 	for _, target := range byokToolTargets {
-		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
 			if target.turns != nil {

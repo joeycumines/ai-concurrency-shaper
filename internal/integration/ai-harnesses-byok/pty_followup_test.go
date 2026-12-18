@@ -98,7 +98,6 @@ func requestBodies(t *testing.T, profile string) []string {
 // is delivered to a later upstream request.
 func TestBYOKPTYFollowUp(t *testing.T) {
 	for _, target := range byokPTYTargets {
-		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
 			simScript(t, target.profile, []map[string]any{

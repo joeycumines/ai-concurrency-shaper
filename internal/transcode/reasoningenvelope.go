@@ -657,9 +657,7 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			if err != nil {
 				return fmt.Errorf("%s: %w", path, err)
 			}
-			for id, signature := range callSignatures {
-				signatures[id] = signature
-			}
+			maps.Copy(signatures, callSignatures)
 			for _, restoredPart := range restored {
 				// Only a thinking artifact makes this turn a retained run.
 				if restoredReasoning, ok := restoredPart.(CanonicalReasoning); ok && restoredReasoning.Kind == reasoningAnthropicBlock {

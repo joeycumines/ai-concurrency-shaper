@@ -44,7 +44,7 @@ func runScrape(args []string) error {
 		return err
 	}
 	var samples []sample
-	for _, line := range strings.Split(string(body), "\n") {
+	for line := range strings.SplitSeq(string(body), "\n") {
 		entry, ok := parseExpositionLine(line)
 		if !ok {
 			continue

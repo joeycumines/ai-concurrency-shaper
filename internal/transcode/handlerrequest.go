@@ -584,7 +584,7 @@ func mergeAnthropicBetas(header http.Header, betas []string) {
 	seen := make(map[string]bool)
 	var merged []string
 	add := func(raw string) {
-		for _, member := range strings.Split(raw, ",") {
+		for member := range strings.SplitSeq(raw, ",") {
 			member = strings.TrimSpace(member)
 			if member == "" || seen[member] {
 				continue

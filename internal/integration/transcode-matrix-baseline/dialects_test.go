@@ -301,14 +301,14 @@ type sseEvent struct {
 // parseSSE splits an SSE body into events (multi-line data joined with \n).
 func parseSSE(body []byte) []sseEvent {
 	var events []sseEvent
-	for _, block := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n\n") {
+	for block := range strings.SplitSeq(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n\n") {
 		block = strings.TrimSpace(block)
 		if block == "" {
 			continue
 		}
 		var event sseEvent
 		var data []string
-		for _, line := range strings.Split(block, "\n") {
+		for line := range strings.SplitSeq(block, "\n") {
 			switch {
 			case strings.HasPrefix(line, "event:"):
 				event.Event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))

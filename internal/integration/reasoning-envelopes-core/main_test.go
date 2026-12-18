@@ -252,7 +252,7 @@ func metricsBody(t *testing.T) string {
 // every label fragment, or -1 when the series is absent.
 func metricSeries(t *testing.T, family string, labels ...string) float64 {
 	t.Helper()
-	for _, line := range strings.Split(metricsBody(t), "\n") {
+	for line := range strings.SplitSeq(metricsBody(t), "\n") {
 		if !strings.HasPrefix(line, family) {
 			continue
 		}

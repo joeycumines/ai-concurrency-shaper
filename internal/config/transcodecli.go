@@ -512,6 +512,7 @@ var defaultTranscodeChatCapabilities = transcode.ChatCapabilities{
 	Float64Bounds:             true,
 	DeveloperRole:             false,
 	ImageInput:                true,
+	ToolResultImages:          true,
 	ParallelToolCalls:         true,
 	ReasoningEffort:           false,
 	ProviderReasoningText:     false,

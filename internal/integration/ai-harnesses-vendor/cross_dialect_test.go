@@ -186,7 +186,6 @@ var crossTargets = []crossTarget{
 // TestCLICrossDialects runs each cross direction and pins its outcome.
 func TestCLICrossDialects(t *testing.T) {
 	for _, target := range crossTargets {
-		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
 			turns := target.turns

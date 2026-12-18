@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - `previous_response_id` continuity is keyed by principal and account: a rotated credential for the same verified principal keeps the chain, and another tenant can never resolve it.
 - Reasoning envelopes are enabled by default within transcoding. A restart or a replica without a shared key drops the artifact under `authenticated_thinking` instead of failing the turn; configure a shared `-transcode-envelope-key` for restarts and HA, or `none` to keep transcripts free of proxy envelopes and their payload expansion.
 - `-transcode-envelope-key` is server scope with a per-provider override (previously provider scope only); the flat invocation still configures the single implicit provider by inheritance.
+- `tool_result_images` is now enabled in the default Chat transcoding capabilities (withdrawable via `-transcode-chat-capability '!tool_result_images'`, off under `-transcode-strict-defaults`). Multimodal tool outputs containing images (such as Codex `view_image` and Claude Code image tool results) render as multipart `image_url` blocks inside `role: "tool"` messages instead of falling back to `tool_result_json_envelope` text, avoiding raw-base64 token explosion and preserving model vision.
 
 ### Fixed
 

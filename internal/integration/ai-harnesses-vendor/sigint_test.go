@@ -64,7 +64,6 @@ var sigintTargets = []sigintTarget{
 // the upstream cancel, the slot was released, and a recovery run works.
 func TestCLISIGINT(t *testing.T) {
 	for _, target := range sigintTargets {
-		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
 			simScript(t, target.profile, []map[string]any{

@@ -247,7 +247,7 @@ func DecodeEnvelopeInner(plain []byte) (EnvelopeInner, error) {
 	if recordCount == 0 || recordCount > EnvelopeMaxRecordsPerEnvelope {
 		return in, errEnvelopeMalformed
 	}
-	for i := 0; i < recordCount; i++ {
+	for range recordCount {
 		record, next, err := decodeEnvelopeRecord(plain, offset)
 		if err != nil {
 			return in, err
@@ -290,7 +290,7 @@ func decodeEnvelopeRecord(plain []byte, offset int) (EnvelopeRecord, int, error)
 		return record, 0, errEnvelopeMalformed
 	}
 	seen := map[uint8]struct{}{}
-	for i := 0; i < fieldCount; i++ {
+	for range fieldCount {
 		if len(plain)-offset < 1+1+4 {
 			return record, 0, errEnvelopeMalformed
 		}

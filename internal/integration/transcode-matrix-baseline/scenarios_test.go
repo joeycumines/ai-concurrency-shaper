@@ -399,7 +399,6 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 // observed status and the metric counts its class.
 func testS6Relay(t *testing.T, cell matrixCell, profile string, stream bool) {
 	for _, status := range []int{429, 503} {
-		status := status
 		t.Run(fmt.Sprintf("upstream_%d", status), func(t *testing.T) {
 			simReset(t)
 			simScript(t, profile, []map[string]any{{"respond": "error", "status": status}})

@@ -220,14 +220,17 @@ type ChatCapabilities struct {
 	// ToolResultImages renders multimodal tool-result content as MULTIPART
 	// chat tool-message content blocks (text and image_url parts, order
 	// preserved) for upstreams that accept image parts inside a tool
-	// message. When unset — the default — the multimodal content is
-	// encoded as the deterministic tool_result_json_envelope text
+	// message. Enabled in the CLI compatible defaults (withdrawable via
+	// `!tool_result_images`, off under `-transcode-strict-defaults`): when
+	// unset on a ChatCapabilities value, multimodal content falls back to
+	// the deterministic tool_result_json_envelope text
 	// (tool_result_multimodal_content + tool_result_json_envelope losses),
-	// which makes a vision model blind to the image. Granting it is
-	// independent of ImageInput - an upstream can accept user images while
-	// rejecting image parts in tool messages - but the MULTIPART FORM itself
-	// additionally needs the image_url content vocabulary, so a mount that
-	// withdraws ImageInput renders the envelope even with this capability on.
+	// which blinds vision models and tokenizes inline base64 data URLs as
+	// plain text. Granting it is independent of ImageInput - an upstream can
+	// accept user images while rejecting image parts in tool messages - but
+	// the MULTIPART FORM itself additionally needs the image_url content
+	// vocabulary, so a mount that withdraws ImageInput renders the envelope
+	// even with this capability on.
 	ToolResultImages bool
 
 	// MultiAgentPriming injects a bounded protocol reminder into the

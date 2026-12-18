@@ -47,7 +47,6 @@ func runWait(args []string) error {
 	client := &http.Client{Timeout: 5 * time.Second}
 	deadline := time.Now().Add(*timeout)
 	for _, target := range append(append([]string{}, metrics...), httpURLs...) {
-		target := target
 		if err := poll(deadline, func() error {
 			resp, err := client.Get(target)
 			if err != nil {
@@ -64,7 +63,6 @@ func runWait(args []string) error {
 		}
 	}
 	for _, service := range sshTargets {
-		service := service
 		if err := poll(deadline, func() error {
 			_, _, err := sshRun(service, "true", 10*time.Second)
 			return err

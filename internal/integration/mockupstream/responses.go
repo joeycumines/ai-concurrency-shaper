@@ -293,21 +293,21 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 		if len(trimJSONSpace(req.Input)) == 0 || string(trimJSONSpace(req.Input)) == "null" {
 			missing = "input"
 		}
-		ex.reject(http.StatusBadRequest, "missing required field "+missing, responsesError(missing+": field required", "invalid_request_error", strPtr(missing), nil))
+		ex.reject(http.StatusBadRequest, "missing required field "+missing, responsesError(missing+": field required", "invalid_request_error", new(missing), nil))
 		return
 	}
 	items, err := parseResponsesInput(req.Input)
 	if err != nil {
-		ex.reject(http.StatusBadRequest, "invalid input", responsesError("invalid input: "+err.Error(), "invalid_request_error", strPtr("input"), nil))
+		ex.reject(http.StatusBadRequest, "invalid input", responsesError("invalid input: "+err.Error(), "invalid_request_error", new("input"), nil))
 		return
 	}
 	if b.statelessStore {
 		if req.Store != nil && *req.Store {
-			ex.reject(http.StatusBadRequest, "store true on a stateless profile", responsesError("This endpoint is stateless; 'store' must be false.", "invalid_request_error", strPtr("store"), nil))
+			ex.reject(http.StatusBadRequest, "store true on a stateless profile", responsesError("This endpoint is stateless; 'store' must be false.", "invalid_request_error", new("store"), nil))
 			return
 		}
 		if req.PreviousResponseID != nil && *req.PreviousResponseID != "" {
-			ex.reject(http.StatusBadRequest, "previous_response_id on a stateless profile", responsesError("Previous response ids are not supported by this endpoint.", "invalid_request_error", strPtr("previous_response_id"), nil))
+			ex.reject(http.StatusBadRequest, "previous_response_id on a stateless profile", responsesError("Previous response ids are not supported by this endpoint.", "invalid_request_error", new("previous_response_id"), nil))
 			return
 		}
 	}
@@ -322,7 +322,7 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 	for i, raw := range items {
 		var item responsesInputItem
 		if err := json.Unmarshal(raw, &item); err != nil {
-			ex.reject(http.StatusBadRequest, "malformed input item", responsesError("Invalid input item: "+err.Error(), "invalid_request_error", strPtr(fmt.Sprintf("input[%d]", i)), strPtr("invalid_value")))
+			ex.reject(http.StatusBadRequest, "malformed input item", responsesError("Invalid input item: "+err.Error(), "invalid_request_error", new(fmt.Sprintf("input[%d]", i)), new("invalid_value")))
 			return
 		}
 		if !knownResponsesInputTypes[item.Type] {
@@ -332,7 +332,7 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 				// Accepted: the scripted mid-conversation change is recorded
 				// by the request log itself.
 			} else {
-				ex.reject(http.StatusBadRequest, "unknown input item type", responsesError(fmt.Sprintf("Invalid value: '%s'. Supported values are ...", item.Type), "invalid_request_error", strPtr(fmt.Sprintf("input[%d].type", i)), strPtr("invalid_value")))
+				ex.reject(http.StatusBadRequest, "unknown input item type", responsesError(fmt.Sprintf("Invalid value: '%s'. Supported values are ...", item.Type), "invalid_request_error", new(fmt.Sprintf("input[%d].type", i)), new("invalid_value")))
 				return
 			}
 		}
@@ -369,7 +369,7 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 			if b.rejectReplayedIDs && item.ID != "" {
 				ex.reject(http.StatusBadRequest, "replayed reasoning id on a stateless profile", responsesError(
 					fmt.Sprintf("Item with id '%s' not found. Items are not persisted when store is set to false.", item.ID),
-					"invalid_request_error", strPtr("input"), nil))
+					"invalid_request_error", new("input"), nil))
 				return
 			}
 			if item.EncryptedContent != nil && *item.EncryptedContent != "" {
@@ -377,7 +377,7 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 				if !ex.sim.verifySignature(ex.profile, *item.EncryptedContent, bind) {
 					ex.reject(http.StatusBadRequest, "invalid replayed encrypted_content", responsesError(
 						"The encrypted reasoning content is invalid or was produced for a different conversation.",
-						"invalid_request_error", strPtr(fmt.Sprintf("input[%d].encrypted_content", i)), strPtr("invalid_value")))
+						"invalid_request_error", new(fmt.Sprintf("input[%d].encrypted_content", i)), new("invalid_value")))
 					return
 				}
 			}
@@ -391,7 +391,7 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 						if !present[id] {
 							ex.reject(http.StatusBadRequest, "reasoning item without its paired item", responsesError(
 								fmt.Sprintf("Item '%s' of type 'reasoning' was provided without its required following item.", item.ID),
-								"invalid_request_error", strPtr("input"), nil))
+								"invalid_request_error", new("input"), nil))
 							return
 						}
 					}
@@ -409,7 +409,7 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 				if !ex.sim.verifySignature(ex.profile, *item.EncryptedContent, bind) {
 					ex.reject(http.StatusBadRequest, "invalid replayed compaction content", responsesError(
 						"The encrypted compaction content is invalid or was produced for a different conversation.",
-						"invalid_request_error", strPtr(fmt.Sprintf("input[%d].encrypted_content", i)), strPtr("invalid_value")))
+						"invalid_request_error", new(fmt.Sprintf("input[%d].encrypted_content", i)), new("invalid_value")))
 					return
 				}
 			}
@@ -426,7 +426,7 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 					if !found {
 						ex.reject(http.StatusBadRequest, "item without its preceding reasoning item", responsesError(
 							fmt.Sprintf("Item '%s' was provided without its required preceding reasoning item.", item.ID),
-							"invalid_request_error", strPtr("input"), nil))
+							"invalid_request_error", new("input"), nil))
 						return
 					}
 				}
@@ -446,9 +446,11 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 	ex.responsesRespond(resp)
 }
 
-func strPtr(s string) *string { return &s }
+//go:fix inline
+func strPtr(s string) *string { return new(s) }
 
-func intPtr(i int) *int { return &i }
+//go:fix inline
+func intPtr(i int) *int { return new(i) }
 
 // responsesConversationDigest keys one conversation by its first input item.
 func responsesConversationDigest(items []json.RawMessage) string {
@@ -639,8 +641,8 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 		Output:               output,
 		Instructions:         nil,
 		Metadata:             map[string]string{},
-		ParallelToolCalls:    boolPtr(true),
-		Temperature:          floatPtr(0.7),
+		ParallelToolCalls:    new(true),
+		Temperature:          new(0.7),
 		ToolChoice:           "auto",
 		Tools:                []any{},
 		TopP:                 floatPtr(1),
@@ -723,12 +725,12 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 			incomplete.Status = "in_progress"
 			emit(responsesEvent{Type: "response.output_item.added", OutputIndex: &idx, Item: incomplete})
 			if len(value.Summary) > 0 {
-				emit(responsesEvent{Type: "response.reasoning_summary_part.added", OutputIndex: &idx, ItemID: value.ID, SummaryIndex: intPtr(0), Part: responsesSummary{Type: "summary_text", Text: ""}})
+				emit(responsesEvent{Type: "response.reasoning_summary_part.added", OutputIndex: &idx, ItemID: value.ID, SummaryIndex: new(0), Part: responsesSummary{Type: "summary_text", Text: ""}})
 				for _, chunk := range splitText(value.Summary[0].Text, 2) {
-					emit(responsesEvent{Type: "response.reasoning_summary_text.delta", OutputIndex: &idx, ItemID: value.ID, SummaryIndex: intPtr(0), Delta: chunk})
+					emit(responsesEvent{Type: "response.reasoning_summary_text.delta", OutputIndex: &idx, ItemID: value.ID, SummaryIndex: new(0), Delta: chunk})
 				}
-				emit(responsesEvent{Type: "response.reasoning_summary_text.done", OutputIndex: &idx, ItemID: value.ID, SummaryIndex: intPtr(0), Text: value.Summary[0].Text})
-				emit(responsesEvent{Type: "response.reasoning_summary_part.done", OutputIndex: &idx, ItemID: value.ID, SummaryIndex: intPtr(0), Part: value.Summary[0]})
+				emit(responsesEvent{Type: "response.reasoning_summary_text.done", OutputIndex: &idx, ItemID: value.ID, SummaryIndex: new(0), Text: value.Summary[0].Text})
+				emit(responsesEvent{Type: "response.reasoning_summary_part.done", OutputIndex: &idx, ItemID: value.ID, SummaryIndex: new(0), Part: value.Summary[0]})
 			}
 			emit(responsesEvent{Type: "response.output_item.done", OutputIndex: &idx, Item: value})
 		case responsesOutputMessage:
@@ -783,8 +785,11 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 	ex.finishStream()
 }
 
-func boolPtr(b bool) *bool        { return &b }
-func floatPtr(f float64) *float64 { return &f }
+//go:fix inline
+func boolPtr(b bool) *bool { return new(b) }
+
+//go:fix inline
+func floatPtr(f float64) *float64 { return new(f) }
 
 // turnRejected reports whether the turn was already rejected while building output.
 func (t *responsesTurnRequest) turnRejected(ex *exchange) bool {

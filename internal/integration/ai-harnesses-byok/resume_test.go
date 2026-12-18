@@ -88,7 +88,6 @@ var byokResumeTargets = []byokResumeTarget{
 // request that asks the follow-up question also contains the codeword answer.
 func TestBYOKResume(t *testing.T) {
 	for _, target := range byokResumeTargets {
-		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
 			simScript(t, target.profile, byokResumeTurns)

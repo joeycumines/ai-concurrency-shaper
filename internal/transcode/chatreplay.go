@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 	"sort"
@@ -332,9 +333,7 @@ func (s *chatResponsesStreamState) mergedReasoningDetails() ([]byte, error) {
 	out := make([]map[string]any, 0, len(indexes))
 	for _, index := range indexes {
 		entry := map[string]any{"index": index}
-		for name, value := range s.detailsMerged[index] {
-			entry[name] = value
-		}
+		maps.Copy(entry, s.detailsMerged[index])
 		out = append(out, entry)
 	}
 	return json.Marshal(out)

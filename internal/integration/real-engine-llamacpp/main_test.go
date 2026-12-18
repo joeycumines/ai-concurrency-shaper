@@ -382,14 +382,14 @@ func parseStreamAnswer(t *testing.T, dialect clientDialect, body []byte) answer 
 // parseSSE splits an SSE body into events.
 func parseSSE(body []byte) []struct{ Event, Data string } {
 	var events []struct{ Event, Data string }
-	for _, block := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n\n") {
+	for block := range strings.SplitSeq(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n\n") {
 		block = strings.TrimSpace(block)
 		if block == "" {
 			continue
 		}
 		var event struct{ Event, Data string }
 		var data []string
-		for _, line := range strings.Split(block, "\n") {
+		for line := range strings.SplitSeq(block, "\n") {
 			switch {
 			case strings.HasPrefix(line, "event:"):
 				event.Event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
@@ -473,9 +473,7 @@ var realEngineCases = []realEngineCase{
 // TestRealEngineTranscoding drives every listed direction in both modes.
 func TestRealEngineTranscoding(t *testing.T) {
 	for _, testCase := range realEngineCases {
-		testCase := testCase
 		for _, stream := range []bool{false, true} {
-			stream := stream
 			t.Run(testCase.name+"/"+streamName(stream), func(t *testing.T) {
 				key := testCase.name + "/" + streamName(stream)
 				want := expectEngine(key)

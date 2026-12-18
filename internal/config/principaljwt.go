@@ -33,6 +33,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -268,10 +269,8 @@ func (r *jwtPrincipalResolver) audienceMatches(raw any) bool {
 		}
 	}
 	for _, want := range r.audiences {
-		for _, have := range got {
-			if have == want {
-				return true
-			}
+		if slices.Contains(got, want) {
+			return true
 		}
 	}
 	return false
@@ -564,10 +563,5 @@ func curveName(curve elliptic.Curve) string {
 
 // containsString reports slice membership.
 func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(values, want)
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -264,7 +265,7 @@ func parseAnthropicMessage(raw json.RawMessage) (anthropicInboundMessage, []anth
 func anthropicBetaValues(h http.Header) []string {
 	var out []string
 	for _, line := range h.Values("Anthropic-Beta") {
-		for _, token := range strings.Split(line, ",") {
+		for token := range strings.SplitSeq(line, ",") {
 			if token = strings.TrimSpace(token); token != "" {
 				out = append(out, token)
 			}
@@ -274,12 +275,7 @@ func anthropicBetaValues(h http.Header) []string {
 }
 
 func anthropicHasBeta(h http.Header, name string) bool {
-	for _, token := range anthropicBetaValues(h) {
-		if token == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(anthropicBetaValues(h), name)
 }
 
 // anthropicPrefixDigest hashes the canonical system, tools, and the first
@@ -800,10 +796,7 @@ func splitText(s string, n int) []string {
 	size := (len(runes) + n - 1) / n
 	var out []string
 	for len(runes) > 0 {
-		take := size
-		if take > len(runes) {
-			take = len(runes)
-		}
+		take := min(size, len(runes))
 		out = append(out, string(runes[:take]))
 		runes = runes[take:]
 	}

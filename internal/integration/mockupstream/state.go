@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"slices"
 	"sync"
 )
 
@@ -363,12 +364,7 @@ func (p *profileState) recordReasoningIssued(text string) {
 func (p *profileState) reasoningIssued(text string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, issued := range p.conv.chatReasoning {
-		if issued == text {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(p.conv.chatReasoning, text)
 }
 
 func (p *profileState) isHeld() bool {

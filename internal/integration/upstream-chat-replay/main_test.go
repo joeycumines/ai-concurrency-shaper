@@ -487,9 +487,9 @@ func TestMessagesChatReasoningReplayStream(t *testing.T) {
 	envelope := regexp.MustCompile(`YWNzLWVudmVsb3Bl[A-Za-z0-9+/=]*`).FindString(body)
 	if envelope == "" {
 		var names []string
-		for _, line := range strings.Split(body, "\n") {
-			if strings.HasPrefix(line, "event: ") {
-				names = append(names, strings.TrimPrefix(line, "event: "))
+		for line := range strings.SplitSeq(body, "\n") {
+			if after, ok := strings.CutPrefix(line, "event: "); ok {
+				names = append(names, after)
 			}
 		}
 		tail := body

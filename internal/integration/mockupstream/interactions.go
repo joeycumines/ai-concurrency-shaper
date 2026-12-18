@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // Gemini Interactions upstream: independent request validation and
@@ -266,13 +267,13 @@ func handleInteractions(ex *exchange, b interactionsBehavior) {
 }
 
 func stepText(contents []interactionsContent) string {
-	out := ""
+	var out strings.Builder
 	for _, content := range contents {
 		if content.Text != nil {
-			out += *content.Text
+			out.WriteString(*content.Text)
 		}
 	}
-	return out
+	return out.String()
 }
 
 // interactionsRespond renders the scripted interaction.
@@ -301,7 +302,7 @@ func (ex *exchange) interactionsRespond(req *interactionsRequest, b interactions
 
 	var steps []interactionsStep
 	if ex.turn.Thinking != nil {
-		summary := []interactionsContent{{Type: "text", Text: stringPtr(ex.turn.Thinking.Text)}}
+		summary := []interactionsContent{{Type: "text", Text: new(ex.turn.Thinking.Text)}}
 		sig := ex.sim.issueSignature(ex.profile, binding([]byte("thought"), []byte(ex.turn.Thinking.Text)))
 		steps = append(steps, interactionsStep{Type: "thought", Signature: sig, Summary: summary})
 	}
@@ -335,7 +336,7 @@ func (ex *exchange) interactionsRespond(req *interactionsRequest, b interactions
 	}
 	for _, providerType := range ex.turn.ProviderSteps {
 		step := interactionsStep{Type: providerType, ID: ex.simID("prov"), CallID: ex.simID("provcall")}
-		step.Content = []interactionsContent{{Type: "text", Text: stringPtr("provider step output: " + providerType)}}
+		step.Content = []interactionsContent{{Type: "text", Text: new("provider step output: " + providerType)}}
 		if b.emitProviderStepSignatures {
 			step.Signature = ex.sim.issueSignature(ex.profile, binding([]byte("provider"), []byte(providerType), []byte(stepText(step.Content))))
 		}
@@ -458,4 +459,5 @@ func (ex *exchange) interactionsUsage() *interactionsUsage {
 	}
 }
 
-func stringPtr(s string) *string { return &s }
+//go:fix inline
+func stringPtr(s string) *string { return new(s) }

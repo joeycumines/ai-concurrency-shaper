@@ -86,7 +86,6 @@ var ptyTargets = []ptyTarget{
 // upstream request.
 func TestCLIPTYFollowUp(t *testing.T) {
 	for _, target := range ptyTargets {
-		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
 			simScript(t, target.profile, []map[string]any{

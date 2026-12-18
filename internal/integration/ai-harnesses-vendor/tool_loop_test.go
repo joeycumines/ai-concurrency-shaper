@@ -70,7 +70,6 @@ var toolTargets = []toolTarget{
 // without a /workspace effect, and the test asserts exactly that.
 func TestCLIToolLoop(t *testing.T) {
 	for _, target := range toolTargets {
-		target := target
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
 			simScript(t, target.profile, []map[string]any{
