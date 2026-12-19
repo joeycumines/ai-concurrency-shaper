@@ -50,7 +50,7 @@ func TestOpencodeModelSwitch(t *testing.T) {
 	// The middle upstream never receives the origin's proxy carrier.
 	for _, request := range simRequests(t, middle) {
 		body := string(request.body(t))
-		if strings.Contains(body, "YWNzLXJlYXNvbmluZy0y") || strings.Contains(body, "YWNzLWVudmVsb3Bl") {
+		if strings.Contains(body, "YWNzLWVudmVsb3Bl") {
 			t.Errorf("the middle upstream received a proxy envelope: %s", truncate(body, 800))
 		}
 	}

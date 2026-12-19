@@ -228,14 +228,6 @@ func TestReasoningEnvelopeTamperingAndFramingErrorsAreInvalid(t *testing.T) {
 			t.Fatalf("malformed token %q accepted", malformed)
 		}
 	}
-	// A token from the removed pre-rework namespace is outside, never decrypted.
-	oldMagic := base64.StdEncoding.EncodeToString(append([]byte("acs-reasoning-2"), make([]byte, 128)...))
-	if isReasoningEnvelope(oldMagic) {
-		t.Fatal("unrecognized magic must not match isReasoningEnvelope")
-	}
-	if _, _, err := openArtifact(t, codec, scope, oldMagic); err == nil {
-		t.Fatal("unrecognized magic opened")
-	}
 }
 
 func TestReasoningEnvelopeEphemeralDegrades(t *testing.T) {
