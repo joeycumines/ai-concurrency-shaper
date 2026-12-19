@@ -458,6 +458,3 @@ func (ex *exchange) interactionsUsage() *interactionsUsage {
 		TotalTokens:        &total,
 	}
 }
-
-//go:fix inline
-func stringPtr(s string) *string { return new(s) }

@@ -446,12 +446,6 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 	ex.responsesRespond(resp)
 }
 
-//go:fix inline
-func strPtr(s string) *string { return new(s) }
-
-//go:fix inline
-func intPtr(i int) *int { return new(i) }
-
 // responsesConversationDigest keys one conversation by its first input item.
 func responsesConversationDigest(items []json.RawMessage) string {
 	if len(items) == 0 {
@@ -784,9 +778,6 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 	emit(responsesEvent{Type: "response.completed", Response: envelope})
 	ex.finishStream()
 }
-
-//go:fix inline
-func boolPtr(b bool) *bool { return new(b) }
 
 //go:fix inline
 func floatPtr(f float64) *float64 { return new(f) }
