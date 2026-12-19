@@ -27,6 +27,42 @@ func (s *geminiResponsesStreamState) finalOutputItems() []ResponsesOutputItem {
 	return out
 }
 
+// foldHopUsage merges one finished hop into the running usage: the prompt
+// stays from the first hop, generated tokens sum, and the total is that
+// prompt plus everything generated so far.
+func foldHopUsage(running, hop *ResponsesUsage) *ResponsesUsage {
+	if hop == nil {
+		if running == nil {
+			return nil
+		}
+		copied := *running
+		return &copied
+	}
+	hopCopy := *hop
+	if running == nil {
+		return &hopCopy
+	}
+	merged := *running
+	merged.OutputTokens += hop.OutputTokens
+	reasoning := int64(0)
+	if merged.OutputTokensDetails != nil {
+		reasoning += merged.OutputTokensDetails.ReasoningTokens
+	}
+	if hop.OutputTokensDetails != nil {
+		reasoning += hop.OutputTokensDetails.ReasoningTokens
+	}
+	if merged.OutputTokensDetails != nil || hop.OutputTokensDetails != nil {
+		merged.OutputTokensDetails = &UsageOutputTokensDetails{ReasoningTokens: reasoning}
+	}
+	merged.TotalTokens = merged.InputTokens + merged.OutputTokens
+	return &merged
+}
+
+// mergedUsage folds the running hop usage with the current hop's.
+func (s *geminiResponsesStreamState) mergedUsage() *ResponsesUsage {
+	return foldHopUsage(s.hopUsage, s.usage)
+}
+
 // terminalEnvelope builds the terminal envelope with the final usage.
 func (s *geminiResponsesStreamState) terminalEnvelope() ResponsesSSEEvent {
 	// A refusal (blocked prompt or refusal finishReason) is incomplete with
@@ -43,13 +79,13 @@ func (s *geminiResponsesStreamState) terminalEnvelope() ResponsesSSEEvent {
 	if incompleteReason != "" {
 		envelope := s.baseEnvelope("incomplete")
 		envelope.Output = s.finalOutputItems()
-		envelope.Usage = s.usage
+		envelope.Usage = s.mergedUsage()
 		envelope.IncompleteDetails = &ResponsesIncompleteDetails{Reason: incompleteReason}
 		return s.builder.Incomplete(envelope)
 	}
 	envelope := s.baseEnvelope("completed")
 	envelope.Output = s.finalOutputItems()
-	envelope.Usage = s.usage
+	envelope.Usage = s.mergedUsage()
 	return s.builder.Completed(envelope)
 }
 
@@ -89,6 +125,17 @@ func (s *geminiResponsesStreamState) finalizeEOF() ([]ResponsesSSEEvent, error) 
 	if s.sawTerm {
 		if s.terminalDone {
 			return nil, nil
+		}
+		if s.continuation.hopPending() {
+			// A token absorbed after the finish chunk opens another hop whose
+			// chunks continue this response: release only the item closes and
+			// fold this hop's usage before waiting for the next finish.
+			held := s.heldTerminal
+			s.heldTerminal = nil
+			s.sawTerm = false
+			s.hopUsage = foldHopUsage(s.hopUsage, s.usage)
+			s.usage = nil
+			return held, nil
 		}
 		held, _ := s.releaseTerminal()
 		return held, nil

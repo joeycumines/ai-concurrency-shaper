@@ -27,7 +27,47 @@ type continuityTurnSource interface {
 // chunk carrying finishReason is terminal: the terminal events are held until
 // EOF (Gemini has no [DONE] sentinel) so a trailing usage-only chunk is
 // reflected in the terminal envelope's usage.
+// continuationHandle passes an upstream continuation token from the source
+// stream state to the client sink, which forwards it (Gemini or Interactions
+// client) or refuses it.
+type continuationHandle struct {
+	deliver func(token string) error
+	// auto takes a token for another upstream hop and reports whether it did.
+	auto func(token string) bool
+	// pending is the token the next hop will be opened with.
+	pending string
+}
+
+// hopPending reports whether another upstream hop is queued.
+func (h *continuationHandle) hopPending() bool { return h != nil && h.pending != "" }
+
+// offer delivers the token when a sink is wired, and refuses it otherwise.
+func (h *continuationHandle) offer(token string) error {
+	if h != nil && h.pending == token {
+		// A chunk may carry the same token twice; it is still one hop.
+		return nil
+	}
+	if h != nil && h.auto != nil && h.auto(token) {
+		h.pending = token
+		return nil
+	}
+	if h == nil || h.deliver == nil {
+		return &UnrepresentableError{
+			Protocol: "gemini",
+			Path:     "candidates[].continuationToken",
+			Detail:   "a continuation token cannot be represented in the target dialect",
+		}
+	}
+	return h.deliver(token)
+}
+
 type geminiResponsesStreamState struct {
+	// continuation carries an upstream continuation token to the client sink
+	// or to the next hop.
+	continuation *continuationHandle
+	// hopUsage accumulates finished hops' usage: the first prompt kept,
+	// generated tokens summed into the terminal.
+	hopUsage     *ResponsesUsage
 	ctx          *ExchangeContext
 	policy       LossPolicy
 	capabilities ChatCapabilities
@@ -339,10 +379,12 @@ func (s *geminiResponsesStreamState) convertChunk(chunk geminigeneratecontent.Ge
 			}
 		}
 	}
-	// A continuation token is unrepresentable: reject the chunk before any
-	// part or metadata is committed.
-	if err := rejectContinuationToken(candidate); err != nil {
-		return nil, err
+	// The continuation handle is opaque upstream state: the client sink either
+	// forwards it (Gemini/Interactions) or refuses it before any part commits.
+	if candidate.ContinuationToken != nil && *candidate.ContinuationToken != "" {
+		if err := s.continuation.offer(*candidate.ContinuationToken); err != nil {
+			return nil, err
+		}
 	}
 
 	events := s.startEvents()
@@ -375,6 +417,15 @@ func (s *geminiResponsesStreamState) convertChunk(chunk geminigeneratecontent.Ge
 	// A chunk carrying finishReason is terminal: hold the item-closing events
 	// and the terminal envelope for release at EOF (or a late [DONE]).
 	if reason != "" {
+		if s.continuation.hopPending() {
+			// Another hop follows: close this hop's items, keep the final
+			// terminal for the last hop, and fold this hop's usage (first
+			// prompt kept, generated tokens summed).
+			s.hopUsage = foldHopUsage(s.hopUsage, s.usage)
+			s.usage = nil
+			events = append(events, s.closeAllAndHold()...)
+			return events, nil
+		}
 		s.sawTerm = true
 		s.finishReason = reason
 		if refusalFinishReasons[reason] {

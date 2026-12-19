@@ -897,3 +897,49 @@ func TestTerminalReasoningSummaryCountCompleteness(t *testing.T) {
 	})
 	assertAnthropicWireError(t, err, "does not cover the observed part-done summary 1")
 }
+
+// TestAnthropicStreamSealsReasoningOnlyOnDone proves the replay carrier is
+// sealed strictly from response.output_item.done: an incomplete added item
+// never produces one.
+func TestAnthropicStreamSealsReasoningOnlyOnDone(t *testing.T) {
+	ctx := testStreamContext()
+	ctx.ReasoningCodec = mustEphemeralCodec(t)
+	state := newAnthropicResponsesStreamState(ctx, permissiveLossPolicy(), ChatCapabilities{}, "msg_1", "claude-x", 1)
+	feedAnthropicCreated(t, state, 0)
+
+	carrier := func(events []AnthropicStreamEvent) bool {
+		for _, event := range events {
+			encoded, err := json.Marshal(event)
+			if err == nil && strings.Contains(string(encoded), EnvelopeEncodedFamily) {
+				return true
+			}
+		}
+		return false
+	}
+	added, err := state.Convert(ResponseOutputItemAddedEvent{
+		Type: "response.output_item.added", SequenceNumber: 1, OutputIndex: 0,
+		Item: &ResponsesReasoningOutputItem{
+			ID: "rs_1", Type: "reasoning", Status: ResponsesItemInProgress,
+			Summary: []ResponsesReasoningSummary{}, EncryptedContent: "opaque",
+		},
+	})
+	if err != nil {
+		t.Fatalf("item added: %v", err)
+	}
+	if carrier(added) {
+		t.Fatal("an incomplete output_item.added sealed a replay carrier")
+	}
+	done, err := state.Convert(ResponseOutputItemDoneEvent{
+		Type: "response.output_item.done", SequenceNumber: 2, OutputIndex: 0,
+		Item: &ResponsesReasoningOutputItem{
+			ID: "rs_1", Type: "reasoning", Status: ResponsesItemCompleted,
+			Summary: []ResponsesReasoningSummary{}, EncryptedContent: "opaque",
+		},
+	})
+	if err != nil {
+		t.Fatalf("item done: %v", err)
+	}
+	if !carrier(done) {
+		t.Fatal("the completed output_item.done did not seal a replay carrier")
+	}
+}

@@ -36,6 +36,10 @@ Run `ai-concurrency-shaper -h` (also inside a provider section, e.g. `--provider
 |------|-------|---------|-------------|
 | `-upstream` | provider | _(required)_ | Upstream base URL |
 | `-bind` | server | `:8080` | Listen address |
+| `-bind-tls` | server | `false` | Serve inbound HTTPS on `-bind` (requires `-bind-cert` and `-bind-key`) |
+| `-bind-cert` | server | _(required with `-bind-tls`)_ | Inbound TLS certificate: `file:PATH` or `base64:VALUE` |
+| `-bind-key` | server | _(required with `-bind-tls`)_ | Inbound TLS private key: `file:PATH` or `base64:VALUE` |
+| `-bind-client-ca` | server | _(unset)_ | CA bundle verifying inbound client certificates; setting it enables mTLS: `file:PATH` or `base64:VALUE` |
 | `-metrics-bind` | server | _(unset)_ | Dedicated listen address for the Prometheus `/metrics` endpoint (see [Metrics Export](#metrics-export)); empty disables it |
 | `-model-table` | server | _(repeatable)_ | Global model identity entry `surrogate@provider=wire[;facts]` (see [Model identities](#model-identities-and-the-global-model-table)). Server scope, so with `--provider` sections every entry goes before the first marker |
 | `-catalog-suite` | server | _(repeatable)_ | Mount a virtual catalog suite: `[name@]prefix[=models][;options]` (see [Catalog suites](#catalog-suites-unified-endpoints-and-model-routing)). Server scope |
@@ -110,7 +114,7 @@ The circuit breaker treats 5xx, 429, transport errors, and rate-limit-signaled 4
 
 #### Metrics Export
 
-Pass `-metrics-bind 127.0.0.1:2112` to expose a Prometheus text-format `/metrics` endpoint on a dedicated listener — it never shares the proxy port, so a bare-root provider keeps every path and scraping is never mistaken for proxied traffic. Every series carries a `provider` label (an unnamed single provider exports as `provider="default"`): `shaper_active`, `shaper_queued`, `shaper_oldest_queued_seconds` (age of the oldest limited request waiting on either limiter — per-route or global — `0.000` when no limited request is waiting; passthrough requests blocked in the global limiter count toward `shaper_queued` but carry no queue age), `shaper_retries_in_flight`, `shaper_clean_proxied_total`, `shaper_clean_passthrough_total`, `shaper_aborted_total`, `shaper_circuit_rejected_total`, `shaper_queue_rejected_total` (requests rejected by a `-queue-depth` bound with `429`), `shaper_requests_total{status="1xx"…"5xx"}`, and `shaper_breaker_state` (0 closed / 1 half-open / 2 open; omitted when the provider's breaker is disabled). While requests are waiting in a provider's per-route queues, two further families appear with `method` and `path` labels: `shaper_route_queued` (waiters per route) and `shaper_route_oldest_queued_seconds` (oldest waiter age per route). The `path` label is the **concrete in-flight path** (so a Gemini waiter exports e.g. `path="/v1beta/models/gemini-2.5-flash:generateContent"`), not a template; the TUI route-stats view aggregates by the configured route key instead. Routes with no waiters export no series, and a route whose `method` or `path` label value is not valid UTF-8 exports no series either — the text parser rejects the whole document on an invalid label value, so the series is skipped (fail-closed), never sanitized, because sanitizing could collide two distinct routes into duplicate series. Series are grouped by metric name — each family forms one contiguous block across all providers — as the exposition format's grouping rule requires. The endpoint is off by default and binds after the proxy listener — a bad `-metrics-bind` address fails at startup after the proxy listener is released, and a proxy bind failure never leaves a metrics listener behind. Bind it to loopback unless you know what you are exposing.
+Pass `-metrics-bind 127.0.0.1:2112` to expose a Prometheus text-format `/metrics` endpoint on a dedicated listener — it never shares the proxy port, so a bare-root provider keeps every path and scraping is never mistaken for proxied traffic. Every series carries a `provider` label (an unnamed single provider exports as `provider="default"`): `shaper_active`, `shaper_queued`, `shaper_oldest_queued_seconds` (age of the oldest limited request waiting on either limiter — per-route or global — `0.000` when no limited request is waiting; passthrough requests blocked in the global limiter count toward `shaper_queued` but carry no queue age), `shaper_retries_in_flight`, `shaper_clean_proxied_total`, `shaper_clean_passthrough_total`, `shaper_aborted_total`, `shaper_circuit_rejected_total`, `shaper_queue_rejected_total` (requests rejected by a `-queue-depth` bound with `429`), `shaper_requests_total{status="1xx"…"5xx"}`, `shaper_breaker_state` (0 closed / 1 half-open / 2 open; omitted when the provider's breaker is disabled), `shaper_reasoning_envelope_misses_total{provider,reason}` (dropped reasoning envelopes by cause: `keyless`, `ephemeral_key_mismatch`, `sibling_key_hint`, `principal_mismatch`, `account_mismatch`, `target_mismatch`, `expired`, `prefix_mismatch`, or `size_limit_exceeded`; only non-zero causes appear), `shaper_reasoning_envelope_operations_total{provider,op,outcome}`, `shaper_reasoning_envelope_rejections_total{provider,reason}`, `shaper_reasoning_native_scrubbed_total{provider,kind}`, `shaper_reasoning_envelope_bytes_{bucket,sum,count}{provider,op}`, `shaper_principal_auth_rejections_total{provider,mode,reason}`, and the server-scope `shaper_principal_jwks_refresh_total{scope,result}`. While requests are waiting in a provider's per-route queues, two further families appear with `method` and `path` labels: `shaper_route_queued` (waiters per route) and `shaper_route_oldest_queued_seconds` (oldest waiter age per route). The `path` label is the **concrete in-flight path** (so a Gemini waiter exports e.g. `path="/v1beta/models/gemini-2.5-flash:generateContent"`), not a template; the TUI route-stats view aggregates by the configured route key instead. Routes with no waiters export no series, and a route whose `method` or `path` label value is not valid UTF-8 exports no series either — the text parser rejects the whole document on an invalid label value, so the series is skipped (fail-closed), never sanitized, because sanitizing could collide two distinct routes into duplicate series. Series are grouped by metric name — each family forms one contiguous block across all providers — as the exposition format's grouping rule requires. The endpoint is off by default and binds after the proxy listener — a bad `-metrics-bind` address fails at startup after the proxy listener is released, and a proxy bind failure never leaves a metrics listener behind. Bind it to loopback unless you know what you are exposing.
 
 #### Observability Semantics
 
@@ -235,6 +239,18 @@ Other deliberate boundaries:
 ### RemoteControl.NetConn Dialing
 
 A provider's upstream connections can be dialed through a [sesame RemoteControl.NetConn](https://github.com/joeycumines/sesame) target: a gRPC service that dials connections on the client's behalf and streams them back, optionally terminating upstream TLS and traversing egress proxies ahead of the dial. The shaper supports both roles: **client flags** (`-rc-*`, provider scope) configure how a provider dials through an RC server, and **server flags** (`-rc-server-*`, server scope) let the binary itself act as an RC target.
+
+#### Provider flags (`-sesame-*`, `-transport`, per-provider)
+
+| Flag | Description |
+|------|-------------|
+| `-transport` | Upstream transport mode: `direct` or `sesame` (default: direct unless an RC dial target, `-rc-server`, or `-sesame-endpoint` is configured) |
+| `-sesame-endpoint` | Sesame endpoint to dial through (`host[:port]` or `http(s)://host[:port]`; a bracketed IPv6 host is accepted) |
+| `-sesame-token-env` | Environment variable name providing the sesame endpoint bearer token (requires a TLS sesame channel) |
+| `-sesame-ca-cert` | CA certificate for sesame endpoint mTLS verification (`file:PATH`, `base64:DATA`, or a bare path) |
+| `-sesame-client-cert` | Client certificate for sesame endpoint mTLS |
+| `-sesame-client-key` | Client private key for sesame endpoint mTLS |
+| `-sesame-server-name` | TLS SNI override for the sesame endpoint channel |
 
 #### Provider flags (`-rc-*`, per-provider)
 
@@ -488,7 +504,11 @@ Transcoding is **off by default** — no mapping, no interception.
 
 ### Transcoding Flags
 
-All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), each flag configures that specific provider's transcode mappings.
+All transcoding flags are **provider-scope** except
+`-transcode-envelope-key`, which is server scope with an optional per-provider
+override. In sectioned mode (`--provider`), a provider flag configures that
+provider's transcode mappings; the envelope key may also appear before the
+first marker to set the server default.
 
 | Flag | Scope | Default | Description |
 |------|-------|---------|-------------|
@@ -503,8 +523,46 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 | `-transcode-responses-gemini` | provider | `false` | Preset: Responses client (`POST /v1/responses`) → Gemini upstream (`/v1beta`) |
 | `-transcode-messages-gemini` | provider | `false` | Preset: Messages client (`POST /v1/messages`) → Gemini upstream (`/v1beta`) |
 | `-transcode-gemini-signature-capacity` | provider | `4096` | Max retained Gemini function-call thought signatures (0 = default 4096) |
+| `-transcode-gemini-signature-max-bytes` | provider | `67108864` | Max total bytes of retained Gemini thought signatures (0 = default 64 MiB) |
+| `-transcode-gemini-signature-max-entry-bytes` | provider | `262144` | Max bytes of one retained Gemini thought signature (0 = default 256 KiB) |
 | `-transcode-gemini-signature-ttl` | provider | `1h` | Max age of a retained Gemini thought signature (0 = default 1h) |
-| `-transcode-envelope-key` | provider | _(repeatable)_ | Secret source (`env:VAR` or `file:PATH`, at least 32 bytes) of a key that carries opaque upstream reasoning through clients. The first seals, every one verifies (see [Reasoning envelopes](#reasoning-envelopes--transcode-envelope-key)) |
+| `-transcode-gemini-signature-placeholder` | provider | `skip_thought_signature_validator` | Placeholder sent for a Gemini function call with no stored thought signature: `skip_thought_signature_validator`, `context_engineering_is_the_way_to_go`, `raw:<literal>`, or `base64:<value>` |
+| `-transcode-envelope-key-exec-timeout` | server | `30s` | Timeout for an `exec:` `-transcode-envelope-key` helper |
+| `-transcode-envelope-key-reload-interval` | server | `0` | Reload the envelope keyring at this interval (`0` disables; `SIGHUP` always reloads on Unix) |
+| `-transcode-envelope-key` | server (provider override) | _(repeatable; default: ephemeral)_ | Reasoning-envelope source: `env:VAR`, `file:PATH` (single key or newline-separated keyset), `init-file:PATH` (create once with mode `0600`; hard links when available, otherwise a locked rename), `exec:["/abs/cmd","arg"]` (a no-shell key helper), or `none`. The first key seals, every key verifies. With no source, one server-scoped ephemeral `crypto/rand` key carries reasoning for the process lifetime; a provider section may override or disable it (see [Reasoning envelopes](#reasoning-envelopes--transcode-envelope-key)) |
+| `-transcode-envelope-pad` | server (provider override) | `false` | Pad reasoning envelopes to a length-class bucket (authenticated Padmé padding; hides exact artifact sizes) |
+| `-transcode-envelope-max-age` | server (provider override) | `0` | Maximum accepted envelope age; `0` is unlimited. Older envelopes are lost as `expired` |
+| `-transcode-envelope-max-count` | server (provider override) | `256` | Maximum proxy envelope tokens inspected per request |
+| `-transcode-envelope-max-artifact-bytes` | server (provider override) | `1048576` | Maximum decoded payload of one sealed artifact; a larger artifact is lost observably as `size_limit_exceeded` |
+| `-transcode-envelope-max-request-bytes` | server (provider override) | `8388608` | Maximum decoded envelope bytes per request; a breach is a `413` |
+| `-transcode-envelope-mode` | server (provider override) | `inline` | Envelope transport: `inline`, `reference`, or `hybrid` (the last two require `-transcode-envelope-store`) |
+| `-transcode-envelope-store` | server (provider override) | _(empty)_ | Reference store: `memory`, `redis://host:port[/db]`, or `rediss://host:port[/db]` (empty disables storing; required by reference/hybrid mode) |
+| `-transcode-envelope-store-auth` | server (provider override) | _(unset)_ | Store credential source: `env:VAR`, `file:PATH`, or `exec:["/abs/cmd",...]` |
+| `-transcode-envelope-store-user` | server (provider override) | _(unset)_ | Store ACL user (`AUTH <user> <pass>`); empty sends the single-argument `AUTH` |
+| `-transcode-envelope-store-ca` | server (provider override) | _(system roots)_ | TLS CA for a `rediss://` store: `file:PATH` or `base64:VALUE` |
+| `-transcode-envelope-store-cert` | server (provider override) | _(unset)_ | TLS client certificate for a `rediss://` store |
+| `-transcode-envelope-store-key` | server (provider override) | _(unset)_ | TLS client key for a `rediss://` store |
+| `-transcode-envelope-store-capacity` | server (provider override) | `4096` | Memory store: max retained records |
+| `-transcode-envelope-store-max-bytes` | server (provider override) | `67108864` | Memory store: max retained bytes |
+| `-transcode-envelope-store-ttl` | server (provider override) | `2h` | Reference record TTL |
+| `-transcode-envelope-store-timeout` | server (provider override) | `2s` | Per-operation store timeout |
+| `-transcode-envelope-bind-prefix` | server (provider override) | `false` | Bind each envelope to the visible history preceding it, so a replay against altered history is lost as `prefix_mismatch` |
+| `-transcode-envelope-account-domain` | provider | _(derived)_ | Explicit account-domain override; empty derives it from the upstream target and credential source, so path-scoped tenants such as Vertex projects never collide |
+| `-transcode-reasoning-group` | provider | _(empty)_ | Target-compatibility group shared by models known to run on the same backend (`[A-Za-z0-9._-]{1,128}`); also settable per model with the `;reasoning_group=` table fact |
+| `-transcode-principal-mode` | server (provider override) | `auto` | Caller identity before admission: `auto`, `jwt`, `trusted-header`, or `mtls` (see [Principal authentication](#principal-authentication)) |
+| `-transcode-principal-jwks` | server (provider override) | _(required for jwt)_ | JWKS source: `file:PATH`, `env:VAR`, `exec:["/abs/cmd",...]`, or `https://...` |
+| `-transcode-principal-jwks-ca` | server (provider override) | _(system roots)_ | CA bundle for an https JWKS source: `file:PATH` or `base64:VALUE` |
+| `-transcode-principal-jwks-refresh` | server (provider override) | `15m` | Refresh interval for an https JWKS source |
+| `-transcode-principal-jwt-header` | server (provider override) | `Authorization` | Header carrying the JWT (Authorization requires a Bearer scheme) |
+| `-transcode-principal-issuer` | server (provider override) | _(required for jwt)_ | Exact required JWT issuer |
+| `-transcode-principal-audience` | server (provider override) | _(repeatable; required for jwt)_ | Required JWT audience, matched against `aud` as a string or array element |
+| `-transcode-principal-claim` | server (provider override) | `sub` | JWT claim carrying the principal |
+| `-transcode-principal-grant-claim` | server (provider override) | _(repeatable)_ | JWT claim folded into the principal so grant revocation cannot reuse replay authority (e.g. `tid`, `scp`, `roles`) |
+| `-transcode-principal-typ` | server (provider override) | _(unset)_ | Optional required JWT `typ`; an `application/` prefix is accepted |
+| `-transcode-principal-clock-skew` | server (provider override) | `30s` | Allowed clock skew for `exp` and `nbf` |
+| `-transcode-principal-header` | server (provider override) | _(required for trusted-header)_ | Header carrying the principal from a trusted proxy; it is deleted before admission |
+| `-transcode-principal-trusted-proxy` | server (provider override) | _(repeatable; required for trusted-header)_ | Peer CIDR allowed to set the principal header |
+| `-transcode-principal-mtls-source` | server (provider override) | `spiffe` | Client identity from the verified certificate: `spiffe`, `san-uri`, `san-dns`, `san-email`, `cn`, or `fingerprint` |
 | `-transcode-chat-capability` | provider | _(repeatable)_ | Enable or withdraw (`!name`) an optional chat upstream capability |
 | `-transcode-allow-client-query` | provider | _(repeatable)_ | Forward client query parameter (`name` or withdraw `!name`) |
 | `-transcode-allow-loss` | provider | _(repeatable)_ | Approve non-portable semantic loss by granular key (or withdraw `!key`) |
@@ -518,12 +576,20 @@ All transcoding flags are **provider-scope**: in sectioned mode (`--provider`), 
 | `-transcode-auth-source` | provider | _(unset — inherits provider auth, else none)_ | Per-route credential source override (`inbound`, `env:VAR`, `file:PATH`, `provider`) |
 | `-transcode-auth-header` | provider | _(required for custom header mode)_ | Header name when `-transcode-auth` is custom `header` |
 | `-transcode-anthropic-version` | provider | `2023-06-01` | Anthropic-Version header value when target auth mode resolves to `x-api-key` |
+| `-transcode-anthropic-thinking-block-binding` | provider | `off` | `off`, `error`, or `drop_block`: set `thinking.block_binding.prefix_mismatch_behavior` on an enabled/adaptive Messages request (a client-sent value wins), and merge the thinking-binding beta into any existing `Anthropic-Beta` |
+| `-transcode-anthropic-thinking-cascade` | provider | `prune-prefix` | Thinking-run gap repair for a Messages upstream: `prune-prefix` keeps the newest contiguous run, `drop-all` drops every thinking block, `none` leaves the gap |
+| `-transcode-responses-reasoning-id-policy` | provider | `preserve` | `omit` drops the `id` of a replayed Responses reasoning item while keeping its `encrypted_content` |
+| `-transcode-responses-include-encrypted-reasoning` | provider | `true` | Add `include:["reasoning.encrypted_content"]` to a Responses request when envelopes are enabled. OpenAI and Azure (updated Dec 3, 2026) return encrypted reasoning by default in stateless mode, while Meta Model API and some compatible endpoints still require the include member, so it is sent unless disabled |
+| `-transcode-chat-reasoning-replay` | provider | _(empty = `off`)_ | Replay provider reasoning to a chat upstream: `off`, `reasoning_content`, `reasoning`, `reasoning_details`, or `google_extra_content`. `off` emits no non-standard field; every other mode restores only its own member |
+| `-transcode-gemini-auto-continue` | provider | `false` | Follow a Gemini/Interactions upstream's continuation hops automatically, merging them into one client response inside one admitted slot |
+| `-transcode-gemini-max-continuations` | provider | `8` | Maximum continuation hops per exchange when auto-continue is enabled (0 selects the default) |
 | `-transcode-anthropic-ping-interval` | provider | `0` | Emit Anthropic `event: ping` keepalives at this interval on converted Messages streams, between `message_start` and the terminal event (`0` disables) |
 | `-transcode-max-request-mb` | provider | `10` | Max unmarshaled request body size (MB) for transcoding |
 | `-transcode-max-response-mb` | provider | `10` | Max unmarshaled non-streaming response body size (MB) for transcoding |
 | `-transcode-flowlog-dir` | provider | `` (disabled) | Existing directory that receives one unredacted JSON record per transcoded exchange, capturing the full flow (client request, converted upstream request, upstream response, downstream response); empty disables the recorder |
 | `-native-route` | provider | _(repeatable)_ | Natively served route: `protocol@path` with protocol `responses`, `messages`, `chat`, `gemini`, or `interactions` (model identifier rewritten, body otherwise forwarded verbatim; a Gemini path takes the form `<prefix>/models/{model}:generateContent`). A request whose model's `via` dialect matches is forwarded with only the model identifier rewritten; a mismatch — or a model the native map cannot resolve at all, such as a `-transcode-profile` name — falls through to any transcode mapping on the same path (see [Native passthrough](#native-passthrough)) |
 | `-native-truncate-enums` | provider | `false` | Opt-in for natively served routes only: truncate a tool-schema `enum` over BOTH arms of the OpenAI-side size limit (more than 250 values and a combined string length over 15000 characters) to the longest prefix within that conditional limit, preserving all other bytes. Unsafe schema rewrites are refused locally. Gated by the `tool_schema_enum_size` loss approval (deny with `-transcode-allow-loss '!tool_schema_enum_size'` to refuse locally instead) and logged as one `native:` request loss line per truncated exchange. Off by default: native serving stays byte-identical and the upstream's own verdict is authoritative |
+| `-native-normalize-agent-context` | provider | `false` | Opt-in for native Responses routes: carry a named `function_call_output` with no `call_id` (Codex untrusted agent context, such as a `/goal` objective) as a user message with the same `<external_NAME>...</external_NAME>` content, preserving every other byte. Logged as one `native:` request Note line per affected exchange. Off by default: native serving stays byte-identical and the upstream's own verdict is authoritative |
 | `-opencode` | provider | `false` | Emit the opencode first-party request shape upstream: `User-Agent`, `x-opencode-client`, session affinity and identity headers (see [opencode Zen and Go](#opencode-zen-and-go)) |
 | `-opencode-user-agent` | provider | `opencode/1.18.35` | `User-Agent` the `-opencode` preset asserts upstream |
 | `-opencode-client` | provider | `cli` | `x-opencode-client` the `-opencode` preset asserts upstream |
@@ -669,9 +735,11 @@ and deleting an interaction pass through.
   default).
 - **Early ends.** The API has one status, `incomplete`, for every early end, so a
   refusal and a length limit read the same.
-- **Thought signatures** of an Interactions upstream return to it only with a
-  reasoning envelope key; without one they are the
-  `gemini_response_thought_signature` loss.
+- **Thought signatures** of an Interactions upstream return to it through the
+  default ephemeral reasoning envelope (or a configured explicit key). With
+  envelopes disabled or an artifact too large to seal they are the
+  `gemini_response_thought_signature` loss; a replay after a restart or from
+  another ephemeral process is the `authenticated_thinking` loss instead.
 
 ### Model identities and the global model table
 
@@ -699,10 +767,14 @@ surrogate@provider=wire[;facts]
   `efforts=minimal+low+medium+high+xhigh+max`,
   `modalities=text+image`, `default`, `deprecated`,
   `cost_input=<non-negative decimal>`, `cost_output=<non-negative decimal>`,
-  `tags=tag+...`, `description=<text>`, `created=<non-negative int>` — are
-  validated at startup and served by the [model catalog](#model-catalog-get-v1models).
-  They are presentation-only: no fact affects conversion, resolution, or
-  admission.
+  `tags=tag+...`, `description=<text>`, `created=<non-negative int>`,
+  `via=<dialect>`, `reasoning_group=<group>` — are validated at startup.
+  `via` routes a natively served model to its own dialect, and
+  `reasoning_group` widens the reasoning-envelope target-compatibility group
+  for models known to share one backend; every other fact is
+  presentation-only and served by the
+  [model catalog](#model-catalog-get-v1models): no other fact affects
+  conversion, resolution, or admission.
 
 Surrogates form one global namespace: a duplicate surrogate, an entry naming
 an unknown provider, a provider with transcode routes that no entry names, a
@@ -861,7 +933,7 @@ the flags below extend the defaults, never replace them:
 
 | Layer | Default | Meaning |
 | --- | --- | --- |
-| Chat capabilities | `float64_bounds`, `image_input`, `metadata`, `parallel_tool_calls`, `provider_reasoning_thinking`, `stop_sequences`, `structured_outputs` | A compatible out-of-the-box core, enabled via `-transcode-chat-capability` (available names: `developer_role`, `extended_structured_outputs`, `float64_bounds`, `image_input`, `large_tool_enums`, `metadata`, `multi_agent_priming`, `parallel_tool_calls`, `provider_reasoning_text`, `provider_reasoning_thinking`, `reasoning_effort`, `stop_sequences`, `structured_outputs`, `system_anywhere`, `tool_result_images`). `image_input` and `stop_sequences` are required for common client traffic (such as Claude Code image attachments and stop sequence fields), so rejecting either locally would fail requests before querying upstream; withdraw them with `!image_input` or `!stop_sequences` for upstreams that reject those fields. `tool_result_images` (opt-in) renders multimodal tool-result content as multipart chat tool messages (text and image_url parts) for upstreams accepting tool message images; without it, content falls back to the observable `tool_result_json_envelope` text encoding. `structured_outputs` maps client `text.format` JSON schema definitions directly to chat `response_format`. For upstreams that reject structured outputs, withdraw the capability to fail locally with a typed error or approve the loss to proceed unconstrained with logged notification. |
+| Chat capabilities | `float64_bounds`, `image_input`, `metadata`, `parallel_tool_calls`, `provider_reasoning_thinking`, `stop_sequences`, `structured_outputs`, `tool_result_images` | A compatible out-of-the-box core, enabled via `-transcode-chat-capability` (available names: `developer_role`, `extended_structured_outputs`, `float64_bounds`, `image_input`, `large_tool_enums`, `metadata`, `multi_agent_priming`, `parallel_tool_calls`, `provider_reasoning_text`, `provider_reasoning_thinking`, `reasoning_effort`, `stop_sequences`, `structured_outputs`, `system_anywhere`, `tool_result_images`). `image_input`, `tool_result_images`, and `stop_sequences` are required for common client traffic (such as image attachments, multimodal tool outputs like Codex `view_image` and Claude Code image reads, and stop sequence fields), so rejecting or text-enveloping them by default blinds vision models and blows up context budgets with base64 text; withdraw them with `!image_input`, `!tool_result_images`, or `!stop_sequences` for upstreams that reject those fields. `structured_outputs` maps client `text.format` JSON schema definitions directly to chat `response_format`. For upstreams that reject structured outputs, withdraw the capability to fail locally with a typed error or approve the loss to proceed unconstrained with logged notification. |
 | Allowed client query | `beta` | Anthropic clients (Claude Code) gate every request with `?beta=true`; harmless on chat endpoints. Add more via `-transcode-allow-client-query` |
 | Loss policy | the approvals a real client's traffic needs | the non-portable features real Responses/Messages client traffic triggers (reasoning summaries, Anthropic thinking blocks, system turns that cannot keep their position in a chat request, Responses and Anthropic envelope controls, the tier/phase controls a native Responses upstream echoes on its responses (`response_service_tier`, `output_phase`), built-in tools, usage breakdowns the chat upstreams do not always report, the effort/role knobs behind the opt-in capabilities, `structured_output_strictness` when an OpenAI-dialect target without `extended_structured_outputs` receives a Messages/Gemini/Interactions schema outside OpenAI's `strict:true` subset such as optional properties omitted from `required` and downgrades to `strict:false` with the schema bytes untouched, `tool_schema_enum_size` for oversized tool-schema enums on OpenAI-dialect targets, and the error status of a failed tool result); approved via `-transcode-allow-loss` on top of the defaults. Note: approving `responses_controls` tolerates `include`/`client_metadata`/`prompt_cache_key` and upstream-echoed controls — the conversation-state request controls (`background`, `max_tool_calls`, `prompt`, `safety_identifier`, `status`) are errors under every policy. The `tool_result_error_status` default is deliberate: Claude Code marks every failed tool call with `is_error: true`, so rejecting it makes the proxy unusable with the flagship client — the permissive encoding renders the visible `[tool_result_error]` prefix before the result content (the model still sees that the tool failed) and the decision is logged per exchange; withdraw it with `-transcode-allow-loss '!tool_result_error_status'` if you want strict rejection. A multi-part all-text tool result is joined into one string for a chat tool message as a sanctioned encoding (recorded as a note on every exchange; every content byte is preserved) |
 
@@ -882,13 +954,13 @@ Capabilities take effect when the client uses the corresponding feature:
   or a loss approval.
 - `metadata` forwards the client request's metadata as Chat Completions `metadata`. On by default, including under strict defaults. Withdraw it with `!metadata` for an upstream that validates metadata values against its own grammar (Amazon Bedrock's OpenAI-compatible endpoint rejects the quotes and braces in Claude Code's `user_id`); the metadata is then an observable loss under the `metadata` loss key, so also pass `-transcode-allow-loss metadata`.
 - `parallel_tool_calls` forwards the parallel-tool-calls configuration, and is **never** written when no tool a call could invoke remains: every dialect that carries the field rejects it without `tools`, so it is kept off a request whose tools were all dropped (under the feature that removed them) and off a `tool_choice: "none"` request. `tool_choice` itself is dropped with the last tool for the same reason — `"required"` is refused instead, because it asserts a call that is now impossible. The setting is a boolean in the canonical IR, carried in both directions: an explicit `disable_parallel_tool_use: false` asserts that parallel calls ARE allowed. An explicit "allowed" costs nothing on any target, because omitting the field asserts the same thing, so it is never charged. A client's DISABLE is a real, policy-gated `parallel_tool_calls` loss wherever the target cannot express it (Chat with this capability withdrawn, and Gemini, whose function-calling mode always allows parallel calls), so `-transcode-allow-loss '!parallel_tool_calls'` can genuinely refuse it. Two shapes are inert on every target — a request declaring no tools, or a `tool_choice` of `none`, because no call can happen at all — and are recorded as a `parallel_tool_calls` NOTE rather than a loss, so an already-satisfied setting never turns into an availability failure.
+- `tool_result_images` (on by default; withdraw with `!tool_result_images`) renders multimodal tool-result content as multipart content in a chat tool message, order preserved. It is independent of `image_input` (an upstream can accept user images while rejecting tool-message image parts), but the multipart form needs the `image_url` vocabulary, so a mount that withdraws `image_input` falls back to the envelope even with this on. The multipart attempt is transactional and DECLINES only shapes it cannot represent (a document, an unencodable media type, no blocks), leaving the envelope's own approved keys to decide that content. It never declines on a decision the loss policy already took: an operator's denial of `image_detail_original` fails the request rather than falling through to an envelope that has no detail field and would therefore drop the detail entirely — a strictly stronger loss than the downgrade that was refused — and an invalid detail value fails the request exactly as it does for a user-message image.
 - `multi_agent_priming` appends a bounded sub-agent orchestration reminder to the leading system (or developer) turn, after the client's own instructions, so the client's bytes and order are unchanged. It is injected only when the request declares one of the sub-agent tools it names (by the flat names the upstream will see, so a flattened namespace child counts), and each injection is recorded as a per-exchange `multi_agent_priming` note. Chat upstreams only; on a Responses upstream the capability is accepted and has no effect.
 
 Several capabilities remain opt-in because generic and open-weights upstreams reject what they render:
 - `reasoning_effort` forwards Responses `reasoning.effort` (and Anthropic `thinking` budgets) as the chat `reasoning_effort` parameter; without it, the parameter drops observably under the default `request_reasoning` loss.
 - `developer_role` preserves Responses developer-role messages; without it, developer turns render as standard system messages, recorded under the default `developer_role` loss.
 - `system_anywhere` renders system/developer turns positionally for upstreams that accept system messages anywhere in conversation history. Positional rendering still never emits a contentless system message: a system turn whose parts were all dropped contributes nothing.
-- `tool_result_images` renders multimodal tool-result content as multipart content in a chat tool message, order preserved. It is independent of `image_input` (an upstream can accept user images while rejecting tool-message image parts), but the multipart form needs the `image_url` vocabulary, so a mount that withdraws `image_input` falls back to the envelope even with this on. The multipart attempt is transactional and DECLINES only shapes it cannot represent (a document, an unencodable media type, no blocks), leaving the envelope's own approved keys to decide that content. It never declines on a decision the loss policy already took: an operator's denial of `image_detail_original` fails the request rather than falling through to an envelope that has no detail field and would therefore drop the detail entirely — a strictly stronger loss than the downgrade that was refused — and an invalid detail value fails the request exactly as it does for a user-message image.
 
 ### System message placement
 
@@ -1311,41 +1383,260 @@ The same holds for an Interactions client's `previous_interaction_id`.
 - Store bounds are configured via `-transcode-continuity-capacity` (default 1024 chains) and `-transcode-continuity-ttl` (default 30m).
 - If a referenced ID has expired, was evicted, or is unknown, the request does not fail; it degrades to the standard observable loss.
 
+### Principal authentication
+
+By default (`-transcode-principal-mode auto`) the exchange principal is derived
+inside the handler: a forwarded inbound credential names the caller
+(`inbound:<credential>`), and a provider-keyed route is one shared trust domain
+— honestly documented: every client sharing the upstream key shares replay
+authority unless an explicit resolver is enabled.
+
+An explicit mode verifies the caller **before admission** (before the breaker
+peek, the queue-depth bound, body reading, queue comments, and slot
+acquisition), so a refusal consumes no queue or breaker state and is rendered
+in the route's client dialect as `401`/`403`:
+
+- `jwt` verifies an asymmetric bearer JWT (RFC 8725 / RFC 9068) with the
+  standard library only: `RS*`, `PS*`, `ES*`, and `EdDSA` are the only allowed
+  algorithms (`none` and `HS*` are always refused), `crit`/`jku`/`jwk`/`x5u`/
+  `x5c` header parameters are refused, keys are selected only from the
+  configured JWKS, and the issuer, audience, expiry, and not-before are
+  checked (`typ` too when `-transcode-principal-typ` is configured). The principal is `jwt:<iss>` + the configured claim value plus a
+  canonical digest of every `-transcode-principal-grant-claim`, so a revoked
+  role or tenant cannot reuse old replay authority. The JWT header is deleted
+  before admission unless the route forwards the inbound credential and the
+  header is `Authorization` (then the JWT is itself the upstream credential).
+- `trusted-header` reads `-transcode-principal-header` only when the peer
+  address matches a `-transcode-principal-trusted-proxy` CIDR (IPv4-mapped IPv6
+  peers are unmapped first), and deletes the header before admission. An
+  untrusted peer is `403`, a missing or conflicting header is `401`.
+- `mtls` reads the identity from the verified client-certificate chain
+  (`-transcode-principal-mtls-source`: `spiffe`, `san-uri`, `san-dns`,
+  `san-email`, `cn`, or `fingerprint`). It requires inbound TLS with a client CA
+  (see below).
+
+`auto`, `jwt`, and `trusted-header` may be served in plaintext; `mtls` requires
+inbound TLS. The principal becomes the caller axis of the reasoning-envelope
+scope, so envelopes sealed for one principal are dropped for another
+(`reasoning_principal_mismatch`).
+
+Inbound TLS is configured on the server scope: `-bind-tls` with `-bind-cert`
+and `-bind-key` serves HTTPS on `-bind`, and `-bind-client-ca` additionally
+requires and verifies client certificates (mTLS). All three material flags
+accept `file:PATH` or `base64:VALUE`.
+
 ### Reasoning envelopes (-transcode-envelope-key)
 
 Upstreams attach opaque values to their reasoning (Anthropic thinking signatures,
 Responses `encrypted_content`, Gemini and Interactions thought signatures) and
-expect them back on the next turn. Another dialect has no field for them, so by
-default a converted conversation loses them under a named loss.
+expect them back on the next turn. Another dialect has no field for them, so the
+proxy carries them in the field of the client's dialect that clients return
+unread: a `thinking` signature, `encrypted_content`, or a thought signature.
 
-With a key, the proxy seals each one into the field of the client's dialect that
-clients return unread: a `thinking` signature, `encrypted_content`, or a thought
-signature. When the client replays it, the proxy opens it and the upstream
-receives its own artifact where it put it. Nothing is stored, so
-restarts and replicas work when they share the key and run builds with compatible
-envelope payloads.
+Envelopes are **on by default** whenever a transcode mapping is configured.
+With no key flag the proxy generates one server-scoped 256-bit `crypto/rand`
+key at startup, shared by every transcoding provider that has no key of its
+own. The envelope default writes nothing to disk and reads no environment
+variable, so it works on a workstation, under `-tui`, in a read-only container,
+and in a hardened Kubernetes pod. The key lives only in the process: after a
+restart, or on another replica, its envelopes cannot be opened and the artifact
+drops under the named `authenticated_thinking` loss instead of failing the
+turn. Configure an explicit key when conversations must survive restarts or
+span replicas.
 
-- An envelope is authenticated (HMAC-SHA-256), not encrypted: a client that
-  decodes it sees what the upstream sent. It cannot alter it.
-- It is bound to the provider, the upstream model and the credential source. One
-  that belongs elsewhere is the `authenticated_thinking` loss. So is one that
-  arrives with no key configured. One that does not verify is refused with a 400.
-  The binding is a keyed digest; private credential-source configuration, such
-  as helper arguments, is not included in newly issued envelopes.
-- To rotate, put the new key first and keep the old one until conversations that
-  carry it are over.
-- Envelopes never reach an upstream: conversions open or drop them and native
-  routes drop them.
+Envelopes (base64 prefix `YWNzLWVudmVsb3Bl`, the wire family `acs-envelope`,
+version `0x02`) are Encrypt-then-MAC: AES-256-CTR with a per-message key
+derived by HKDF-SHA-256 from the master key, a fresh 192-bit nonce, and the key
+id, authenticated by HMAC-SHA-256. For a verification key this provider holds,
+the MAC is verified before decryption; an envelope whose key id is unknown is
+never decrypted. The decrypted payload is a binary inner header (three 16-byte
+scope tags for principal, upstream account, and target, an issue time, and
+flags) followed by structured replay records carrying the artifact and its
+placement anchor. Only an authenticated artifact whose scope matches the
+request can be restored upstream. The scope is keyed inside the ciphertext, so
+a leaked client transcript reveals neither the artifact nor the caller,
+account, model, or credential source it belongs to. Optional authenticated
+padding and prefix binding are available with `-transcode-envelope-pad` and
+`-transcode-envelope-bind-prefix`.
 
-Previously issued envelopes with a plaintext scope remain readable. Replaying
-a newly issued envelope requires a build that supports the private scope
-binding, including on every replica that may receive the next turn.
+On converted requests, recognized envelope values follow these rules:
+
+| Condition | Outcome |
+|-----------|---------|
+| Envelopes disabled with `none` | Drop under `authenticated_thinking`, without inspecting the envelope. |
+| Below the minimum framing length, over the encoded bound, malformed base64, invalid outer framing, or reserved flags | Refuse with 400 (`malformed` or `limit_exceeded`). |
+| A key id this provider holds, but the MAC does not verify | Refuse with 400 (`mac_mismatch`). |
+| MAC verifies, but the inner grammar or a record kind is invalid | Refuse with 400 (`invalid_kind`). |
+| MAC verifies, but the caller's principal tag differs | Drop under `reasoning_principal_mismatch` (approved by default; deny with `-transcode-allow-loss '!reasoning_principal_mismatch'` for fail-closed cross-tenant rejection). |
+| MAC verifies, but the account tag differs | Drop under `authenticated_thinking` (`account_mismatch`). |
+| MAC verifies, but the target tag differs | Drop under `authenticated_thinking` (`target_mismatch`). |
+| MAC verifies, but the envelope is older than `-transcode-envelope-max-age` or issued in the future | Drop under `authenticated_thinking` (`expired`). |
+| MAC verifies, but a prefix-bound envelope's preceding history differs | Drop under `authenticated_thinking` (`prefix_mismatch`). |
+| Unknown key id matching a configured sibling provider's key-id hint | Drop under `authenticated_thinking` (`sibling_key_hint`). |
+| Other unknown key id, with either an ephemeral codec or the incoming ephemeral flag | Drop under `authenticated_thinking` (`ephemeral_key_mismatch`). |
+| Other unknown key id under an explicit codec | Refuse with 400 (`unknown_explicit_key`). |
+
+The unknown-key cases are a compatibility policy, not authentication: the
+proxy cannot distinguish a genuine artifact from a fabricated or altered
+token when its verification key is unavailable. Changing a token's
+key id can therefore select a loss instead of a 400, but cannot cause
+unverified content to be decrypted or restored. The incoming ephemeral flag
+and sibling key-id hints classify a loss; they do not establish who issued
+the token. Under `-transcode-strict-defaults`, or with
+`authenticated_thinking` withdrawn, every listed loss is refused with a 400.
+
+- It is bound to the caller, the upstream account, and the target. The caller
+  is the verified principal from the principal gate, or the forwarded inbound
+  credential, or the shared route identity when neither applies. The account
+  is derived from the upstream URL (scheme, host, non-default port, base path,
+  and route path) and the credential source, never from the provider's display
+  label: failover mounts sharing a key and target restore each other's
+  envelopes, while path-scoped tenants (Vertex projects, gateway accounts)
+  never collide. The target is the exact upstream protocol and resolved model
+  unless a `reasoning_group` widens it. When `-transcode-auth-source inbound`
+  forwards a client's own credential, the envelope is additionally bound to
+  that client, so one client cannot replay another's reasoning (and requests
+  missing an inbound credential are refused before any envelope is opened).
+- **Sources:** `env:VAR`, `file:PATH`, `init-file:PATH`, `exec:["/abs/cmd","arg"]`, or `none`. The flag is
+  server scope; a `--provider` section may repeat it to override the server
+  keys or disable them with `none`. `none` cannot be mixed with another source
+  in the same scope. Keys must be at least 32 bytes.
+- **Keysets:** a `file:` may hold one key or a newline-separated set. Blank
+  lines and lines starting with `#` are ignored; each line is `base64:<key>`,
+  `hex:<key>`, or a raw key (at least 32 bytes after decoding). Byte-identical
+  keys deduplicate, and one repeated byte is refused as a placeholder rather
+  than a credential. The first key seals; every key verifies, so an old key
+  keeps opening its conversations while a new one seals. A `SIGHUP` (Unix) or
+  `-transcode-envelope-key-reload-interval` re-reads every source and swaps the
+  fleet-wide keyring atomically; a failed reload keeps the previous one.
+- **Creation:** `init-file:PATH` is created only for a scope an active transcode mapping consumes. It reads the named file, or creates it atomically
+  with mode `0600` and a fresh 256-bit key, base64-encoded into the file, when
+  it does not exist. Creation writes and syncs a private temporary file, then
+  publishes it with a hard link; concurrent starts converge on the first
+  published key. If the filesystem cannot create that link, startup fails
+  without creating an incomplete destination. Provision a complete key file
+  yourself in that case; reading an existing file requires no hard links.
+  On Unix a wider existing mode only warns; on Windows protect the file with
+  an ACL.
+- **Rotation on one instance:** deploy `[new, old]`, then `[new]` after the
+  longest conversation lifetime.
+- **Rotation across replicas (zero downtime):**
+  1. Deploy `[old, new]` everywhere: `old` still seals, and every replica
+     learns to verify `new`.
+  2. Deploy `[new, old]`: every replica already verifies `new`, so sealing with
+     it succeeds wherever the next turn lands.
+  3. After the longest conversation lifetime, deploy `[new]`.
+
+  Going straight from `[old]` to `[new, old]` is the outage case: a turn that
+  lands on a replica still holding only `old` cannot verify `new` and fails
+  with a 400.
+- **Envelopes never reach an upstream:** conversions open or drop them, and
+  native routes scrub them without needing a key.
+- **Reference transport:** `-transcode-envelope-mode reference` replaces the
+  inline envelope with a compact 96-character reference handle whose sealed
+  record lives in the configured store (`memory`, or `redis://`/`rediss://`
+  served by Redis or Valkey). `hybrid` spills only when the encoded inline
+  envelope exceeds `-transcode-envelope-spill-bytes`. The handle is a fixed
+  96 bytes, so per-request growth is linear with a tiny constant rather than
+  zero: a long conversation still accumulates one handle per reasoning block.
+  Records are authenticated ciphertext, so a store compromise yields no
+  plaintext and tampering fails closed. `-transcode-envelope-reference-single-use`
+  deletes a record after its first authorized open; it suits single-hop
+  workflows, because a full-history client that resends an earlier handle
+  loses it by design. A store failure is the named `reference_store_error`
+  loss, never a silent inline fallback (the response continues; a strict
+  policy refuses it). Remember that the store now retains sealed reasoning for
+  `-transcode-envelope-store-ttl` (default 2h): size its persistence, backups,
+  and access controls (Redis RDB/AOF files, volume snapshots) like any other
+  data-retention surface. A carrier the client strips cannot be rescued by
+  either inline or reference handles.
+- **Payload and portability:** sealing adds the base64 envelope to the
+  **client** conversation, with up to roughly 1.33 MiB per 1 MiB artifact
+  echoed on later turns. That expansion counts against the accepted-request
+  bound (32 MiB by default) and against a client's own token estimation and
+  compaction heuristics. Once opened, the upstream request and retry body carry
+  the artifact itself, so `-transcode-max-request-mb` (decoded request, default
+  10 MiB) and `-retry-max-body-mb` (retry replay, default 5 MiB) are driven by
+  the raw artifacts and the rest of the conversation, not by the base64
+  envelope. A transcript carrying envelopes is only portable through a proxy
+  that can open them; replaying it directly against the vendor is not supported
+  — the vendor did not issue that value, so it may refuse the turn or lose the
+  reasoning. Use `-transcode-envelope-key none` to keep client transcripts free
+  of proxy envelopes and avoid the expansion.
+- **Observability:** startup logs the hyphen-bound summary (`envelope-mode`,
+  `key-count`, `sealing-kid`, `mode-reason`) without any key material;
+  `sealing-kid` is the key identifier already carried on the wire, so it is not
+  secret but does make envelopes more linkable across logs. The aggregated
+  per-request loss line appends the loss classification — for example
+  `authenticated_thinking at turns[0].parts[0] [cause: account_mismatch]` —
+  and the exported families are
+  `shaper_reasoning_envelope_misses_total{provider,reason}`,
+  `shaper_reasoning_envelope_operations_total{provider,op,outcome}`,
+  `shaper_reasoning_envelope_rejections_total{provider,reason}`,
+  `shaper_reasoning_native_scrubbed_total{provider,kind}`,
+  `shaper_reasoning_envelope_bytes_{bucket,sum,count}{provider,op}`,
+  `shaper_principal_auth_rejections_total{provider,mode,reason}`, and
+  `shaper_principal_jwks_refresh_total{scope,result}`. Every miss, including a
+  miss refused under a strict policy, is counted by reason. An
+  `ephemeral_key_mismatch` indicates that the unknown-key compatibility policy
+  applied; it can reveal missing shared keys across replicas, but does not
+  prove that a restart or another process produced the token.
 
 ```sh
+# Out of the box: no envelope flag needed.
+ai-concurrency-shaper -upstream https://api.anthropic.com -transcode-responses-messages
+
+# Persistent key on one host, or shared through a Kubernetes Secret volume.
 openssl rand -base64 48 > /etc/shaper/envelope.key
 ai-concurrency-shaper -upstream https://api.anthropic.com \
   -transcode-responses-messages -transcode-envelope-key file:/etc/shaper/envelope.key
+
+# Or let the proxy create the operator-named key once.
+ai-concurrency-shaper -upstream https://api.anthropic.com \
+  -transcode-responses-messages -transcode-envelope-key init-file:/var/lib/shaper/envelope.key
 ```
+
+### Chat reasoning replay (-transcode-chat-reasoning-replay)
+
+An OpenAI-compatible chat upstream attaches its reasoning out of band (`reasoning_content`, `reasoning`, a structured `reasoning_details` array, or Gemini's `extra_content.google.thought_signature`). Another client dialect has no field for it, so by default the proxy maps it for display and never sends it back. `-transcode-chat-reasoning-replay` (provider scope, default off) selects which member is replayed:
+
+| Mode | Captured | Restored |
+|------|----------|----------|
+| `off` | nothing - no non-standard field is ever emitted (strict OpenAI/Groq-safe) | - |
+| `reasoning_content`, `reasoning` | the assistant reasoning text per turn | the same text in the member the mode names |
+| `reasoning_details` | the structured array, merged by index across stream fragments (a shared index must agree on type, id and format - disagreement is a stream error; text, summary and data concatenate; signature takes the last non-empty value; other members keep the first) | the merged array in ascending index order |
+| `google_extra_content` | Gemini-compat thought signatures on the message and on each tool call | the same members, with call signatures also retained in the Gemini signature store |
+
+The text and details modes need envelopes; `google_extra_content` also seals its carriers, but can run keyless through the signature store. Records are sealed under the mapping's three-axis scope, so switching between chat backends (or between a chat backend and another upstream) omits foreign records cleanly. When the target is Gemini-compat and a call signature is missing, the proxy consults the signature store and then sends the documented placeholder (`-transcode-gemini-signature-placeholder`), recording the loss. A `llama-server` `deepseek-legacy` reply that repeats its reasoning inside a leading think span has that span stripped with a `chat_think_tag_duplicate` note.
+
+### Upstream continuation (-transcode-gemini-auto-continue)
+
+A Gemini or Interactions upstream can end a turn with a continuation handle instead of a final answer (`requires_continuation`, `TOO_MANY_TOOL_CALLS`, or a candidate `continuationToken`). A client of the same family receives the handle unchanged and can continue itself; a Messages or Responses client has no way to express it and is refused with a typed error.
+
+With `-transcode-gemini-auto-continue` (provider scope) the proxy follows the handle itself, inside the same admitted slot and through one converter state: each hop re-renders the retained request, re-authenticates through the same auth policy, and closes the previous body first. The client receives one coherent response whose indices stay monotonic, whose prompt usage comes from the first hop, and whose generated usage is summed. `-transcode-gemini-max-continuations` bounds the hops (default 8, `0` selects the default); for a client that cannot carry the still-open handle the bound surfaces as the same typed refusal. `shaper_continuation_hops_total{provider,dialect,outcome}` counts each hop.
+
+### Telemetry and metrics
+
+Every provider exports its own series on the `/metrics` endpoint (`-metrics-bind`), each carrying a `provider` label; server-scope families carry none. The provider families are:
+
+| Family | Meaning |
+|--------|---------|
+| `shaper_active`, `shaper_queued`, `shaper_oldest_queued_seconds`, `shaper_retries_in_flight` | live admission state |
+| `shaper_clean_proxied_total`, `shaper_clean_passthrough_total`, `shaper_aborted_total`, `shaper_circuit_rejected_total`, `shaper_queue_rejected_total` | exchange outcomes |
+| `shaper_requests_total{status}`, `shaper_breaker_state` | HTTP status buckets, and the breaker (0 closed / 1 half-open / 2 open) |
+| `shaper_route_queued`, `shaper_route_oldest_queued_seconds` | per-route waiters and oldest waiter age, with `method`/`path` labels |
+| `shaper_reasoning_envelope_operations_total{op,outcome}` | envelope seal/open outcomes |
+| `shaper_reasoning_envelope_misses_total{reason}`, `shaper_reasoning_envelope_rejections_total{reason}` | dropped and refused envelopes by cause |
+| `shaper_reasoning_envelope_bytes_{bucket,sum,count}{op}` | envelope size histogram |
+| `shaper_reasoning_native_scrubbed_total{kind}` | proxy-owned values removed from native requests |
+| `shaper_upstream_reasoning_transformations_total{dialect,reason}` | upstream transformation reports |
+| `shaper_principal_auth_rejections_total{mode,reason}` | pre-admission principal refusals |
+| `shaper_gemini_signature_store_operations_total{op,outcome}` | signature-store operations |
+| `shaper_continuation_hops_total{dialect,outcome}` | continuation hops |
+
+The server-scope families are `shaper_principal_jwks_refresh_total{scope,result}`, `shaper_envelope_keyring_reload_total{result}`, `shaper_reasoning_reference_store_operations_total{scope,backend,op,outcome}`, and the reference-store gauges: `..._entries`, `..._bytes`, and `..._evictions_total` for a memory backend, and `..._connections{state}` for a pooled one. The TUI's Summary shows the exchange outcomes plus envelope operations, rejections, and keyring reloads; Reset Stats zeroes the provider and server collectors together.
+
+`integration/telemetry-prometheus.compose.yaml` runs a real Prometheus against a shaper and queries it through the HTTP API: the envelope operation and rejection, reference-store, principal, JWKS, signature-store, native-scrub, and transformation series are asserted with exact labels, and the remaining families are checked by presence.
 
 ### `count_tokens` against a chat-only upstream
 
@@ -1402,6 +1693,18 @@ It preserves the original spelling and leaves OpenAPI `parameters` untouched.
 Every truncation is logged as one `native:` request loss line. With the flag
 off (the default), native serving remains byte-identical and the upstream's
 own rejection is relayed unchanged.
+
+Some strict Responses upstreams require `call_id` on every
+`function_call_output`. Codex's untrusted agent context (such as a `/goal`
+objective) arrives as a named `function_call_output` with no `call_id`.
+`-native-normalize-agent-context` (provider scope, off by default) opts a
+provider's native Responses routes into carrying each such item as a user
+message with the same `<external_NAME>...</external_NAME>` content in place
+(an item id it carried is recorded as a `previous_response_id` request Note,
+never copied onto the replacement message). Every other byte is preserved, and
+each affected exchange logs one `native:` request Note line. With the flag
+off (the default), native serving remains byte-identical and the upstream's
+own validation is relayed unchanged.
 
 Otherwise a request is forwarded with only the model identifier rewritten when its
 model's `via` dialect matches the route protocol; non-streaming responses get

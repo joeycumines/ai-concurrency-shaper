@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -58,7 +59,7 @@ func TestGeminiStreamChunkCommitsOnlyWhenWhole(t *testing.T) {
 		}
 	})
 
-	t.Run("an accepted call stores its signature once the call succeeds", func(t *testing.T) {
+	t.Run("an accepted call queues its signature until the stream succeeds", func(t *testing.T) {
 		ctx, store := geminiSignatureStoreContext()
 		c := newGeminiToResponsesConverter(newGeminiResponsesStreamState(ctx, ctx.LossPolicy, ChatCapabilities{}, "resp_t", "m", 1, nil))
 		if _, err := c.Convert(SSEEvent{Data: []byte(
@@ -66,8 +67,27 @@ func TestGeminiStreamChunkCommitsOnlyWhenWhole(t *testing.T) {
 		)}); err != nil {
 			t.Fatalf("accepted call: %v", err)
 		}
-		if sig, ok := store.Get("scope", "c1"); !ok || sig != "sig" {
+		if n := store.Len(); n != 0 {
+			t.Fatalf("signature store holds %d entries before the stream commits, want 0", n)
+		}
+		flushPendingSignatures(ctx)
+		key := store.Key(ctx.GeminiSignatureScope, "c1", "", "f", json.RawMessage(`{}`))
+		if sig, ok := store.Get(key); !ok || sig != "sig" {
 			t.Fatalf("stored signature = %q, %v; want sig, true", sig, ok)
+		}
+	})
+
+	t.Run("a failed stream discards the queued signature", func(t *testing.T) {
+		ctx, store := geminiSignatureStoreContext()
+		c := newGeminiToResponsesConverter(newGeminiResponsesStreamState(ctx, ctx.LossPolicy, ChatCapabilities{}, "resp_t", "m", 1, nil))
+		if _, err := c.Convert(SSEEvent{Data: []byte(
+			`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}},"thoughtSignature":"sig"}]},"index":0}]}`,
+		)}); err != nil {
+			t.Fatalf("accepted call: %v", err)
+		}
+		discardPendingSignatures(ctx)
+		if n := store.Len(); n != 0 {
+			t.Fatalf("signature store holds %d entries after a failed stream, want 0", n)
 		}
 	})
 }

@@ -13,7 +13,15 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-# project.mk - project-specific configuration for the Makefile
+# Project-specific GNU Make configuration and Docker/integration targets.
+
+# Require GNU Make 4.0+ (on macOS, install via Homebrew and run gmake).
+ifneq ($(filter 0 1 2 3,$(firstword $(subst ., ,$(MAKE_VERSION)))),)
+$(error This Makefile requires GNU Make 4.0+. Please install/use a newer version (e.g., brew install make, and run gmake instead of make))
+endif
+
+# Keep `all` as default goal despite targets defined before Makefile includes it.
+.DEFAULT_GOAL := all
 
 # Exclude betteralign and grit from the default tools
 GO_TOOLS ?= $(filter-out $(GO_PKG_BETTERALIGN) $(GO_PKG_GRIT),$(GO_TOOLS_DEFAULT))
@@ -49,3 +57,81 @@ DEADCODE_ERROR_ON_UNIGNORED ?= true
 # -timeout written into GO_TEST_FLAGS) is the way to change the ceiling.
 GO_TEST_TIMEOUT ?= 30m
 override GO_TEST_FLAGS += -timeout=$(GO_TEST_TIMEOUT)
+
+# ---
+# Docker & Local Integration Tests
+
+DOCKER_ENABLED ?= true
+export DOCKER_ENABLED
+DOCKER_BUILDKIT ?= 1
+export DOCKER_BUILDKIT
+DOCKER_CMD ?= docker
+export DOCKER_CMD
+DOCKER_FLAGS ?=
+export DOCKER_FLAGS
+DOCKER_IMAGE ?= ai-concurrency-shaper:local
+
+INTEGRATE ?= hack/run-tests-in-docker-compose.sh
+INTEGRATE_FLAGS ?=
+INTEGRATE_BASE ?= $(INTEGRATE) $(INTEGRATE_FLAGS)
+INTEGRATION_TESTS ?= $(sort $(wildcard integration/*.compose.yaml))
+ifneq ($(IS_WINDOWS),true)
+# the -l option lists _matching_ files, while -L lists _non-matching_ files
+INTEGRATION_TESTS_SLOW ?= $(if $(strip $(INTEGRATION_TESTS)),$(shell grep -lxF '#test:profile:slow' $(INTEGRATION_TESTS)),)
+INTEGRATION_TESTS_FAST ?= $(if $(strip $(INTEGRATION_TESTS)),$(shell grep -LxF '#test:profile:slow' $(INTEGRATION_TESTS)),)
+else
+INTEGRATION_TESTS_SLOW ?=
+INTEGRATION_TESTS_FAST ?= $(INTEGRATION_TESTS)
+endif
+INTEGRATION_TEST_TARGETS := $(patsubst integration/%.compose.yaml,integration-test.%,$(INTEGRATION_TESTS))
+
+_require_docker_enabled = $(if $(filter-out true,$(DOCKER_ENABLED)),$(error DOCKER_ENABLED=$(DOCKER_ENABLED) (must be true for Docker targets)))
+
+##@ Docker & Local Integration
+
+.PHONY: docker-build
+docker-build: ## Build the production scratch container image from the root Dockerfile.
+	$(_require_docker_enabled)
+	$(DOCKER_CMD) $(DOCKER_FLAGS) build -t $(DOCKER_IMAGE) .
+
+.PHONY: integration-tests
+integration-tests: ## Run all local Docker Compose integration tests (fast then slow).
+	$(_require_docker_enabled)
+	@if [ -z "$(strip $(INTEGRATION_TESTS))" ]; then \
+		echo "No integration tests found matching integration/*.compose.yaml" >&2; \
+		exit 1; \
+	fi
+	@echo 'Running all integration tests'
+	$(INTEGRATE_BASE) $(INTEGRATION_TESTS_FAST) $(INTEGRATION_TESTS_SLOW)
+
+.PHONY: integration-tests-fast
+integration-tests-fast: ## Run *short-running* local Docker Compose integration tests.
+	$(_require_docker_enabled)
+	@if [ -z "$(strip $(INTEGRATION_TESTS_FAST))" ]; then \
+		echo "No fast integration tests found matching integration/*.compose.yaml" >&2; \
+		exit 1; \
+	fi
+	@echo 'Running integration tests (fast profile)'
+	$(INTEGRATE_BASE) $(INTEGRATION_TESTS_FAST)
+
+.PHONY: integration-tests-slow
+integration-tests-slow: ## Run *long-running* local Docker Compose integration tests.
+	$(_require_docker_enabled)
+	@if [ -z "$(strip $(INTEGRATION_TESTS_SLOW))" ]; then \
+		echo 'No slow integration tests configured (#test:profile:slow)'; \
+	else \
+		echo 'Running integration tests (slow profile)'; \
+		$(INTEGRATE_BASE) $(INTEGRATION_TESTS_SLOW); \
+	fi
+
+##+ integration-test.<name>: Run a single integration test (integration/<name>.compose.yaml).
+.PHONY: $(INTEGRATION_TEST_TARGETS)
+$(INTEGRATION_TEST_TARGETS): integration-test.%:
+	$(_require_docker_enabled)
+	$(INTEGRATE_BASE) integration/$*.compose.yaml
+
+.PHONY: list-integration-tests
+list-integration-tests: ## List all available Docker Compose integration tests.
+	@echo INTEGRATION_TESTS=$(INTEGRATION_TESTS)
+	@echo INTEGRATION_TESTS_FAST=$(INTEGRATION_TESTS_FAST)
+	@echo INTEGRATION_TESTS_SLOW=$(INTEGRATION_TESTS_SLOW)

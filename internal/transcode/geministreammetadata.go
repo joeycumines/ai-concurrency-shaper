@@ -9,8 +9,10 @@ import (
 func (s *geminiResponsesStreamState) recordCandidateMetadata(candidate *geminigeneratecontent.Candidate) error {
 	// A trailing chunk carrying a continuation token is still unrepresentable;
 	// the non-trailing path already rejected it before committing output.
-	if err := rejectContinuationToken(candidate); err != nil {
-		return err
+	if candidate.ContinuationToken != nil && *candidate.ContinuationToken != "" {
+		if err := s.continuation.offer(*candidate.ContinuationToken); err != nil {
+			return err
+		}
 	}
 	if len(candidate.SafetyRatings) > 0 && !s.safetyLossRecorded {
 		s.safetyLossRecorded = true

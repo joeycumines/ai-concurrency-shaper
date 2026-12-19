@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -294,7 +295,27 @@ func (s *interactionsUpstreamState) call() ([]ResponsesSSEEvent, error) {
 		return nil, interactionsWireError(fmt.Errorf("the arguments of call %q are not a JSON object", step.ID))
 	}
 	s.open.step.Arguments = json.RawMessage(arguments)
-	return s.items.emitCall(step.ID, step.Name, arguments)
+	events, err := s.items.emitCall(step.ID, step.Name, arguments)
+	if err != nil {
+		return nil, err
+	}
+	// A call-step signature crosses as its own replay unit.
+	if step.Signature != "" {
+		artifact, err := json.Marshal(map[string]any{
+			"step_type": step.Type, "step_id": step.ID, "signature": step.Signature,
+		})
+		if err != nil {
+			return nil, err
+		}
+		sealed, ok, err := s.items.sealArtifact(reasoningInteractionsStepSignature, artifact)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			events = append(events, sealed...)
+		}
+	}
+	return events, nil
 }
 
 // responsesSource produces typed Responses events from an upstream stream.
@@ -475,6 +496,14 @@ type interactionsEncoder struct {
 
 func newInteractionsEncoder(id, model string) *interactionsEncoder {
 	return &interactionsEncoder{interaction: newInteraction(id, model)}
+}
+
+// setContinuation records the upstream continuation handle for the terminal.
+func (e *interactionsEncoder) setContinuation(token string) {
+	if token == "" {
+		return
+	}
+	e.interaction.ContinuationToken = geminiinteractions.Raw(strconv.Quote(token))
 }
 
 // encode renders chunks. It changes the encoder only when all of them render.

@@ -144,6 +144,7 @@ type chatUsageShadow struct {
 // reasoning dropped when the policy allows losing provider_reasoning_text, or
 // an UnsupportedFeatureError otherwise — never a silent drop (stream
 // disposition parity).
+// DecodeChatResponseWithPolicy converts a chat reply.
 func DecodeChatResponseWithPolicy(
 	body []byte,
 	capabilities ChatCapabilities,
@@ -626,6 +627,18 @@ func chatMessageToCanonicalParts(
 				0,
 				errors.New(chatProviderReasoningBothDetail),
 			)
+		}
+		if reasoningText != "" {
+			if stripped, ok := stripDuplicatedThinkFromParts(parts, reasoningText); ok {
+				parts = stripped
+				if err := report.Note(
+					FeatureProviderReasoningText,
+					"choices[].message.content",
+					"chat_think_tag_duplicate: a leading think span duplicated the reasoning field and was stripped",
+				); err != nil {
+					return nil, nil, err
+				}
+			}
 		}
 		if reasoningText != "" {
 			if capabilities.ProviderReasoningThinking {

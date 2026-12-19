@@ -282,7 +282,9 @@ func TestGeminiUpstreamStreamFunctionCallStoresSignature(t *testing.T) {
 	if strings.Join(types, ",") != strings.Join(want, ",") {
 		t.Fatalf("types = %v, want %v", types, want)
 	}
-	if got, ok := store.Get("gemini", "call-1"); !ok || got != "sig-abc" {
+	flushPendingSignatures(ctx)
+	key := store.Key("gemini", "call-1", "", "get_weather", json.RawMessage(`{"city":"Paris"}`))
+	if got, ok := store.Get(key); !ok || got != "sig-abc" {
 		t.Fatalf("stored signature = %q, want sig-abc", got)
 	}
 }
@@ -628,8 +630,8 @@ func TestGeminiUpstreamStreamPartGatesDecidedBeforeCommit(t *testing.T) {
 		if len(events) != 0 {
 			t.Fatalf("refused call emitted %v", geminiStreamEventTypes(events))
 		}
-		if got, ok := store.Get("gemini", "call-1"); ok {
-			t.Fatalf("refused call stored signature %q", got)
+		if store.Len() != 0 {
+			t.Fatalf("refused call stored %d signatures", store.Len())
 		}
 	})
 
@@ -1771,5 +1773,53 @@ func TestGeminiStreamFunctionCallCarriesNamespace(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestGeminiStreamTrailingContinuationDefersTerminal proves a token arriving
+// after the finish chunk opens the next hop instead of releasing the terminal.
+func TestGeminiStreamTrailingContinuationDefersTerminal(t *testing.T) {
+	s := newGeminiStreamState(t, geminiStreamTestContext())
+	handle := &continuationHandle{}
+	taken := 0
+	handle.auto = func(string) bool { taken++; return taken <= 1 }
+	s.continuation = handle
+
+	if _, err := s.Convert(geminiChunk(t, `{"candidates":[{"content":{"parts":[{"text":"hop-one"}]},"finishReason":"STOP","index":0}]}`)); err != nil {
+		t.Fatalf("first hop: %v", err)
+	}
+	if _, err := s.Convert(geminiChunk(t, `{"candidates":[{"continuationToken":"next-token","index":0}]}`)); err != nil {
+		t.Fatalf("trailing token: %v", err)
+	}
+	events, err := s.FinalizeEOF()
+	if err != nil {
+		t.Fatalf("EOF with a pending hop: %v", err)
+	}
+	for _, event := range events {
+		if _, completed := event.(ResponseCompletedEvent); completed {
+			t.Fatal("the terminal was released while a hop was pending")
+		}
+	}
+	if !handle.hopPending() {
+		t.Fatal("the trailing token did not queue a hop")
+	}
+	handle.takePending()
+
+	// The next hop's finish chunk releases the terminal.
+	if _, err := s.Convert(geminiChunk(t, `{"candidates":[{"content":{"parts":[{"text":"hop-two"}]},"finishReason":"STOP","index":0}]}`)); err != nil {
+		t.Fatalf("second hop: %v", err)
+	}
+	events, err = s.FinalizeEOF()
+	if err != nil {
+		t.Fatalf("final EOF: %v", err)
+	}
+	completed := false
+	for _, event := range events {
+		if _, ok := event.(ResponseCompletedEvent); ok {
+			completed = true
+		}
+	}
+	if !completed {
+		t.Fatal("the final hop did not release the terminal")
 	}
 }

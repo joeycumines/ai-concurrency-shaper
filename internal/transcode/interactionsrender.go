@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminiinteractions"
@@ -48,6 +49,10 @@ func RenderInteractionsRequest(request CanonicalRequest, context *ExchangeContex
 		Input:  input,
 		Store:  new(false),
 		Stream: new(request.Stream),
+	}
+	if request.ContinuationToken != "" {
+		// Opaque upstream state, forwarded unchanged as the wire's raw member.
+		out.ContinuationToken = geminiinteractions.Raw(strconv.Quote(request.ContinuationToken))
 	}
 	if context != nil && context.UpstreamModel != "" {
 		out.Model = context.UpstreamModel
@@ -127,6 +132,9 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 	names := map[string]string{}
 	var steps []geminiinteractions.Step
 	for i, turn := range request.Turns {
+		if err := loseTurnPhase(policy, report, turn, fmt.Sprintf("turns[%d]", i)); err != nil {
+			return nil, err
+		}
 		kind := "user_input"
 		switch turn.Role {
 		case CanonicalSystem, CanonicalDeveloper:
@@ -149,6 +157,34 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 				continue // the proxy's own; a real one was refused by validation
 			case CanonicalReasoning:
 				flush()
+				if p.Kind == reasoningInteractionsStepSignature {
+					var record struct {
+						StepType  string `json:"step_type"`
+						StepID    string `json:"step_id"`
+						Signature string `json:"signature"`
+					}
+					if err := json.Unmarshal(p.Data, &record); err != nil {
+						return nil, fmt.Errorf("%s: %w", path, errInvalidReasoning)
+					}
+					for i := range steps {
+						if steps[i].Type != record.StepType {
+							continue
+						}
+						if steps[i].ID == record.StepID || (steps[i].CallID != "" && steps[i].CallID == record.StepID) {
+							steps[i].Signature = record.Signature
+							break
+						}
+					}
+					continue
+				}
+				if _, ok := restoredMessagePhase(p.Data); ok {
+					// A sealed message phase is Responses metadata, never a
+					// thought step.
+					if err := loseRestoredMessagePhase(policy, report, path); err != nil {
+						return nil, err
+					}
+					continue
+				}
 				var step geminiinteractions.Step
 				if err := json.Unmarshal(p.Data, &step); err != nil {
 					return nil, fmt.Errorf("%s: %w", path, errInvalidReasoning)

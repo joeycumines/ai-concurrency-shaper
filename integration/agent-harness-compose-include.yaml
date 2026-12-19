@@ -1,0 +1,17 @@
+# Paths in Compose include files resolve relative to this file's directory (`integration/`), not the repo root.
+volumes:
+  ssh-auth: {}
+
+services:
+  ssh-init:
+    build:
+      context: ..
+      dockerfile: integration/agent-harness.dockerfile
+      target: base
+    entrypoint: ["/usr/local/bin/agent-harness-keygen.sh"]
+    environment:
+      - AGENT_SSH_KEY_DIR=/run/ssh-auth
+    volumes:
+      - ssh-auth:/run/ssh-auth
+    healthcheck:
+      disable: true

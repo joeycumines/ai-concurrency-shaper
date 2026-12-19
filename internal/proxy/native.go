@@ -65,6 +65,16 @@ type NativeRoute struct {
 	// logged as one native request loss line.
 	TruncateEnums bool
 
+	// NormalizeAgentContext opts a native Responses route into rewriting a
+	// call_id-less named function_call_output item (Codex untrusted agent
+	// context, such as a /goal objective) into a standard user message
+	// carrying the <external_NAME>...</external_NAME> markup and the item's
+	// content in place. Every other byte is preserved; the rewrite is
+	// recorded as one native request Note line per affected exchange. Off
+	// by default: the native contract stays byte-identical and the
+	// upstream's own verdict is authoritative.
+	NormalizeAgentContext bool
+
 	// LossPolicy gates the opt-in enum truncation above. It is required
 	// (non-nil Allowed map) whenever TruncateEnums is set, so the gate
 	// can never silently default to deny-all or allow-all by accident.
@@ -419,10 +429,15 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
 		return r, nativeError
 	}
-	out = transcode.ScrubNativeReasoning(nr.Protocol, out)
-	var enumReport transcode.ConversionReport
+	var nativeReport transcode.ConversionReport
+	if nr.NormalizeAgentContext && nr.Protocol == transcode.NativeResponses {
+		// The Note path is deliberately before reasoning scrubbing so its
+		// request item index names the client's input item.
+		out = transcode.NormalizeNativeResponsesAgentContext(out, &nativeReport)
+	}
+	out = transcode.ScrubNativeReasoning(nr.Protocol, out, p.m.IncNativeScrubbed)
 	if nr.TruncateEnums {
-		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, out, &enumReport)
+		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, out, &nativeReport)
 		if refused {
 			return r, nativeError
 		}
@@ -432,11 +447,11 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusRequestEntityTooLarge, "request body too large")
 		return r, nativeError
 	}
-	// The approved-loss lines are logged only once the exchange is
-	// actually admitted to forwarding: the size gate above can still
+	// The approved-loss and Note lines are logged only once the exchange
+	// is actually admitted to forwarding: the size gate above can still
 	// refuse it.
-	if nr.TruncateEnums {
-		transcode.LogNativeConversionReport(enumReport, r)
+	if nr.TruncateEnums || nr.NormalizeAgentContext {
+		transcode.LogNativeConversionReport(nativeReport, r)
 	}
 
 	rewritten := *r
@@ -574,7 +589,7 @@ func (p *Proxy) nativeGeminiServe(
 		}
 		finalBody = rewritten
 	}
-	finalBody = transcode.ScrubNativeReasoning(nr.Protocol, finalBody)
+	finalBody = transcode.ScrubNativeReasoning(nr.Protocol, finalBody, p.m.IncNativeScrubbed)
 	var enumReport transcode.ConversionReport
 	if nr.TruncateEnums {
 		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, finalBody, &enumReport)

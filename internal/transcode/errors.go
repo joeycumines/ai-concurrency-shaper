@@ -270,7 +270,7 @@ func WriteDialectHTTPError(
 		w.Header().Set("Retry-After", apiErr.RetryAfter)
 	}
 
-	switch target {
+	switch clientErrorDialect(target) {
 	case ClientResponses:
 		if apiErr.RequestID != "" {
 			w.Header().Set("X-Request-Id", apiErr.RequestID)
@@ -343,6 +343,16 @@ func WriteDialectHTTPError(
 	default:
 		return fmt.Errorf("unknown client error dialect %q", target)
 	}
+}
+
+// clientErrorDialect folds the natively served chat dialect onto the
+// Responses renderer: OpenAI's chat and Responses endpoints share one error
+// envelope shape ({"error":{message,type,param,code}}).
+func clientErrorDialect(client ClientProtocol) ClientProtocol {
+	if client == ClientChat {
+		return ClientResponses
+	}
+	return client
 }
 
 func anthropicErrorType(e CanonicalAPIError) string {

@@ -36,6 +36,7 @@ func probeUnsupportedResponsesFields(data []byte) (string, error) {
 		"background",
 		"max_tool_calls",
 		"safety_identifier",
+		"context_management",
 		"status",
 	} {
 		if _, ok := probe[name]; ok {
@@ -126,9 +127,8 @@ func DecodeResponsesRequest(
 		}
 	}
 
-	// Tool strictness is required on the wire for function tools: reject
-	// before any value is consumed so a strict-less tool can never reach the
-	// converters.
+	// Validate the tool shape (including an explicit namespace strict
+	// contradiction) before any value is consumed.
 	for i, tool := range request.Tools {
 		if err := tool.Validate(); err != nil {
 			return DecodeResult{}, nil, fmt.Errorf("responses tools[%d]: %w", i, err)
@@ -443,23 +443,48 @@ func checkEchoSize(echo *ResponsesRequestEcho) error {
 	return nil
 }
 
-// loseInputPhase applies the input-message phase decision at decode time.
-// The canonical IR cannot carry a phase and no target dialect can reproduce
-// it, so its presence is a loss/reject decision regardless of the target
-func loseInputPhase(
+// phaseOf converts an optional wire phase into the presence-aware canonical form.
+func phaseOf(phase string) Optional[string] {
+	return Optional[string]{Value: phase, Set: phase != ""}
+}
+
+// restoredMessagePhase recognizes a sealed message-phase record restored from
+// a client carrier: it is metadata for the Responses target, never a reasoning
+// block another target may emit.
+func restoredMessagePhase(data []byte) (string, bool) {
+	var record struct {
+		Ordinal *int   `json:"ordinal"`
+		Phase   string `json:"phase"`
+	}
+	if json.Unmarshal(data, &record) != nil || record.Ordinal == nil {
+		return "", false
+	}
+	return record.Phase, true
+}
+
+// loseRestoredMessagePhase records the phase a consumed sealed record carried
+// when the target cannot reproduce it.
+func loseRestoredMessagePhase(policy LossPolicy, report *ConversionReport, path string) error {
+	return report.Lose(policy, FeatureOutputPhase, path,
+		"the message phase cannot be reproduced in this target dialect")
+}
+
+// loseTurnPhase records the message phase a target cannot reproduce. The
+// Responses target reproduces it and never calls this.
+func loseTurnPhase(
 	policy LossPolicy,
 	report *ConversionReport,
-	phase string,
-	index int,
+	turn CanonicalTurn,
+	path string,
 ) error {
-	if phase == "" {
+	if !turn.Phase.Set {
 		return nil
 	}
 	return report.Lose(
 		policy,
 		FeatureOutputPhase,
-		fmt.Sprintf("input[%d].phase", index),
-		"the input message phase cannot be reproduced in any target dialect",
+		path+".phase",
+		"the message phase cannot be reproduced in this target dialect",
 	)
 }
 

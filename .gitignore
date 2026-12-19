@@ -13,3 +13,6 @@ coverage/
 tmp/
 *.tmp
 /config.mk
+
+# Live-vendor conformance captures (manual suite; never committed)
+/integration/manual/captures/

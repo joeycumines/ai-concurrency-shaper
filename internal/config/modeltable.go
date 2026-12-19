@@ -70,7 +70,7 @@ const (
 )
 
 const (
-	modelTableFactVocabulary = "context, max_output, efforts, modalities, default, deprecated, cost_input, cost_output, tags, description, created, via"
+	modelTableFactVocabulary = "context, max_output, efforts, modalities, default, deprecated, cost_input, cost_output, tags, description, created, via, reasoning_group"
 )
 
 // modelTableEntry is one parsed -model-table entry. Facts stay inert here; only
@@ -93,7 +93,11 @@ type modelTableEntry struct {
 	// Via is the one routing-active fact: the model's native upstream
 	// dialect for natively served routes. Empty means unknown.
 	Via transcode.NativeProtocol
-	Raw string
+	// ReasoningGroup names the target-compatibility group this model shares
+	// with others known to run on the same backend. Empty means the exact
+	// protocol and model.
+	ReasoningGroup string
+	Raw            string
 }
 
 // parseModelTableEntry parses and validates one raw -model-table value. Every
@@ -234,6 +238,11 @@ func parseModelTableEntry(raw string) (modelTableEntry, error) {
 				return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: %w", raw, err)
 			}
 			entry.Via = via
+		case "reasoning_group":
+			if !hasValue || !transcode.ValidReasoningGroup(value) {
+				return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: invalid reasoning_group %q: want 1-128 chars of [A-Za-z0-9._-]", raw, value)
+			}
+			entry.ReasoningGroup = value
 		default:
 			return modelTableEntry{}, fmt.Errorf("invalid -model-table %q: unknown fact %q (want %s)", raw, key, modelTableFactVocabulary)
 		}
@@ -639,6 +648,9 @@ func (e modelTableEntry) factSuffix() string {
 	if e.Via != "" {
 		parts = append(parts, "via="+string(e.Via))
 	}
+	if e.ReasoningGroup != "" {
+		parts = append(parts, "reasoning_group="+e.ReasoningGroup)
+	}
 	if len(parts) == 0 {
 		return ""
 	}
@@ -658,6 +670,7 @@ func modelMapFromTable(subset []modelTableEntry) transcode.ModelMap {
 			UpstreamModel:       entry.Wire,
 			ClientResponseModel: entry.Surrogate,
 			Via:                 entry.Via,
+			ReasoningGroup:      entry.ReasoningGroup,
 		}
 		if entry.MaxOutput != nil {
 			value := *entry.MaxOutput

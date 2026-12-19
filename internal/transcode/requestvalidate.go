@@ -81,6 +81,16 @@ func ValidateCanonicalRequest(request CanonicalRequest) error {
 				thinking.Type,
 			)
 		}
+		if thinking.BlockBinding != "" {
+			switch thinking.BlockBinding {
+			case "error", "drop_block":
+			default:
+				return fmt.Errorf("thinking block_binding %q is invalid (want error or drop_block)", thinking.BlockBinding)
+			}
+			if thinking.Type != "enabled" && thinking.Type != "adaptive" {
+				return fmt.Errorf("thinking type %s cannot carry block_binding", thinking.Type)
+			}
+		}
 		// A budget that is present must be usable. The Messages decoder
 		// rejects a non-positive one, and the Messages renderer copies it
 		// straight onto the wire, so a hand-built request would otherwise

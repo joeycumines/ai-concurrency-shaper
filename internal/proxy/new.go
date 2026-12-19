@@ -185,6 +185,7 @@ func New(opts ...Option) (*Proxy, error) {
 		adaptiveHeadroomWindow: cfg.adaptiveHeadroomWindow,
 		limitAll:               cfg.limitAll,
 		authPolicy:             cfg.authPolicy,
+		principalResolver:      cfg.principalResolver,
 		opencode:               cfg.opencode,
 	}
 
@@ -213,16 +214,23 @@ func New(opts ...Option) (*Proxy, error) {
 		if err := mapping.Validate(); err != nil {
 			return nil, fmt.Errorf("proxy: invalid transcode mapping: %w", err)
 		}
+		if m.GeminiSignatures != nil {
+			// The provider's signature-store operations feed its metrics.
+			m.GeminiSignatures.SetObserver(p.m.IncGeminiSignatureStoreOperation)
+		}
 		h := transcode.NewTranscodeHandler(
 			transcode.HandlerConfig{
-				Mapping:              mapping,
-				Upstream:             cfg.upstream,
-				BodyLimits:           m.BodyLimits,
-				FlowLogDir:           m.FlowLogDir,
-				Continuity:           m.Continuity,
-				ContinuityKey:        m.ContinuityKey,
-				GeminiSignatures:     m.GeminiSignatures,
-				GeminiSignatureScope: m.GeminiSignatureScope,
+				Mapping:                mapping,
+				Upstream:               cfg.upstream,
+				BodyLimits:             m.BodyLimits,
+				FlowLogDir:             m.FlowLogDir,
+				Continuity:             m.Continuity,
+				ContinuityKey:          m.ContinuityKey,
+				GeminiSignatures:       m.GeminiSignatures,
+				GeminiSignatureScope:   m.GeminiSignatureScope,
+				EnvelopeObserver:       envelopeMetrics{p.m},
+				TransformationObserver: p.m.IncReasoningTransformation,
+				ContinuationObserver:   p.m.IncContinuationHop,
 			},
 			p.RoundTrip,
 			nil,
@@ -282,6 +290,12 @@ func New(opts ...Option) (*Proxy, error) {
 			log.Printf(
 				"native: %s %s: tool_schema_enum_size truncation %s (loss policy)",
 				nr.RouteKey.Method, nr.RouteKey.Path, verdict,
+			)
+		}
+		if nr.NormalizeAgentContext && nr.Protocol == transcode.NativeResponses {
+			log.Printf(
+				"native: %s %s: named call_id-less agent-context outputs render as user content",
+				nr.RouteKey.Method, nr.RouteKey.Path,
 			)
 		}
 	}

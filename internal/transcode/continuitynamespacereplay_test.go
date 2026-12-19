@@ -102,7 +102,7 @@ func TestContinuityFollowUpDeclaringTheQualifierResolvesTheDeclaredName(t *testi
 
 	// The retained chain carries the qualifier the client sent, whatever the
 	// tool-less exchange had to render.
-	retained, _, ok := resolveContinuityChain(store, "test-map", firstEnvelope.ID)
+	retained, _, ok := resolveContinuityChain(store, handler.continuityMappingKey(""), firstEnvelope.ID)
 	if !ok {
 		t.Fatal("turn 1 chain was not retained")
 	}

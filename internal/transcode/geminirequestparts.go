@@ -19,6 +19,13 @@ import (
 // the id-less functionResponse parts of the same content, by name. A part may
 // convert to nothing when its only content is an approved loss; every such
 // drop has already been recorded.
+// geminiPartHasPayload reports whether a part carries content besides its
+// signature.
+func geminiPartHasPayload(part geminigeneratecontent.Part) bool {
+	return (part.Text != nil && *part.Text != "") || part.InlineData != nil || part.FileData != nil ||
+		part.FunctionCall != nil || part.FunctionResponse != nil
+}
+
 func (d *geminiDecoder) part(
 	path string,
 	role CanonicalRole,
@@ -26,9 +33,23 @@ func (d *geminiDecoder) part(
 	part geminigeneratecontent.Part,
 	idless map[string]int,
 ) ([]CanonicalPart, error) {
+	// A proxy envelope is opaque authenticated state: wherever the proxy put
+	// it on an assistant part, it restores as a reasoning carrier (its sealed
+	// content decides what it is).
 	if part.ThoughtSignature != nil && isReasoningEnvelope(*part.ThoughtSignature) &&
-		part.Thought != nil && *part.Thought && role == CanonicalAssistant {
-		return []CanonicalPart{CanonicalReasoning{Token: *part.ThoughtSignature}}, nil
+		role == CanonicalAssistant {
+		unsigned := part
+		unsigned.ThoughtSignature = nil
+		if !geminiPartHasPayload(unsigned) {
+			return []CanonicalPart{CanonicalReasoning{Token: *part.ThoughtSignature}}, nil
+		}
+		// A part carrying both a payload and an envelope keeps both: the
+		// payload converts normally and the carrier follows it.
+		rest, err := d.part(path, role, content, unsigned, idless)
+		if err != nil {
+			return nil, err
+		}
+		return append(rest, CanonicalReasoning{Token: *part.ThoughtSignature}), nil
 	}
 	if part.ThoughtSignature != nil {
 		if err := d.report.Lose(

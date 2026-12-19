@@ -512,6 +512,7 @@ var defaultTranscodeChatCapabilities = transcode.ChatCapabilities{
 	Float64Bounds:             true,
 	DeveloperRole:             false,
 	ImageInput:                true,
+	ToolResultImages:          true,
 	ParallelToolCalls:         true,
 	ReasoningEffort:           false,
 	ProviderReasoningText:     false,
@@ -534,11 +535,17 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	transcode.FeaturePreviousResponseID:    {},
 	transcode.FeatureReasoningSummary:      {},
 	transcode.FeatureAuthenticatedThinking: {},
-	transcode.FeatureMidConversationSystem: {},
-	transcode.FeatureMultipleSystemTurns:   {},
-	transcode.FeatureResponsesControls:     {},
-	transcode.FeatureAnthropicControls:     {},
-	transcode.FeatureRequestCitations:      {},
+	// A reasoning envelope sealed for another caller is dropped by default so
+	// a zero-config deployment keeps working; deny it for fail-closed
+	// cross-tenant rejection. An unknown envelope version stays strict.
+	transcode.FeatureReasoningPrincipalMismatch:   {},
+	transcode.FeatureResponsesCompactionTrigger:   {},
+	transcode.FeatureResponsesConfigurationUpdate: {},
+	transcode.FeatureMidConversationSystem:        {},
+	transcode.FeatureMultipleSystemTurns:          {},
+	transcode.FeatureResponsesControls:            {},
+	transcode.FeatureAnthropicControls:            {},
+	transcode.FeatureRequestCitations:             {},
 	// Mid-conversation tool changes are ordinary claude-cli 2.x agentic
 	// traffic (tool_addition / tool_removal inside a role:"system" message
 	// under the inline-tools beta). A chat target cannot reproduce availability
@@ -669,14 +676,15 @@ type geminiPresetFlags struct {
 }
 
 type transcodeCLIOptions struct {
-	geminiPresets       geminiPresetFlags
-	nativeTruncateEnums bool
-	lossPolicy          transcode.LossPolicy
-	negatedLosses       map[transcode.Feature]struct{}
-	capabilities        transcode.ChatCapabilities
-	negatedCapabilities map[string]struct{}
-	clientQuery         map[string]struct{}
-	negatedQuery        map[string]struct{}
-	strictDefaults      bool
-	responsesMessages   bool
+	geminiPresets               geminiPresetFlags
+	nativeTruncateEnums         bool
+	nativeNormalizeAgentContext bool
+	lossPolicy                  transcode.LossPolicy
+	negatedLosses               map[transcode.Feature]struct{}
+	capabilities                transcode.ChatCapabilities
+	negatedCapabilities         map[string]struct{}
+	clientQuery                 map[string]struct{}
+	negatedQuery                map[string]struct{}
+	strictDefaults              bool
+	responsesMessages           bool
 }

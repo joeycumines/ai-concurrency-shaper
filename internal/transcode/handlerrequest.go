@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 )
 
 // readRequestBody reads and bounds the client request body.
@@ -46,6 +47,29 @@ func (h *TranscodeHandler) convertRequest(
 	policy := h.cfg.Mapping.LossPolicy
 	mapping := h.cfg.Mapping
 
+	// Extract the client credential once, before conversion: the same value
+	// authenticates the target request and binds reasoning envelopes to the
+	// client that supplied it. The value is held only on the exchange.
+	var inbound Credential
+	if mapping.Auth.ForwardsInbound() {
+		var err error
+		inbound, err = ExtractInboundCredential(r.Header)
+		if err != nil {
+			return nil, nil, err
+		}
+		if inbound.Value == "" {
+			return nil, nil, fmt.Errorf("%w: no inbound credential was supplied", errAuthInboundCredential)
+		}
+	}
+
+	// The principal is the verified identity when the pre-admission gate ran;
+	// otherwise a forwarded inbound credential names the caller, and a
+	// provider-keyed route is one shared trust domain.
+	principal := PrincipalFromContext(r.Context())
+	if principal == "" && mapping.Auth.ForwardsInbound() {
+		principal = "inbound:" + inbound.Value
+	}
+
 	context := &ExchangeContext{
 		IDs:          NewExchangeIDs(),
 		LossPolicy:   policy,
@@ -56,12 +80,27 @@ func (h *TranscodeHandler) convertRequest(
 		// (parsed below with full media-range and q-value semantics — q=0
 		// excludes, malformed ranges are ignored). The response media type
 		// must agree with the resolved intent.
-		StreamIntent:         AcceptIsEventStream(r.Header.Get("Accept")),
-		GeminiSignatures:     h.cfg.GeminiSignatures,
-		GeminiSignatureScope: h.cfg.GeminiSignatureScope,
-		ReasoningCodec:       mapping.ReasoningCodec,
-		ReasoningProvider:    mapping.ReasoningProvider + "/" + string(mapping.UpstreamProtocol),
-		ReasoningAccount:     mapping.ReasoningAccount,
+		StreamIntent:                     AcceptIsEventStream(r.Header.Get("Accept")),
+		GeminiSignatures:                 h.cfg.GeminiSignatures,
+		GeminiSignatureScope:             h.cfg.GeminiSignatureScope,
+		ReasoningCodec:                   h.pinReasoningCodec(),
+		GeminiSignaturePlaceholder:       mapping.GeminiSignaturePlaceholder,
+		ChatReasoningReplay:              mapping.ChatReasoningReplay,
+		AnthropicBlockBinding:            mapping.AnthropicBlockBinding,
+		ResponsesReasoningIDPolicy:       mapping.ResponsesReasoningIDPolicy,
+		ExcludeEncryptedReasoningInclude: mapping.ExcludeEncryptedReasoningInclude,
+		inboundCredential:                inbound,
+		envelopeObserver:                 h.cfg.EnvelopeObserver,
+		transformationObserved:           h.cfg.TransformationObserver,
+		continuationObserved:             h.cfg.ContinuationObserver,
+	}
+	context.continuityMappingKey = h.continuityMappingKey(principal)
+	// The thinking-run cascade repairs Anthropic linkage gaps only.
+	if mapping.UpstreamProtocol == UpstreamMessages {
+		context.AnthropicThinkingCascade = mapping.AnthropicThinkingCascade
+		if context.AnthropicThinkingCascade == "" {
+			context.AnthropicThinkingCascade = "prune-prefix"
+		}
 	}
 
 	// Resolve the client model through the mapping once the decoded request
@@ -95,6 +134,7 @@ func (h *TranscodeHandler) convertRequest(
 			context.RequestedClientModel = clientModel
 			context.UpstreamModel = mappingModel.UpstreamModel
 			context.ModelMaxOutputTokens = mappingModel.MaxOutput
+			resolveExchangeScope(context, mapping, h.accountDomain, principal, mappingModel)
 			return nil
 		}
 		// No profile match. Fall through to ModelMap.Resolve.
@@ -106,6 +146,7 @@ func (h *TranscodeHandler) convertRequest(
 		context.UpstreamModel = mappingModel.UpstreamModel
 		context.ResolvedReasoningTier = mappingModel.ReasoningTier
 		context.ModelMaxOutputTokens = mappingModel.MaxOutput
+		resolveExchangeScope(context, mapping, h.accountDomain, principal, mappingModel)
 		return nil
 	}
 	// A Gemini upstream carries the model in the URL path, so the resolved
@@ -124,6 +165,7 @@ func (h *TranscodeHandler) convertRequest(
 				context.UpstreamModel,
 			)
 		}
+		context.GeminiSignatureScope = h.cfg.GeminiSignatures.ExchangeScope(h.cfg.GeminiSignatureScope, context.reasoningScope())
 		return nil
 	}
 
@@ -172,35 +214,13 @@ func (h *TranscodeHandler) convertRequest(
 			}
 		}
 		// The retained chain must include the reconstructed history, so the
-		// record call in convertResponse stores the post-merge turns.
+		// record call in the response conversion stores the post-merge turns.
 		context.RequestTurns = inheritedTurns(result)
 
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
 			return nil, nil, err
 		}
-		var rendered []byte
-		var report ConversionReport
-		switch mapping.UpstreamProtocol {
-		case UpstreamChatCompletions:
-			rendered, report, err = RenderChatRequest(
-				result.Request,
-				context,
-				h.cfg.Mapping.ChatCapabilities,
-			)
-		case UpstreamResponses:
-			rendered, report, err = RenderResponsesRequest(result.Request, context)
-		case UpstreamMessages:
-			rendered, report, err = RenderMessagesRequest(result.Request, context)
-		case UpstreamGemini:
-			rendered, report, err = RenderGeminiRequest(result.Request, context)
-		case UpstreamInteractions:
-			rendered, report, err = RenderInteractionsRequest(result.Request, context)
-		default:
-			return nil, nil, fmt.Errorf(
-				"unsupported upstream protocol %q for responses client",
-				mapping.UpstreamProtocol,
-			)
-		}
+		rendered, report, err := h.renderUpstream(result.Request, context)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -240,27 +260,7 @@ func (h *TranscodeHandler) convertRequest(
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
 			return nil, nil, err
 		}
-		var rendered []byte
-		var report ConversionReport
-		switch mapping.UpstreamProtocol {
-		case UpstreamResponses:
-			rendered, report, err = RenderResponsesRequest(result.Request, context)
-		case UpstreamChatCompletions:
-			rendered, report, err = RenderChatRequest(
-				result.Request,
-				context,
-				h.cfg.Mapping.ChatCapabilities,
-			)
-		case UpstreamGemini:
-			rendered, report, err = RenderGeminiRequest(result.Request, context)
-		case UpstreamInteractions:
-			rendered, report, err = RenderInteractionsRequest(result.Request, context)
-		default:
-			return nil, nil, fmt.Errorf(
-				"unsupported upstream protocol %q for messages client",
-				mapping.UpstreamProtocol,
-			)
-		}
+		rendered, report, err := h.renderUpstream(result.Request, context)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -303,27 +303,7 @@ func (h *TranscodeHandler) convertRequest(
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
 			return nil, nil, err
 		}
-		var rendered []byte
-		var report ConversionReport
-		switch mapping.UpstreamProtocol {
-		case UpstreamChatCompletions:
-			rendered, report, err = RenderChatRequest(
-				result.Request,
-				context,
-				h.cfg.Mapping.ChatCapabilities,
-			)
-		case UpstreamResponses:
-			rendered, report, err = RenderResponsesRequest(result.Request, context)
-		case UpstreamMessages:
-			rendered, report, err = RenderMessagesRequest(result.Request, context)
-		case UpstreamInteractions:
-			rendered, report, err = RenderInteractionsRequest(result.Request, context)
-		default:
-			return nil, nil, fmt.Errorf(
-				"unsupported upstream protocol %q for gemini client",
-				mapping.UpstreamProtocol,
-			)
-		}
+		rendered, report, err := h.renderUpstream(result.Request, context)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -367,20 +347,7 @@ func (h *TranscodeHandler) convertRequest(
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
 			return nil, nil, err
 		}
-		var rendered []byte
-		var report ConversionReport
-		switch mapping.UpstreamProtocol {
-		case UpstreamChatCompletions:
-			rendered, report, err = RenderChatRequest(result.Request, context, h.cfg.Mapping.ChatCapabilities)
-		case UpstreamResponses:
-			rendered, report, err = RenderResponsesRequest(result.Request, context)
-		case UpstreamMessages:
-			rendered, report, err = RenderMessagesRequest(result.Request, context)
-		case UpstreamGemini:
-			rendered, report, err = RenderGeminiRequest(result.Request, context)
-		default:
-			return nil, nil, fmt.Errorf("unsupported upstream protocol %q for interactions client", mapping.UpstreamProtocol)
-		}
+		rendered, report, err := h.renderUpstream(result.Request, context)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -403,7 +370,7 @@ func (h *TranscodeHandler) continueFrom(previous string, result *DecodeResult, c
 	if h.cfg.Continuity == nil {
 		return false, nil
 	}
-	prior, depth, ok := resolveContinuityChain(h.cfg.Continuity, h.cfg.ContinuityKey, previous)
+	prior, depth, ok := resolveContinuityChain(h.cfg.Continuity, context.continuityMappingKey, previous)
 	if !ok {
 		return false, nil
 	}
@@ -526,27 +493,116 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 		return nil, err
 	}
 
-	// Extract the inbound credential from the CLIENT's original headers when
-	// the policy requires inbound credentials, then strip and re-apply per policy.
-	var inbound Credential
-	if h.cfg.Mapping.Auth.Inbound && h.cfg.Mapping.Auth.Mode != AuthNone {
-		var err error
-		inbound, err = ExtractInboundCredential(r.Header)
-		if err != nil {
-			return nil, err
-		}
-	}
+	// The inbound credential was extracted once, before conversion, so the
+	// reasoning scope binding and the target request authenticate the same
+	// bytes. ApplyTargetAuthentication strips and re-applies per policy.
 	if err := ApplyTargetAuthentication(
 		r.Context(),
 		outReq,
 		h.cfg.Mapping.UpstreamProtocol,
 		h.cfg.Mapping.Auth,
-		inbound,
+		context.inboundCredential,
 	); err != nil {
 		return nil, err
 	}
+	// Authentication strips Anthropic-Beta before this point, so the merge
+	// combines the exchange-required members with any a later stage set --
+	// it never forwards the client's own betas, which the auth policy removed.
+	mergeAnthropicBetas(outReq.Header, context.UpstreamAnthropicBetas)
 
 	return outReq, nil
+}
+
+// pinReasoningCodec pins the fleet-wide keyring's current snapshot once per
+// request, so request decoding, response conversion, and streaming seals all
+// use one consistent key set even when a reload lands mid-request.
+func (h *TranscodeHandler) pinReasoningCodec() *ReasoningCodec {
+	mapping := h.cfg.Mapping
+	if mapping.ReasoningKeyring != nil {
+		if codec := mapping.ReasoningKeyring.Codec(mapping.ReasoningProviderKey); codec != nil {
+			return codec
+		}
+	}
+	return mapping.ReasoningCodec
+}
+
+// continuityMappingKey is the previous_response_id store key prefix for one
+// caller: the provider mapping key plus the principal/account digest.
+func (h *TranscodeHandler) continuityMappingKey(principal string) string {
+	if h.cfg.Continuity == nil {
+		return h.cfg.ContinuityKey
+	}
+	return h.cfg.ContinuityKey + "\x00" + h.cfg.Continuity.ScopeDigest(principal, h.accountDomain)
+}
+
+// renderUpstream renders the canonical request for the configured upstream
+// dialect. It is the one renderer switch, so a continuation hop re-renders
+// exactly what the first hop rendered.
+func (h *TranscodeHandler) renderUpstream(request CanonicalRequest, context *ExchangeContext) ([]byte, ConversionReport, error) {
+	if context != nil {
+		// A continuation hop re-renders this request with the next token.
+		context.CanonicalRequest = &request
+		context.ContinuationDialect = string(h.cfg.Mapping.UpstreamProtocol)
+	}
+	switch h.cfg.Mapping.UpstreamProtocol {
+	case UpstreamChatCompletions:
+		return RenderChatRequest(request, context, h.cfg.Mapping.ChatCapabilities)
+	case UpstreamResponses:
+		return RenderResponsesRequest(request, context)
+	case UpstreamMessages:
+		return RenderMessagesRequest(request, context)
+	case UpstreamGemini:
+		return RenderGeminiRequest(request, context)
+	case UpstreamInteractions:
+		return RenderInteractionsRequest(request, context)
+	default:
+		return nil, ConversionReport{}, fmt.Errorf("unknown upstream protocol %q", h.cfg.Mapping.UpstreamProtocol)
+	}
+}
+
+// resolveExchangeScope fills the single canonical scope every scoped store
+// shares: the caller, the upstream account, and the target's compatibility.
+func resolveExchangeScope(context *ExchangeContext, mapping Mapping, accountDomain, principal string, model ModelMapping) {
+	context.ResolvedReasoningGroup = firstNonEmpty(model.ReasoningGroup, mapping.ReasoningGroup)
+	context.ReasoningExchangeScope = ExchangeScopeFor(
+		principal,
+		accountDomain,
+		mapping.UpstreamProtocol,
+		context.UpstreamModel,
+		context.ResolvedReasoningGroup,
+	)
+}
+
+// mergeAnthropicBetas merges members into every existing Anthropic-Beta value,
+// splitting on commas and deduplicating while preserving first occurrence. It
+// runs after authentication stripped the client's header, so the members it
+// preserves are those set by the exchange or a later stage.
+func mergeAnthropicBetas(header http.Header, betas []string) {
+	if len(betas) == 0 || header == nil {
+		return
+	}
+	seen := make(map[string]bool)
+	var merged []string
+	add := func(raw string) {
+		for member := range strings.SplitSeq(raw, ",") {
+			member = strings.TrimSpace(member)
+			if member == "" || seen[member] {
+				continue
+			}
+			seen[member] = true
+			merged = append(merged, member)
+		}
+	}
+	for _, value := range header.Values("Anthropic-Beta") {
+		add(value)
+	}
+	for _, beta := range betas {
+		add(beta)
+	}
+	header.Del("Anthropic-Beta")
+	if len(merged) > 0 {
+		header.Set("Anthropic-Beta", strings.Join(merged, ","))
+	}
 }
 
 // checkDecodedRequestSize rejects decoded requests that amplify beyond the

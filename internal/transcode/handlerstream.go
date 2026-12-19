@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -43,8 +44,36 @@ func (h *TranscodeHandler) streamResponse(
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(resp.StatusCode)
 
+	// A Gemini upstream can ask for more hops: the reader switches bodies so the
+	// converter sees one continuous stream.
+	body := io.ReadCloser(resp.Body)
+	if handle := context.streamContinuation; handle != nil {
+		hops := 0
+		if h.cfg.Mapping.AutoContinue {
+			maxHops := MaxContinuations(h.cfg.Mapping.MaxContinuations)
+			handle.auto = func(string) bool {
+				if hops >= maxHops {
+					context.noteContinuationHop("hop_limit")
+					return false
+				}
+				if r.Context().Err() != nil {
+					context.noteContinuationHop("client_canceled")
+					return false
+				}
+				hops++
+				return true
+			}
+		}
+		body = &continuationReader{current: resp.Body, next: func() (io.ReadCloser, error) {
+			if !handle.hopPending() {
+				return nil, nil
+			}
+			return h.openContinuationHop(r, context, handle.takePending())
+		}}
+	}
+
 	reader := newConvertingReaderWithLimits(NewSSEReaderWithLimits(
-		resp.Body,
+		body,
 		h.cfg.BodyLimits.SSELineBytes,
 		h.cfg.BodyLimits.SSEFrameBytes,
 	), converter,
@@ -56,7 +85,7 @@ func (h *TranscodeHandler) streamResponse(
 	if h.cfg.Mapping.ClientProtocol == ClientMessages {
 		pingInterval = h.cfg.Mapping.AnthropicPingInterval
 	}
-	observation := runTranslatedStream(r.Context(), w, resp.Body, reader, pingInterval)
+	observation := runTranslatedStream(r.Context(), w, body, reader, pingInterval)
 
 	// DownstreamComplete reflects the actual write state, not the
 	// classification bucket: a converted upstream error frame whose
@@ -118,7 +147,24 @@ func (h *TranscodeHandler) streamResponse(
 		outcome.Provenance = ProvenanceUpstreamHTTP
 		outcome.DownstreamComplete = downstreamComplete
 	}
+	if context.LaterHopStatus.Set {
+		// A later hop's own failure classifies the exchange.
+		outcome.UpstreamAttempted = true
+		outcome.UpstreamStatus = context.LaterHopStatus
+		outcome.UpstreamFailure = true
+		if context.LaterHopRetryAfter.Set {
+			outcome.RetryAfter = context.LaterHopRetryAfter
+		}
+	}
 	h.recordOutcome(r, outcome)
+	// Thought signatures accepted by the stream commit only on success: a
+	// truncated, aborted, or failed stream never retains a signature the
+	// client did not receive.
+	if classification == streamOutcomeSuccess {
+		flushPendingSignatures(context)
+	} else {
+		discardPendingSignatures(context)
+	}
 	// The streamed classification ran: the diagnostic record may now report
 	// StreamOutcome (its zero value is a success, so an exchange that never
 	// reached this point must not claim one).
@@ -137,18 +183,57 @@ func (h *TranscodeHandler) streamResponse(
 			if id, turns, depth, omitted, ok := src.continuityTurns(context.RequestTurns, context.RequestDepth); ok {
 				if omitted > 0 {
 					h.logRequestError(r, fmt.Errorf(
-						"[%s] continuity retained history omitted %d tool call(s) whose arguments are not a JSON object; a follow-up previous_response_id replays without them",
+						"[%s] continuity retained history omitted %d item(s) that cannot be replayed; a follow-up previous_response_id replays without them",
 						ProvenanceLocalResponseConversionError, omitted,
 					))
 				}
 				store := context.storagePreference()
 				storeFalse := store != nil && !*store
-				if dropped := h.cfg.Continuity.RecordEvicted(h.cfg.ContinuityKey, id, turns, depth, storeFalse); dropped > 0 {
+				if dropped := h.cfg.Continuity.RecordEvicted(context.continuityMappingKey, id, turns, depth, storeFalse); dropped > 0 {
 					h.logRequestError(r, fmt.Errorf("[local_response_conversion_error] continuity store evicted %d chain(s) at capacity/TTL bound", dropped))
 				}
 			}
 		}
 	}
+}
+
+// openContinuationHop dials the next continuation hop and returns its body.
+func (h *TranscodeHandler) openContinuationHop(r *http.Request, context *ExchangeContext, token string) (io.ReadCloser, error) {
+	request := *context.CanonicalRequest
+	request.ContinuationToken = token
+	body, _, err := h.renderUpstream(request, context)
+	if err != nil {
+		return nil, err
+	}
+	outReq, err := h.buildUpstreamRequest(r, body, context)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := h.roundTrip(outReq)
+	receivedAt := time.Now()
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+		context.noteContinuationHop("upstream_error")
+		return nil, err
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		resp.Body.Close()
+		context.noteContinuationHop("upstream_error")
+		// The later hop's status and hold signal are the exchange's
+		// definitive observed outcome.
+		context.LaterHopStatus = Optional[int]{Value: resp.StatusCode, Set: true}
+		if resp.Header.Get("Retry-After") != "" {
+			context.LaterHopRetryAfter = Optional[time.Duration]{
+				Value: circuitbreaker.ParseRetryAfter(resp.Header, receivedAt, time.Now()),
+				Set:   true,
+			}
+		}
+		return nil, fmt.Errorf("continuation hop upstream status %d", resp.StatusCode)
+	}
+	context.noteContinuationHop("completed")
+	return resp.Body, nil
 }
 
 // newFrameConverter builds the direction-specific stream converter.
@@ -166,6 +251,9 @@ func (h *TranscodeHandler) newFrameConverter(
 	createdAt := nowUnix()
 	model := context.RequestedClientModel
 
+	// Continuation handles travel from the Gemini upstream state to the client
+	// sink through this shared handle.
+	continuation := &continuationHandle{}
 	// An Interactions client is a Gemini client that spells its chunks another
 	// way.
 	geminiClient := func() *geminiStreamClientState {
@@ -173,13 +261,23 @@ func (h *TranscodeHandler) newFrameConverter(
 		if client == ClientInteractions {
 			state.interactions = newInteractionsEncoder(responseID, model)
 		}
+		continuation.deliver = func(token string) error {
+			state.continuationToken = token
+			return nil
+		}
 		return state
 	}
 	google := client == ClientGemini || client == ClientInteractions
+	if upstream == UpstreamGemini {
+		// The same handle feeds the hop reader and the client terminal.
+		context.streamContinuation = continuation
+	}
 	geminiItems := func(echo *ResponsesRequestEcho) *geminiResponsesStreamState {
-		return newGeminiResponsesStreamState(
+		state := newGeminiResponsesStreamState(
 			context, h.cfg.Mapping.LossPolicy, h.cfg.Mapping.ChatCapabilities, responseID, model, createdAt, echo,
 		)
+		state.continuation = continuation
+		return state
 	}
 	sink := func() responsesSink {
 		switch {
@@ -261,6 +359,7 @@ func (h *TranscodeHandler) newFrameConverter(
 			createdAt,
 			context.OriginalResponsesRequest,
 		)
+		state.continuation = continuation
 		return newGeminiToResponsesConverter(state), nil
 
 	case client == ClientMessages && upstream == UpstreamGemini:
@@ -273,6 +372,7 @@ func (h *TranscodeHandler) newFrameConverter(
 			createdAt,
 			nil, // Responses envelope is internal to the composition
 		)
+		gemini.continuation = continuation
 		anthropic := newAnthropicResponsesStreamState(
 			context,
 			h.cfg.Mapping.LossPolicy,

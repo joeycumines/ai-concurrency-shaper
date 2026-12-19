@@ -137,6 +137,7 @@ func DecodeMessagesRequest(
 		}
 	}
 	deferNoted := false
+	eagerNoted := false
 	noteToolHints := func(tool anthropicmessages.Tool) error {
 		if tool.CacheControl != nil {
 			if err := noteCacheControl(); err != nil {
@@ -149,6 +150,16 @@ func DecodeMessagesRequest(
 				FeatureAnthropicControls,
 				"tools[].defer_loading",
 				"deferred tool loading needs Anthropic server-side tool search; deferred tools are sent eagerly",
+			); err != nil {
+				return err
+			}
+		}
+		if tool.EagerInputStreaming != nil && *tool.EagerInputStreaming && !eagerNoted {
+			eagerNoted = true
+			if err := result.Report.Note(
+				FeatureAnthropicControls,
+				"tools[].eager_input_streaming",
+				"fine-grained tool input streaming has no representation in the target; the tool is sent without it",
 			); err != nil {
 				return err
 			}
@@ -287,6 +298,11 @@ func DecodeMessagesRequest(
 					"messages thinking type between_tools cannot carry display (it accepts no other field)",
 				)
 			}
+		}
+		if envelope.Thinking.BlockBinding != nil {
+			// The wire union already restricts block_binding to the enabled and
+			// adaptive arms.
+			thinking.BlockBinding = envelope.Thinking.BlockBinding.PrefixMismatchBehavior
 		}
 		// budget_tokens belongs to the enabled arm alone; accepting it on
 		// another arm would silently tolerate a contradictory union member.
@@ -524,6 +540,20 @@ func anthropicContentToCanonical(
 				artifacts.AnthropicThinkingBlocks,
 				raw,
 			)
+
+		case AnthropicContentBlockTypeCompaction:
+			// A compaction block the proxy sealed carries its envelope in the
+			// signature; a native (non-proxy) one is a vendor artifact that
+			// only a Messages target could carry.
+			if block.Signature != nil && isReasoningEnvelope(*block.Signature) {
+				parts = append(parts, CanonicalReasoning{Token: *block.Signature})
+				continue
+			}
+			raw, err := json.Marshal(block)
+			if err != nil {
+				return nil, fmt.Errorf("content block %d: %w", i, err)
+			}
+			artifacts.AnthropicThinkingBlocks = append(artifacts.AnthropicThinkingBlocks, raw)
 
 		case AnthropicContentBlockTypeMCPToolUse:
 			// MCP tools are client-side tools under a server spelling:

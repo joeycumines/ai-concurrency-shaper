@@ -18,11 +18,14 @@ type geminiStreamClientState struct {
 	// upstream is the protocol whose stream produced the events. Every
 	// event derives from upstream bytes, so a bound violation here is an
 	// upstream fault and is typed as that upstream's wire error.
-	upstream   UpstreamProtocol
-	policy     LossPolicy
-	report     ConversionReport
-	responseID string
-	model      string
+	upstream UpstreamProtocol
+	policy   LossPolicy
+	report   ConversionReport
+	// continuationToken is the upstream continuation handle, emitted on the
+	// terminal chunk (or the Interactions terminal).
+	continuationToken string
+	responseID        string
+	model             string
 
 	fsm          *responsesStreamFSM
 	budget       streamBudget
@@ -286,6 +289,9 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 			if (item.EncryptedContent != "" || len(item.Content) > 0) && !s.ctx.sealsReasoning() {
 				return nil, s.loseReasoning(item)
 			}
+		case *ResponsesCompactionOutputItem:
+			// The compaction artifact is opaque: it is sealed at done, or
+			// recorded as a named loss.
 		}
 		return nil, nil
 	case ResponseOutputItemDoneEvent:
@@ -308,9 +314,27 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 			// state, not model output; the non-streaming render records it
 			// under the same policy-gated loss rather than dropping it.
 			return nil, s.loseFunctionCallOutput()
+		case *ResponsesCompactionOutputItem:
+			raw, err := json.Marshal(item)
+			if err != nil {
+				return nil, err
+			}
+			token, ok := s.ctx.sealReasoning(reasoningResponsesCompaction, raw)
+			if !ok {
+				return nil, s.report.Lose(s.policy, FeatureAuthenticatedThinking, "output[].compaction",
+					"the provider's compaction item cannot be reproduced for this client")
+			}
+			if err := s.budget.addSemanticBytes(int64(len(token))); err != nil {
+				return nil, s.wireError(err)
+			}
+			s.sentPart = true
+			return []geminiResponse{s.chunk([]geminiPart{geminiEnvelopePart(token)}, "", nil)}, nil
 		}
 		return nil, nil
 	case ResponseCompletedEvent:
+		if err := noteUpstreamTransformations(s.ctx, &s.report, TransformationDialectResponses, "response.completed.input_transformations", value.Response.InputTransformations); err != nil {
+			return nil, err
+		}
 		return s.terminalChunk(value.Response, "completed")
 	case ResponseIncompleteEvent:
 		return s.terminalChunk(value.Response, "incomplete")
@@ -498,17 +522,28 @@ func (s *geminiStreamClientState) terminalChunk(response ResponseEnvelope, statu
 	}
 	s.sawTerminal = true
 	s.output = response.Output
-	return []geminiResponse{s.chunk(parts, finish, usage)}, nil
+	chunk := s.chunk(parts, finish, usage)
+	if s.continuationToken != "" && len(chunk.Candidates) > 0 {
+		token := s.continuationToken
+		chunk.Candidates[0].ContinuationToken = &token
+	}
+	if s.interactions != nil {
+		s.interactions.setContinuation(s.continuationToken)
+	}
+	return []geminiResponse{chunk}, nil
 }
 
 // chunk assembles one stream chunk around the response identity.
 func (s *geminiStreamClientState) chunk(parts []geminiPart, finish string, usage *geminiUsage) geminiResponse {
+	if parts == nil {
+		// The SDK contract requires an array: the real Gemini CLI crashes on
+		// both a null parts member and an absent content object (TypeError on
+		// content.parts.length).
+		parts = []geminiPart{}
+	}
+	candidate := geminiCandidate{Content: geminiContent{Role: "model", Parts: parts}, FinishReason: finish, Index: 0}
 	return geminiResponse{
-		Candidates: []geminiCandidate{{
-			Content:      geminiContent{Role: "model", Parts: parts},
-			FinishReason: finish,
-			Index:        0,
-		}},
+		Candidates:    []geminiCandidate{candidate},
 		UsageMetadata: usage,
 		ModelVersion:  s.model,
 		ResponseID:    s.responseID,

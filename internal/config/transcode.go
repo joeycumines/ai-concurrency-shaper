@@ -17,7 +17,6 @@ package config
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -226,14 +225,43 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	if p.TranscodeAnthropicPing < 0 {
 		return fmt.Errorf("-transcode-anthropic-ping-interval must not be negative (got %s)", p.TranscodeAnthropicPing)
 	}
-	reasoningCodec, err := loadReasoningCodec(p.TranscodeEnvelopeKeys)
-	if err != nil {
-		return err
-	}
 	// Reasoning belongs to the credential source that produced it. A source
-	// specification can contain private helper arguments; the codec binds this
-	// identity without exposing it in the envelope.
-	reasoningAccount := p.AuthSource + "|" + p.TranscodeAuthSource
+	// specification can contain private helper arguments; the account axis
+	// hashes the specification rather than any resolved credential value, so
+	// it never retains a secret.
+	reasoningAccountSource := p.AuthSource + "|" + p.TranscodeAuthSource
+	switch p.TranscodeResponsesReasoningIDPolicy {
+	case "", "preserve", "omit":
+	default:
+		return fmt.Errorf("-transcode-responses-reasoning-id-policy: want preserve or omit, got %q", p.TranscodeResponsesReasoningIDPolicy)
+	}
+	switch p.TranscodeChatReasoningReplay {
+	case "", "off", "reasoning_content", "reasoning", "reasoning_details", "google_extra_content":
+	default:
+		return fmt.Errorf("-transcode-chat-reasoning-replay: want off, reasoning_content, reasoning, reasoning_details, or google_extra_content, got %q", p.TranscodeChatReasoningReplay)
+	}
+	if p.TranscodeGeminiMaxContinuations < 0 {
+		return fmt.Errorf("-transcode-gemini-max-continuations must be nonnegative, got %d", p.TranscodeGeminiMaxContinuations)
+	}
+	if _, err := transcode.ResolveGeminiSignaturePlaceholder(p.TranscodeGeminiSignaturePlaceholder); err != nil {
+		return fmt.Errorf("-transcode-gemini-signature-placeholder: %w", err)
+	}
+	switch p.TranscodeAnthropicThinkingCascade {
+	case "", "prune-prefix", "drop-all", "none":
+	default:
+		return fmt.Errorf("-transcode-anthropic-thinking-cascade: want prune-prefix, drop-all, or none, got %q", p.TranscodeAnthropicThinkingCascade)
+	}
+	switch p.TranscodeAnthropicBlockBinding {
+	case "", "off", "error", "drop_block":
+	default:
+		return fmt.Errorf("-transcode-anthropic-thinking-block-binding: want off, error, or drop_block, got %q", p.TranscodeAnthropicBlockBinding)
+	}
+	if p.TranscodeReasoningGroup != "" && !transcode.ValidReasoningGroup(p.TranscodeReasoningGroup) {
+		return fmt.Errorf("-transcode-reasoning-group: want 1-128 chars of [A-Za-z0-9._-], got %q", p.TranscodeReasoningGroup)
+	}
+	if p.TranscodeEnvelopeAccountDomain != "" && !transcode.ValidAccountDomain(p.TranscodeEnvelopeAccountDomain) {
+		return fmt.Errorf("-transcode-envelope-account-domain: want 1-256 chars of [A-Za-z0-9._:/-], got %q", p.TranscodeEnvelopeAccountDomain)
+	}
 	if err := validateMBFlag("-transcode-max-request-mb", p.TranscodeMaxRequestMB, 20); err != nil {
 		return err
 	}
@@ -245,6 +273,12 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	}
 	if p.TranscodeContinuityTTL < 0 {
 		return fmt.Errorf("-transcode-continuity-ttl must be nonnegative, got %s", p.TranscodeContinuityTTL)
+	}
+	if p.TranscodeSignatureMaxBytes < 0 {
+		return fmt.Errorf("-transcode-gemini-signature-max-bytes must be nonnegative, got %d", p.TranscodeSignatureMaxBytes)
+	}
+	if p.TranscodeSignatureMaxEntry < 0 {
+		return fmt.Errorf("-transcode-gemini-signature-max-entry-bytes must be nonnegative, got %d", p.TranscodeSignatureMaxEntry)
 	}
 	if p.TranscodeSignatureCap < 0 {
 		return fmt.Errorf("-transcode-gemini-signature-capacity must be nonnegative, got %d", p.TranscodeSignatureCap)
@@ -355,15 +389,16 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	}
 
 	opts := transcodeCLIOptions{
-		nativeTruncateEnums: p.NativeTruncateEnums,
-		lossPolicy:          transcode.LossPolicy{Allowed: allowedLosses},
-		negatedLosses:       negatedLosses,
-		capabilities:        chatCaps,
-		negatedCapabilities: negatedCaps,
-		clientQuery:         allowedQuery,
-		negatedQuery:        negatedQuery,
-		strictDefaults:      p.TranscodeStrictDefaults,
-		responsesMessages:   p.TranscodeResponsesMessages,
+		nativeTruncateEnums:         p.NativeTruncateEnums,
+		nativeNormalizeAgentContext: p.NativeNormalizeAgentContext,
+		lossPolicy:                  transcode.LossPolicy{Allowed: allowedLosses},
+		negatedLosses:               negatedLosses,
+		capabilities:                chatCaps,
+		negatedCapabilities:         negatedCaps,
+		clientQuery:                 allowedQuery,
+		negatedQuery:                negatedQuery,
+		strictDefaults:              p.TranscodeStrictDefaults,
+		responsesMessages:           p.TranscodeResponsesMessages,
 		geminiPresets: geminiPresetFlags{
 			GeminiChat:      p.TranscodeGeminiChat,
 			GeminiResponses: p.TranscodeGeminiResponses,
@@ -466,9 +501,21 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 			mappings[i].BodyLimits.SuccessfulResponseBytes = p.TranscodeMaxResponseMB << 20
 		}
 		mappings[i].FlowLogDir = p.TranscodeFlowLogDir
-		mappings[i].Mapping.ReasoningCodec = reasoningCodec
-		mappings[i].Mapping.ReasoningProvider = effectiveName(p)
-		mappings[i].Mapping.ReasoningAccount = reasoningAccount
+		mappings[i].Mapping.ReasoningGroup = p.TranscodeReasoningGroup
+		resolvedPlaceholder, err := transcode.ResolveGeminiSignaturePlaceholder(p.TranscodeGeminiSignaturePlaceholder)
+		if err != nil {
+			return fmt.Errorf("-transcode-gemini-signature-placeholder: %w", err)
+		}
+		mappings[i].Mapping.GeminiSignaturePlaceholder = resolvedPlaceholder
+		mappings[i].Mapping.ChatReasoningReplay = p.TranscodeChatReasoningReplay
+		mappings[i].Mapping.AutoContinue = p.TranscodeGeminiAutoContinue
+		mappings[i].Mapping.MaxContinuations = p.TranscodeGeminiMaxContinuations
+		mappings[i].Mapping.AnthropicBlockBinding = p.TranscodeAnthropicBlockBinding
+		mappings[i].Mapping.AnthropicThinkingCascade = p.TranscodeAnthropicThinkingCascade
+		mappings[i].Mapping.ResponsesReasoningIDPolicy = p.TranscodeResponsesReasoningIDPolicy
+		mappings[i].Mapping.ExcludeEncryptedReasoningInclude = !p.TranscodeResponsesIncludeEncryptedReasoning
+		mappings[i].Mapping.ReasoningAccountDomain = p.TranscodeEnvelopeAccountDomain
+		mappings[i].Mapping.ReasoningAccountSourceSpec = reasoningAccountSource
 		if mappings[i].ClientProtocol == transcode.ClientMessages {
 			mappings[i].Mapping.AnthropicPingInterval = p.TranscodeAnthropicPing
 		}
@@ -492,8 +539,10 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		if mappings[i].UpstreamProtocol == transcode.UpstreamGemini {
 			if p.geminiSignatureStore == nil {
 				p.geminiSignatureStore = transcode.NewGeminiSignatureStore(transcode.GeminiSignatureConfig{
-					Capacity: p.TranscodeSignatureCap,
-					TTL:      p.TranscodeSignatureTTL,
+					Capacity:      p.TranscodeSignatureCap,
+					TTL:           p.TranscodeSignatureTTL,
+					MaxTotalBytes: p.TranscodeSignatureMaxBytes,
+					MaxEntryBytes: p.TranscodeSignatureMaxEntry,
 				})
 				log.Printf(
 					"transcode: gemini signature store enabled (capacity %d, ttl %s)",
@@ -646,6 +695,9 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		// strict-defaults withdrawal all apply), so -native-truncate-enums
 		// can never narrow a schema the operator's policy refuses.
 		nativeRoutes[i].TruncateEnums = opts.nativeTruncateEnums
+		// Agent-context normalization is a lossless Note rewrite, so it needs
+		// no loss-policy gate; the provider flag alone opts the route in.
+		nativeRoutes[i].NormalizeAgentContext = opts.nativeNormalizeAgentContext
 		nativeRoutes[i].LossPolicy = mergedLossPolicy(opts.lossPolicy, opts.negatedLosses, opts.strictDefaults)
 		if err := nativeRoutes[i].Validate(); err != nil {
 			return fmt.Errorf("native route %s %s: %w",
@@ -660,36 +712,3 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	}
 	return nil
 }
-
-// loadReasoningCodec reads the envelope keys. No key means no envelopes.
-func loadReasoningCodec(sources []string) (*transcode.ReasoningCodec, error) {
-	if len(sources) == 0 {
-		return nil, nil
-	}
-	var keys [][]byte
-	for _, raw := range sources {
-		kind, arg, ok := strings.Cut(raw, ":")
-		var source auth.SecretSource
-		switch {
-		case ok && kind == "env" && validEnvVarName(arg):
-			source = auth.NewEnvSecretSource(arg)
-		case ok && kind == "file" && arg != "":
-			source = auth.NewFileSecretSource(arg)
-		default:
-			return nil, errors.New("-transcode-envelope-key: want env:VAR or file:PATH")
-		}
-		secret, err := source.Secret(context.Background())
-		if err != nil {
-			return nil, fmt.Errorf("-transcode-envelope-key %s: %w", raw, err)
-		}
-		key := strings.TrimSpace(secret)
-		if len(key) < minEnvelopeKeyBytes {
-			return nil, fmt.Errorf("-transcode-envelope-key %s: the key must be at least %d bytes", raw, minEnvelopeKeyBytes)
-		}
-		keys = append(keys, []byte(key))
-	}
-	return transcode.NewReasoningCodec(keys...)
-}
-
-// minEnvelopeKeyBytes is the security level of the envelope's MAC.
-const minEnvelopeKeyBytes = 32

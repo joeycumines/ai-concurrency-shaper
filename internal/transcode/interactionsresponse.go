@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminiinteractions"
 )
@@ -18,7 +19,8 @@ func interactionsTerminal(v geminiinteractions.Interaction) (CanonicalResponseSt
 	switch v.Status {
 	case "completed", "requires_action":
 		return CanonicalResponseCompleted, nil
-	case "incomplete", "budget_exceeded", "requires_continuation":
+	case "incomplete", "budget_exceeded", "requires_continuation", "too_many_tool_calls":
+		// A continuation-shaped terminal: the upstream wants another hop.
 		return CanonicalResponseIncomplete, nil
 	case "failed", "cancelled":
 		return CanonicalResponseFailed, nil
@@ -53,6 +55,12 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	if out.Status, err = interactionsTerminal(v); err != nil {
 		return CanonicalResponse{}, report, err
 	}
+	// The continuation handle is opaque upstream state, forwarded only to a
+	// client of the family that issued it (the renderers decide).
+	var continuation string
+	if len(v.ContinuationToken) > 0 && json.Unmarshal(v.ContinuationToken, &continuation) == nil {
+		out.ContinuationToken = continuation
+	}
 	var message *CanonicalMessageItem
 	say := func(part CanonicalPart) {
 		if message == nil {
@@ -64,6 +72,45 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	out.Stop.Reason = CanonicalStopEndTurn
 	for i, step := range v.Steps {
 		path := fmt.Sprintf("steps[%d]", i)
+		// A signature attached to a content part is a provider artifact the
+		// client dialect cannot reproduce: record it instead of dropping it.
+		for _, signature := range []*string{contentSignature(step.Content), contentSignature(step.Summary)} {
+			if signature == nil || *signature == "" {
+				continue
+			}
+			if err := report.Lose(context.lossPolicy(), FeatureGeminiResponseThoughtSignature, path,
+				"a signature on a content part cannot be reproduced for this client"); err != nil {
+				return CanonicalResponse{}, report, err
+			}
+		}
+		// A signature on a call or result step is carried as its own replay
+		// unit anchored by step type and id; a thought step is sealed whole.
+		if step.Type != "thought" && step.Signature != "" {
+			identity := step.ID
+			if identity == "" {
+				identity = step.CallID
+			}
+			artifact, err := json.Marshal(map[string]any{
+				"step_type": step.Type, "step_id": identity, "signature": step.Signature,
+			})
+			if err != nil {
+				return CanonicalResponse{}, report, err
+			}
+			token, ok := context.sealReasoning(reasoningInteractionsStepSignature, artifact)
+			if !ok {
+				if err := report.Lose(context.lossPolicy(), FeatureGeminiThoughtSignature, path,
+					"a step signature cannot be reproduced for this client"); err != nil {
+					return CanonicalResponse{}, report, err
+				}
+			} else {
+				item, err := canonicalSealedReasoning(context.IDs, token)
+				if err != nil {
+					return CanonicalResponse{}, report, err
+				}
+				message = nil
+				out.Items = append(out.Items, item)
+			}
+		}
 		switch step.Type {
 		case "user_input":
 			// A stored interaction repeats its input; it is not the reply.
@@ -125,7 +172,37 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 			out.Items = append(out.Items, &CanonicalFunctionCallItem{CallID: step.ID, Name: name, Namespace: namespace, Arguments: arguments})
 			out.Stop.Reason = CanonicalStopToolUse
 		default:
+			// A built-in provider step is sealed whole so an Interactions target
+			// can re-insert it at its position; a visible string result maps to
+			// the client's text under an observability Note.
+			if visible := providerStepText(step); visible != "" {
+				if message == nil {
+					message = &CanonicalMessageItem{Role: CanonicalAssistant}
+					out.Items = append(out.Items, message)
+				}
+				message.Parts = append(message.Parts, CanonicalText{Text: visible})
+				if err := report.Note(FeatureGeminiProviderTools, path,
+					"the provider step's visible result text is mapped to client text"); err != nil {
+					return CanonicalResponse{}, report, err
+				}
+			}
 			message = nil
+			raw := step.Raw
+			if len(raw) == 0 {
+				var err error
+				raw, err = json.Marshal(step)
+				if err != nil {
+					return CanonicalResponse{}, report, err
+				}
+			}
+			if token, ok := context.sealReasoning(reasoningInteractionProviderStep, raw); ok {
+				item, err := canonicalSealedReasoning(context.IDs, token)
+				if err != nil {
+					return CanonicalResponse{}, report, err
+				}
+				out.Items = append(out.Items, item)
+				continue
+			}
 			if err := report.Lose(context.lossPolicy(), FeatureGeminiProviderTools, path,
 				"a step of a provider-executed tool cannot be reproduced for this client"); err != nil {
 				return CanonicalResponse{}, report, err
@@ -252,6 +329,9 @@ func RenderInteractionsResponse(response CanonicalResponse, context *ExchangeCon
 	}
 	out.Status = interactionsStatus(finish, out.Steps)
 	out.Usage = renderInteractionsUsage(usage)
+	if response.ContinuationToken != "" {
+		out.ContinuationToken = geminiinteractions.Raw(strconv.Quote(response.ContinuationToken))
+	}
 	body, err := json.Marshal(out)
 	return body, report, err
 }
@@ -310,4 +390,24 @@ func renderInteractionsUsage(u *geminiUsage) *geminiinteractions.Usage {
 		TotalInputTokens: u.PromptTokenCount, TotalCachedTokens: u.CachedContentTokenCount, TotalOutputTokens: u.CandidatesTokenCount,
 		TotalThoughtTokens: u.ThoughtsTokenCount, TotalTokens: u.TotalTokenCount,
 	}
+}
+
+// contentSignature returns the first per-content signature, if any.
+func contentSignature(contents []geminiinteractions.Content) *string {
+	for _, content := range contents {
+		if content.Signature != nil {
+			return content.Signature
+		}
+	}
+	return nil
+}
+
+// providerStepText returns a provider step's visible result text: a string
+// result, or nothing when the provider's shape is opaque.
+func providerStepText(step geminiinteractions.Step) string {
+	var text string
+	if len(step.Result) > 0 && json.Unmarshal(step.Result, &text) == nil {
+		return text
+	}
+	return ""
 }

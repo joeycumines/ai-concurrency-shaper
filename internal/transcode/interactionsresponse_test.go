@@ -25,7 +25,10 @@ func TestInteractionsMediaThoughtRequiresPreservationOrLoss(t *testing.T) {
 				{"unsigned with envelopes", codec, "", "iVBORw0KGgo=", false},
 				{"signed without envelopes", nil, "c2ln", "iVBORw0KGgo=", false},
 				{"signed with envelopes", codec, "c2ln", "iVBORw0KGgo=", true},
-				{"oversized signed artifact", codec, strings.Repeat("QUFB", maxReasoningArtifactBytes/8), strings.Repeat("QUFB", maxReasoningArtifactBytes/8), false},
+				// The bound applies to decoded field payloads: an opaque base64 string
+				// unpacks to three quarters of its length, so the source must be
+				// comfortably larger for the artifact to exceed it.
+				{"oversized signed artifact", codec, strings.Repeat("QUFB", DefaultMaxEnvelopeArtifactBytes/4), strings.Repeat("QUFB", DefaultMaxEnvelopeArtifactBytes/4), false},
 			} {
 				summary := arr{obj{"type": "image", "mime_type": "image/png", "data": tc.media}}
 				doc := encodeInteraction(r, "completed")
@@ -44,7 +47,7 @@ func TestInteractionsMediaThoughtRequiresPreservationOrLoss(t *testing.T) {
 								if !allowLoss {
 									delete(m.LossPolicy.Allowed, FeatureProviderReasoningText)
 								}
-							})
+							}, BodyLimits{SSELineBytes: 2 << 20, SSEFrameBytes: 2 << 20})
 							got := d.assemble(rec, streamed)
 							wantSuccess := tc.preserved || allowLoss
 							if got.Done != wantSuccess || got.Failed == wantSuccess || len(got.Problems) > 0 {
@@ -188,5 +191,28 @@ func TestInteractionsInitialSignatureCountsTowardStreamBudget(t *testing.T) {
 		if got.Done || !got.Failed || !strings.Contains(rec.Body.String(), "exchange total") {
 			t.Fatalf("retained thought exceeded the default budget: %+v\n%.1000s", got, rec.Body)
 		}
+	}
+}
+
+// TestInteractionsContinuationCarried proves a continuation-shaped terminal
+// keeps its opaque handle and maps to incomplete.
+func TestInteractionsContinuationCarried(t *testing.T) {
+	body := `{"id":"int_1","model":"m","status":"requires_continuation","continuation_token":"next-hop",` +
+		`"steps":[{"type":"model_output","content":[{"type":"text","text":"partial"}]}],"usage":{"total_tokens":0}}`
+	response, _, err := decodeInteractionsResponse([]byte(body), testExchangeContext())
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if response.Status != CanonicalResponseIncomplete {
+		t.Fatalf("status = %q, want incomplete", response.Status)
+	}
+	if response.ContinuationToken != "next-hop" {
+		t.Fatalf("continuation = %q, want next-hop", response.ContinuationToken)
+	}
+
+	tooMany := `{"id":"int_2","model":"m","status":"too_many_tool_calls",` +
+		`"steps":[{"type":"model_output","content":[{"type":"text","text":"x"}]}],"usage":{"total_tokens":0}}`
+	if response, _, err := decodeInteractionsResponse([]byte(tooMany), testExchangeContext()); err != nil || response.Status != CanonicalResponseIncomplete {
+		t.Fatalf("too_many_tool_calls = %q, %v; want incomplete", response.Status, err)
 	}
 }

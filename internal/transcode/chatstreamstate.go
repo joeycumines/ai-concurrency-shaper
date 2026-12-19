@@ -54,6 +54,25 @@ type chatResponsesStreamState struct {
 	// reflected in its usage.
 	finishReason string
 
+	// thinkProbe holds undecided leading content while a duplicated think
+	// span may still be forming; thinkDecided ends the probe, thinkDuplicate
+	// records that the span was stripped, and reasoningSeen is the reasoning
+	// text streamed so far.
+	thinkProbe strings.Builder
+	// replayNoted gates the one sealed reasoning carrier per turn, and
+	// reasoningSourceField is the provider member the reasoning came from.
+	replayNoted          bool
+	reasoningSourceField string
+	// detailsMerged merges streamed reasoning_details fragments by index.
+	detailsMerged map[int]map[string]any
+	// extraCalls maps a streamed call id to its Google thought signature, and
+	// extraMessage is the message-level one.
+	extraCalls     map[string]string
+	extraMessage   string
+	thinkDecided   bool
+	thinkDuplicate bool
+	reasoningSeen  strings.Builder
+
 	items        []openResponsesItem
 	itemIndex    int64
 	pendingCalls map[int]*pendingToolCall // keyed by chat tool fragment index

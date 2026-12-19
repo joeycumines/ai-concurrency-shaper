@@ -24,6 +24,11 @@ func RenderMessagesRequest(
 	context *ExchangeContext,
 ) ([]byte, ConversionReport, error) {
 	var report ConversionReport
+	if request.ContinuationToken != "" {
+		return nil, report, &UnsupportedFeatureError{
+			Protocol: "messages", Path: "continuation_token", Feature: "continuation_token",
+		}
+	}
 	if err := ValidateCanonicalRequest(request); err != nil {
 		return nil, report, err
 	}
@@ -90,6 +95,22 @@ func RenderMessagesRequest(
 			Type:         request.Thinking.Type,
 			BudgetTokens: request.Thinking.BudgetTokens,
 		}
+		// A client-sourced block_binding wins; otherwise the provider flag
+		// supplies one for the arms that accept it.
+		behavior := request.Thinking.BlockBinding
+		if behavior == "" && context != nil &&
+			(request.Thinking.Type == "enabled" || request.Thinking.Type == "adaptive") {
+			behavior = context.AnthropicBlockBinding
+			if behavior == "off" {
+				behavior = ""
+			}
+		}
+		if behavior != "" {
+			out.Thinking.BlockBinding = &anthropicmessages.ThinkingBlockBinding{PrefixMismatchBehavior: behavior}
+			if context != nil {
+				context.UpstreamAnthropicBetas = append(context.UpstreamAnthropicBetas, anthropicThinkingBindingBeta)
+			}
+		}
 		// The Messages target carries the client's thinking display
 		// preference natively.
 		if request.Thinking.Display != "" {
@@ -153,6 +174,9 @@ func messagesMaxTokens(
 	)
 }
 
+// anthropicThinkingBindingBeta gates thinking.block_binding upstream.
+const anthropicThinkingBindingBeta = "thinking-binding-controls-2026-08-01"
+
 // renderMessagesTurns fills the system field and the message list. System and
 // developer turns that precede the first dialog turn become the system field.
 // A system-channel turn after dialog turns moves to the front, which is the
@@ -179,6 +203,9 @@ func renderMessagesTurns(
 	sawClientDialog := false
 	sawRetainedDialog := false
 	for i, turn := range request.Turns {
+		if err := loseTurnPhase(context.lossPolicy(), report, turn, fmt.Sprintf("turns[%d]", i)); err != nil {
+			return err
+		}
 		// Paths name the CANONICAL turn, matching the Chat, Responses and
 		// Gemini renderers: out.Messages receives only user and assistant
 		// turns, so a wire index would disagree with the canonical one as soon
@@ -402,6 +429,14 @@ func messagesTurn(turn CanonicalTurn, path string, replay namespaceReplayResolve
 			continue
 
 		case CanonicalReasoning:
+			if _, ok := restoredMessagePhase(value.Data); ok {
+				// A sealed message phase is Responses metadata: it is never
+				// emitted as a thinking block (which would break the run).
+				if err := loseRestoredMessagePhase(replay.policy, replay.report, partPath); err != nil {
+					return anthropicmessages.Message{}, err
+				}
+				continue
+			}
 			var block anthropicmessages.ContentBlock
 			if err := json.Unmarshal(value.Data, &block); err != nil {
 				return anthropicmessages.Message{}, fmt.Errorf("%s: %w", partPath, errInvalidReasoning)

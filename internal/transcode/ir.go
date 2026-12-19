@@ -121,11 +121,25 @@ type CanonicalFunctionResult struct {
 
 func (CanonicalFunctionResult) isCanonicalPart() {}
 
+// GeminiCallSignature is one function-call thought signature a Gemini
+// upstream attached, with the call identity the signature store keys on.
+type GeminiCallSignature struct {
+	CallID    string
+	Namespace string
+	Function  string
+	Arguments json.RawMessage
+	Signature string
+}
+
 // CanonicalTurn is one conversation turn. An assistant turn may contain
 // multiple parts; turn boundaries are preserved across conversion.
 type CanonicalTurn struct {
 	Role  CanonicalRole
 	Parts []CanonicalPart
+	// Phase is the Responses message phase (commentary or final_answer) of an
+	// assistant message, one value per message item. It survives continuity so
+	// a Responses target can reproduce it.
+	Phase Optional[string]
 }
 
 // CanonicalTool is a function tool definition.
@@ -198,8 +212,9 @@ type CanonicalStructuredOutput struct {
 // values may only be passed through unchanged to the same protocol or handled
 // through an explicit loss/rejection path.
 type SourceArtifacts struct {
-	ResponsesReasoningItems []json.RawMessage
-	AnthropicThinkingBlocks []json.RawMessage
+	ResponsesReasoningItems  []json.RawMessage
+	ResponsesCompactionItems []json.RawMessage
+	AnthropicThinkingBlocks  []json.RawMessage
 }
 
 // CanonicalThinking is the decoded Anthropic Messages thinking
@@ -218,11 +233,18 @@ type CanonicalThinking struct {
 	// other spelling, which is why a plain string loses no presence for a
 	// legal value.
 	Display string
+	// BlockBinding is the replayed-thinking prefix check behavior (error or
+	// drop_block) the client asked for; empty means absent. It is valid only
+	// when Type is enabled or adaptive.
+	BlockBinding string
 }
 
 // CanonicalRequest is the decoded request in canonical form.
 type CanonicalRequest struct {
 	ClientModel string
+	// ContinuationToken is the upstream's conversation-continuation handle,
+	// meaningful only to the upstream that issued it.
+	ContinuationToken string
 
 	Turns []CanonicalTurn
 	Tools []CanonicalTool
@@ -302,7 +324,7 @@ type ExchangeContext struct {
 	Capabilities ChatCapabilities
 
 	// Request-derived state required to reconstruct the client response
-	// envelope. A stateless convertResponse(body) cannot faithfully construct
+	// envelope. A stateless conversion of the body alone cannot faithfully construct
 	// a Responses response.
 	OriginalResponsesRequest *ResponsesRequestEcho
 	OriginalMessagesRequest  *MessagesRequestContext
@@ -358,11 +380,73 @@ type ExchangeContext struct {
 	NoStore bool
 
 	// ReasoningCodec, when set, carries opaque upstream reasoning through the
-	// client in envelopes bound to ReasoningProvider, UpstreamModel and
-	// ReasoningAccount.
-	ReasoningCodec    *ReasoningCodec
-	ReasoningProvider string
-	ReasoningAccount  string
+	// client in envelopes bound to ReasoningExchangeScope (principal, upstream
+	// account domain, and target compatibility).
+	ReasoningCodec         *ReasoningCodec
+	ReasoningExchangeScope ExchangeScope
+	// ResolvedReasoningGroup is the target-compatibility group resolved for
+	// this exchange (model-table fact first, then the provider flag).
+	ResolvedReasoningGroup string
+
+	// inboundCredential is the client credential the target request forwards
+	// when inbound authentication is configured. It binds the envelope to
+	// that client and is never serialized or logged.
+	inboundCredential Credential
+	// envelopeObserver, when set, receives one event per reasoning-envelope
+	// operation (seal/open, ok/miss/reject) for metrics.
+	envelopeObserver EnvelopeObserver
+	// sealPrefixDigest is the prefix digest a sealed artifact is bound to when
+	// prefix binding is enabled: the request history preceding the position
+	// the artifact will occupy on replay.
+	sealPrefixDigest []byte
+	// transformationObserved, when set, receives one event per upstream
+	// reasoning transformation.
+	transformationObserved func(dialect, reason string)
+	// CanonicalRequest is the decoded request of this exchange, retained so a
+	// continuation hop re-renders the same request with the next token.
+	CanonicalRequest *CanonicalRequest
+	// ContinuationDialect labels the hop metric with the upstream dialect.
+	ContinuationDialect string
+	// continuationObserved, when set, receives one event per continuation hop.
+	continuationObserved func(dialect, outcome string)
+	// ChatReasoningReplay selects the provider reasoning member captured and
+	// restored on chat exchanges (empty or off means none).
+	ChatReasoningReplay string
+	// GeminiSignaturePlaceholder is the literal sent when a function call has
+	// no stored thought signature (empty selects the documented default).
+	GeminiSignaturePlaceholder string
+	// AnthropicThinkingCascade is the provider's -transcode-anthropic-thinking-cascade
+	// policy (prune-prefix, drop-all, or none) applied to a Messages target.
+	AnthropicThinkingCascade string
+	// AnthropicBlockBinding is the provider's -transcode-anthropic-thinking-block-binding
+	// value (off, error, or drop_block), applied when the client asked for no
+	// block_binding of its own.
+	AnthropicBlockBinding string
+	// ResponsesReasoningIDPolicy is preserve (default) or omit for replayed
+	// Responses reasoning ids.
+	ResponsesReasoningIDPolicy string
+	// ExcludeEncryptedReasoningInclude suppresses the encrypted-reasoning
+	// include member on a Responses request.
+	ExcludeEncryptedReasoningInclude bool
+	// UpstreamAnthropicBetas are Anthropic-Beta members the exchange requires
+	// (for example the thinking block-binding beta). They are merged into the
+	// outgoing header after authentication.
+	UpstreamAnthropicBetas []string
+
+	// continuityMappingKey scopes previous_response_id chains to the caller
+	// and the upstream account (see ContinuityStore.ScopeDigest).
+	continuityMappingKey string
+
+	// pendingSignatures holds thought signatures the stream accepted; they
+	// are written to GeminiSignatures only when the whole stream succeeds.
+	pendingSignatures []pendingSignature
+	// LaterHopStatus and LaterHopRetryAfter carry a continuation hop's own
+	// failure facts so the exchange classifies with them, not with hop one.
+	LaterHopStatus     Optional[int]
+	LaterHopRetryAfter Optional[time.Duration]
+	// streamContinuation shares a continuation handle between a Gemini
+	// upstream stream state and the reader that switches bodies between hops.
+	streamContinuation *continuationHandle
 }
 
 // extendedStructuredOutputs reports whether the exchange granted
@@ -472,6 +556,17 @@ func RequirePortableArtifacts(
 			FeatureAuthenticatedThinking,
 			"messages[].content[]",
 			"Anthropic thinking blocks cannot be reproduced in a target request",
+		); err != nil {
+			return err
+		}
+	}
+
+	if len(request.Artifacts.ResponsesCompactionItems) != 0 {
+		if err := report.Lose(
+			policy,
+			FeatureAuthenticatedThinking,
+			"input[]",
+			"Responses compaction items cannot be reproduced in a target request",
 		); err != nil {
 			return err
 		}
@@ -642,10 +737,24 @@ type CanonicalFunctionResultItem struct {
 
 func (*CanonicalFunctionResultItem) isCanonicalResponseItem() {}
 
+// CanonicalCompactionItem is a server-side compaction artifact: an opaque
+// sealed payload only the upstream that issued it can read back. The exchange
+// seals it into its carrier before the client sees it.
+type CanonicalCompactionItem struct {
+	ID               string
+	EncryptedContent string
+}
+
+func (*CanonicalCompactionItem) isCanonicalResponseItem() {}
+
 // CanonicalReasoningItem is an output reasoning item, passed through
 // unchanged to a Responses target and loss-gated or rejected elsewhere.
 type CanonicalReasoningItem struct {
 	Raw json.RawMessage
+	// PairedItemIDs are the actual upstream ids of the sibling output items
+	// that immediately followed this reasoning item. They are recorded into the
+	// sealed anchor and restored so a replayed pair keeps matching ids.
+	PairedItemIDs []string
 }
 
 func (*CanonicalReasoningItem) isCanonicalResponseItem() {}
@@ -682,10 +791,10 @@ type ResponseSourceArtifacts struct {
 	ResponsesServiceTier string
 
 	// GeminiCallSignatures carries the thought signatures a Gemini upstream
-	// attached to its function-call parts, keyed by call id. They are retained
-	// in the signature store so a later request replays them, and never cross
-	// to another protocol.
-	GeminiCallSignatures map[string]string
+	// attached to its function-call parts, with the call identity the
+	// signature store keys on. They are retained so a later request replays
+	// them, and never cross to another protocol.
+	GeminiCallSignatures []GeminiCallSignature
 }
 
 // CanonicalResponse is the decoded model response in canonical form: an
@@ -693,8 +802,11 @@ type ResponseSourceArtifacts struct {
 // reasoning) whose boundaries and identities are preserved until the target
 // renderer.
 type CanonicalResponse struct {
-	ID    string
-	Model string
+	// ContinuationToken is the upstream's continuation handle, forwarded only
+	// to a client of the same family that issued it.
+	ContinuationToken string
+	ID                string
+	Model             string
 	// CreatedAt is float64 end-to-end: the Responses contract's created_at
 	// is a float64 and fractional timestamps must survive decoding, stream
 	// identity pinning, and rendering without truncation. Chat's integer
@@ -831,6 +943,11 @@ func ValidateCanonicalResponse(response CanonicalResponse) error {
 		case *CanonicalReasoningItem:
 			if len(value.Raw) == 0 || !json.Valid(value.Raw) {
 				return fmt.Errorf("response item %d: reasoning item is not valid JSON", itemIndex)
+			}
+
+		case *CanonicalCompactionItem:
+			if value.EncryptedContent == "" {
+				return fmt.Errorf("response item %d: compaction item has empty encrypted content", itemIndex)
 			}
 
 		default:

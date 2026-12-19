@@ -6,12 +6,18 @@ import (
 	"fmt"
 )
 
+// RenderChatRequest renders a canonical request for a chat upstream.
 func RenderChatRequest(
 	request CanonicalRequest,
 	context *ExchangeContext,
 	capabilities ChatCapabilities,
 ) ([]byte, ConversionReport, error) {
 	var report ConversionReport
+	if request.ContinuationToken != "" {
+		return nil, report, &UnsupportedFeatureError{
+			Protocol: "chat", Path: "continuation_token", Feature: "continuation_token",
+		}
+	}
 	if err := ValidateCanonicalRequest(request); err != nil {
 		return nil, report, err
 	}
@@ -115,6 +121,12 @@ func RenderChatRequest(
 	// exchange: the canonical part keeps client-sent data, and retained
 	// history never passes through decode, so the decision cannot live there.
 	replay := newNamespaceReplayResolve(context.toolNames(), request.Tools, context.lossPolicy(), &report)
+	replay.chatReplayMode = context.chatReplayMode()
+	if context != nil {
+		replay.signatureStore = context.GeminiSignatures
+		replay.signatureScope = context.GeminiSignatureScope
+		replay.signaturePlaceholder = context.GeminiSignaturePlaceholder
+	}
 	// retainedChannel marks each rendered message as reconstructed from the
 	// continuity store rather than authored by this request, so a request-side
 	// gate can tell the two apart. The retained turns are a prefix of Turns.
@@ -128,6 +140,9 @@ func RenderChatRequest(
 	for _, turn := range request.Turns {
 		retained := turnIndex < request.RetainedTurns
 		turnPath := fmt.Sprintf("turns[%d]", turnIndex)
+		if err := loseTurnPhase(context.lossPolicy(), &report, turn, turnPath); err != nil {
+			return nil, report, err
+		}
 		index := turnIndex
 		turnIndex++
 		switch turn.Role {
@@ -602,6 +617,16 @@ func RenderChatRequest(
 				FeatureRequestReasoning,
 				"thinking.display",
 				"the thinking display preference cannot be reproduced by a chat request",
+			); err != nil {
+				return nil, report, err
+			}
+		}
+		if request.Thinking.BlockBinding != "" {
+			if err := report.Lose(
+				context.lossPolicy(),
+				FeatureRequestReasoning,
+				"thinking.block_binding",
+				"the thinking block-binding control cannot be reproduced by a chat request",
 			); err != nil {
 				return nil, report, err
 			}

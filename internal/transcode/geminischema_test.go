@@ -104,6 +104,11 @@ func TestConvertGeminiSchema(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:  "JSON Schema type spelling is accepted alongside the proto enum",
+			input: `{"type":"object","properties":{"query":{"type":"string"}}}`,
+			want:  `{"type":"object","properties":{"query":{"type":"string"}}}`,
+		},
+		{
 			name:    "unsupported type name is rejected",
 			input:   `{"type":"DATE"}`,
 			wantErr: true,

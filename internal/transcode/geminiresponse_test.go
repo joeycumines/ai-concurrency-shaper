@@ -169,7 +169,13 @@ func TestDecodeGeminiResponseFunctionCallAndSignature(t *testing.T) {
 	if string(call.Arguments.Object) != `{"city":"Paris"}` || !call.Arguments.IsObject {
 		t.Fatalf("args = %+v", call.Arguments)
 	}
-	if resp.Source.GeminiCallSignatures["call_1"] != "sig-abc" {
+	var signature string
+	for _, call := range resp.Source.GeminiCallSignatures {
+		if call.CallID == "call_1" {
+			signature = call.Signature
+		}
+	}
+	if signature != "sig-abc" {
 		t.Fatalf("signatures = %v", resp.Source.GeminiCallSignatures)
 	}
 }

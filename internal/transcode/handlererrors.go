@@ -76,7 +76,7 @@ func WriteCommittedStreamError(
 	w.WriteHeader(apiErr.Status)
 	var payload []byte
 	var err error
-	switch client {
+	switch clientErrorDialect(client) {
 	case ClientMessages:
 		payload, err = json.Marshal(AnthropicStreamEvent{
 			Type: AnthropicStreamEventTypeError,
