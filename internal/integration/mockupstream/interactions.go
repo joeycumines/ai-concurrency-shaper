@@ -452,7 +452,7 @@ func (ex *exchange) interactionsUsage() *interactionsUsage {
 	total := input + output + thought
 	return &interactionsUsage{
 		TotalInputTokens:   &input,
-		TotalCachedTokens:  int64Ptr(0),
+		TotalCachedTokens:  new(int64(0)),
 		TotalOutputTokens:  &output,
 		TotalThoughtTokens: &thought,
 		TotalTokens:        &total,

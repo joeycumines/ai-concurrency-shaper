@@ -389,15 +389,16 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	}
 
 	opts := transcodeCLIOptions{
-		nativeTruncateEnums: p.NativeTruncateEnums,
-		lossPolicy:          transcode.LossPolicy{Allowed: allowedLosses},
-		negatedLosses:       negatedLosses,
-		capabilities:        chatCaps,
-		negatedCapabilities: negatedCaps,
-		clientQuery:         allowedQuery,
-		negatedQuery:        negatedQuery,
-		strictDefaults:      p.TranscodeStrictDefaults,
-		responsesMessages:   p.TranscodeResponsesMessages,
+		nativeTruncateEnums:         p.NativeTruncateEnums,
+		nativeNormalizeAgentContext: p.NativeNormalizeAgentContext,
+		lossPolicy:                  transcode.LossPolicy{Allowed: allowedLosses},
+		negatedLosses:               negatedLosses,
+		capabilities:                chatCaps,
+		negatedCapabilities:         negatedCaps,
+		clientQuery:                 allowedQuery,
+		negatedQuery:                negatedQuery,
+		strictDefaults:              p.TranscodeStrictDefaults,
+		responsesMessages:           p.TranscodeResponsesMessages,
 		geminiPresets: geminiPresetFlags{
 			GeminiChat:      p.TranscodeGeminiChat,
 			GeminiResponses: p.TranscodeGeminiResponses,
@@ -694,6 +695,9 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		// strict-defaults withdrawal all apply), so -native-truncate-enums
 		// can never narrow a schema the operator's policy refuses.
 		nativeRoutes[i].TruncateEnums = opts.nativeTruncateEnums
+		// Agent-context normalization is a lossless Note rewrite, so it needs
+		// no loss-policy gate; the provider flag alone opts the route in.
+		nativeRoutes[i].NormalizeAgentContext = opts.nativeNormalizeAgentContext
 		nativeRoutes[i].LossPolicy = mergedLossPolicy(opts.lossPolicy, opts.negatedLosses, opts.strictDefaults)
 		if err := nativeRoutes[i].Validate(); err != nil {
 			return fmt.Errorf("native route %s %s: %w",

@@ -676,14 +676,15 @@ type geminiPresetFlags struct {
 }
 
 type transcodeCLIOptions struct {
-	geminiPresets       geminiPresetFlags
-	nativeTruncateEnums bool
-	lossPolicy          transcode.LossPolicy
-	negatedLosses       map[transcode.Feature]struct{}
-	capabilities        transcode.ChatCapabilities
-	negatedCapabilities map[string]struct{}
-	clientQuery         map[string]struct{}
-	negatedQuery        map[string]struct{}
-	strictDefaults      bool
-	responsesMessages   bool
+	geminiPresets               geminiPresetFlags
+	nativeTruncateEnums         bool
+	nativeNormalizeAgentContext bool
+	lossPolicy                  transcode.LossPolicy
+	negatedLosses               map[transcode.Feature]struct{}
+	capabilities                transcode.ChatCapabilities
+	negatedCapabilities         map[string]struct{}
+	clientQuery                 map[string]struct{}
+	negatedQuery                map[string]struct{}
+	strictDefaults              bool
+	responsesMessages           bool
 }

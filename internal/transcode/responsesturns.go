@@ -251,16 +251,23 @@ func replayedArguments(arguments string, item int, report *ConversionReport) (js
 	return json.RawMessage(`{"arguments":` + string(quoted) + `}`), nil
 }
 
+// externalContextTags names the untrusted-context markup Codex itself sends
+// when its model has no tool-output form for the context.
+func externalContextTags(name string) (open, close string) {
+	return "<external_" + name + ">", "</external_" + name + ">"
+}
+
 // agentContextTurn carries named untrusted context as a user turn. The markup
 // is the one Codex itself sends when its model has no tool-output form for it.
 func agentContextTurn(name string, parts []CanonicalPart) CanonicalTurn {
+	open, close := externalContextTags(name)
 	out := make([]CanonicalPart, 0, len(parts)+2)
-	out = append(out, CanonicalText{Text: "<external_" + name + ">"})
+	out = append(out, CanonicalText{Text: open})
 	out = append(out, parts...)
-	out = append(out, CanonicalText{Text: "</external_" + name + ">"})
+	out = append(out, CanonicalText{Text: close})
 	if len(parts) == 1 {
 		if text, ok := parts[0].(CanonicalText); ok {
-			out = []CanonicalPart{CanonicalText{Text: "<external_" + name + ">" + text.Text + "</external_" + name + ">"}}
+			out = []CanonicalPart{CanonicalText{Text: open + text.Text + close}}
 		}
 	}
 	return CanonicalTurn{Role: CanonicalUser, Parts: out}

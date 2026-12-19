@@ -430,6 +430,7 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.boolVar(&p.TranscodeMessagesGemini, "transcode-messages-gemini", false, "preset: map POST /v1/messages to upstream gemini /v1beta")
 	r.stringListVar(&p.NativeRouteFlags, "native-route", "repeatable natively served route: protocol@path with protocol responses|messages|chat|gemini|interactions (model identifier rewritten, body otherwise forwarded verbatim; gemini paths take the form <prefix>/models/{model}:generateContent)")
 	r.boolVar(&p.NativeTruncateEnums, "native-truncate-enums", false, "safely truncate oversized tool-schema enums (both size arms tripped) on native routes to the longest prefix satisfying the size rule; loss policy and whole-schema safety gate every rewrite (off by default)")
+	r.boolVar(&p.NativeNormalizeAgentContext, "native-normalize-agent-context", false, "on native Responses routes, rewrite a named function_call_output with no call_id (Codex untrusted agent context) into a user message carrying <external_NAME>...</external_NAME> markup, preserving every other byte (off by default)")
 	r.boolVar(&p.Opencode, "opencode", false, "emit the first-party opencode request shape upstream (User-Agent, session affinity, client attribution)")
 	r.stringVar(&p.OpencodeUserAgent, "opencode-user-agent", transcode.DefaultOpencodeUserAgent, "User-Agent the -opencode preset asserts upstream (the impersonation value)")
 	r.stringVar(&p.OpencodeClient, "opencode-client", transcode.DefaultOpencodeClient, "x-opencode-client the -opencode preset asserts upstream")

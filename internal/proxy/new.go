@@ -292,6 +292,12 @@ func New(opts ...Option) (*Proxy, error) {
 				nr.RouteKey.Method, nr.RouteKey.Path, verdict,
 			)
 		}
+		if nr.NormalizeAgentContext && nr.Protocol == transcode.NativeResponses {
+			log.Printf(
+				"native: %s %s: named call_id-less agent-context outputs render as user content",
+				nr.RouteKey.Method, nr.RouteKey.Path,
+			)
+		}
 	}
 
 	// The catalog is a local answer, not an upstream route: build its handler

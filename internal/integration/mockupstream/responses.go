@@ -639,7 +639,7 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 		Temperature:          new(0.7),
 		ToolChoice:           "auto",
 		Tools:                []any{},
-		TopP:                 floatPtr(1),
+		TopP:                 new(float64(1)),
 		Usage:                &usage,
 		InputTransformations: t.transformations,
 	}

@@ -589,6 +589,7 @@ first marker to set the server default.
 | `-transcode-flowlog-dir` | provider | `` (disabled) | Existing directory that receives one unredacted JSON record per transcoded exchange, capturing the full flow (client request, converted upstream request, upstream response, downstream response); empty disables the recorder |
 | `-native-route` | provider | _(repeatable)_ | Natively served route: `protocol@path` with protocol `responses`, `messages`, `chat`, `gemini`, or `interactions` (model identifier rewritten, body otherwise forwarded verbatim; a Gemini path takes the form `<prefix>/models/{model}:generateContent`). A request whose model's `via` dialect matches is forwarded with only the model identifier rewritten; a mismatch — or a model the native map cannot resolve at all, such as a `-transcode-profile` name — falls through to any transcode mapping on the same path (see [Native passthrough](#native-passthrough)) |
 | `-native-truncate-enums` | provider | `false` | Opt-in for natively served routes only: truncate a tool-schema `enum` over BOTH arms of the OpenAI-side size limit (more than 250 values and a combined string length over 15000 characters) to the longest prefix within that conditional limit, preserving all other bytes. Unsafe schema rewrites are refused locally. Gated by the `tool_schema_enum_size` loss approval (deny with `-transcode-allow-loss '!tool_schema_enum_size'` to refuse locally instead) and logged as one `native:` request loss line per truncated exchange. Off by default: native serving stays byte-identical and the upstream's own verdict is authoritative |
+| `-native-normalize-agent-context` | provider | `false` | Opt-in for native Responses routes: carry a named `function_call_output` with no `call_id` (Codex untrusted agent context, such as a `/goal` objective) as a user message with the same `<external_NAME>...</external_NAME>` content, preserving every other byte. Logged as one `native:` request Note line per affected exchange. Off by default: native serving stays byte-identical and the upstream's own verdict is authoritative |
 | `-opencode` | provider | `false` | Emit the opencode first-party request shape upstream: `User-Agent`, `x-opencode-client`, session affinity and identity headers (see [opencode Zen and Go](#opencode-zen-and-go)) |
 | `-opencode-user-agent` | provider | `opencode/1.18.35` | `User-Agent` the `-opencode` preset asserts upstream |
 | `-opencode-client` | provider | `cli` | `x-opencode-client` the `-opencode` preset asserts upstream |
@@ -1692,6 +1693,18 @@ It preserves the original spelling and leaves OpenAPI `parameters` untouched.
 Every truncation is logged as one `native:` request loss line. With the flag
 off (the default), native serving remains byte-identical and the upstream's
 own rejection is relayed unchanged.
+
+Some strict Responses upstreams require `call_id` on every
+`function_call_output`. Codex's untrusted agent context (such as a `/goal`
+objective) arrives as a named `function_call_output` with no `call_id`.
+`-native-normalize-agent-context` (provider scope, off by default) opts a
+provider's native Responses routes into carrying each such item as a user
+message with the same `<external_NAME>...</external_NAME>` content in place
+(an item id it carried is recorded as a `previous_response_id` request Note,
+never copied onto the replacement message). Every other byte is preserved, and
+each affected exchange logs one `native:` request Note line. With the flag
+off (the default), native serving remains byte-identical and the upstream's
+own validation is relayed unchanged.
 
 Otherwise a request is forwarded with only the model identifier rewritten when its
 model's `via` dialect matches the route protocol; non-streaming responses get

@@ -271,6 +271,12 @@ type Provider struct {
 	// gated by the merged loss policy's tool_schema_enum_size approval.
 	// Off by default: native serving stays byte-identical.
 	NativeTruncateEnums bool
+	// NativeNormalizeAgentContext opts this provider's native Responses
+	// routes into rewriting call_id-less named function_call_output items
+	// (Codex untrusted agent context) as user messages carrying the
+	// <external_NAME>...</external_NAME> markup (-native-normalize-agent-context).
+	// Off by default: native serving stays byte-identical.
+	NativeNormalizeAgentContext bool
 	// Opencode enables first-party header emission for this provider.
 	Opencode bool
 	// OpencodeUserAgent and OpencodeClient override the pinned

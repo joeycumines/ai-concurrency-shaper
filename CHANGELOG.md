@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Added
 
+- `-native-normalize-agent-context` (provider scope, off by default): on native Responses routes, a named `function_call_output` with no `call_id` (Codex untrusted agent context, such as a `/goal` objective) is carried as a user message with the same `<external_NAME>...</external_NAME>` content in place, preserving every other byte and recording one `native:` request Note line per affected exchange (plus the item-id Note when the output carried an id). Without the flag, native serving stays byte-identical and the upstream's own validation is relayed unchanged.
 - Out-of-the-box reasoning envelopes: a transcode configuration with no `-transcode-envelope-key` source gets one server-scoped 256-bit `crypto/rand` key for the process lifetime (zero disk writes, no environment reads, works with a read-only root filesystem).
 - `-transcode-envelope-key` accepts `none`, newline-separated `file:` keysets (blank lines and `#` comments ignored), and `init-file:PATH`, which creates a `0600` key atomically when absent (creation requires hard links).
 - Envelope tuning flags, all server scope with a per-provider override: `-transcode-envelope-pad`, `-transcode-envelope-max-age`, `-transcode-envelope-max-count`, `-transcode-envelope-max-artifact-bytes`, `-transcode-envelope-max-request-bytes`, and `-transcode-envelope-bind-prefix`. A request carrying more envelope tokens or bytes than the budget allows is a `413`.

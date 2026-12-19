@@ -351,7 +351,7 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 			Candidates: []geminiCandidate{{
 				Content:           &geminiContent{Role: "model", Parts: parts},
 				FinishReason:      &reason,
-				Index:             int64Ptr(0),
+				Index:             new(int64(0)),
 				ContinuationToken: &token,
 			}},
 			UsageMetadata: ex.geminiUsage(hop),
@@ -425,13 +425,13 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 			if part.Text != nil && *part.Text != "" && part.FunctionCall == nil {
 				chunk := geminiResponse{Candidates: []geminiCandidate{{
 					Content: &geminiContent{Role: "model", Parts: []geminiPart{{Text: part.Text}}},
-					Index:   int64Ptr(0),
+					Index:   new(int64(0)),
 				}}}
 				ex.emitGeminiChunk(chunk)
 			} else {
 				chunk := geminiResponse{Candidates: []geminiCandidate{{
 					Content: &geminiContent{Role: "model", Parts: []geminiPart{part}},
-					Index:   int64Ptr(0),
+					Index:   new(int64(0)),
 				}}}
 				ex.emitGeminiChunk(chunk)
 			}
@@ -445,7 +445,7 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 			Candidates: []geminiCandidate{{
 				Content:      &geminiContent{Role: "model", Parts: []geminiPart{{Text: &empty, ThoughtSignature: &sig}}},
 				FinishReason: &finish,
-				Index:        int64Ptr(0),
+				Index:        new(int64(0)),
 			}},
 			UsageMetadata: ex.geminiUsage(0),
 			ModelVersion:  model,
@@ -460,7 +460,7 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 		Candidates: []geminiCandidate{{
 			Content:      &geminiContent{Role: "model", Parts: parts},
 			FinishReason: &finish,
-			Index:        int64Ptr(0),
+			Index:        new(int64(0)),
 		}},
 		UsageMetadata: ex.geminiUsage(0),
 		ModelVersion:  model,
