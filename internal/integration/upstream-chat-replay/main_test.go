@@ -319,6 +319,46 @@ func geminiEnvelope(t *testing.T, body string) string {
 	return ""
 }
 
+// geminiReplayTurn renders the model turn a Gemini client sends back: the
+// exact content parts it received (text, calls and carrier), not just the
+// carrier. A client that replays less than it saw loses anchored reasoning.
+func geminiReplayTurn(t *testing.T, body string) string {
+	t.Helper()
+	var parts []json.RawMessage
+	collect := func(doc string) {
+		var chunk struct {
+			Candidates []struct {
+				Content struct {
+					Parts []json.RawMessage `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(doc), &chunk); err != nil {
+			t.Fatalf("decode gemini reply: %v: %.400s", err, doc)
+		}
+		for _, candidate := range chunk.Candidates {
+			parts = append(parts, candidate.Content.Parts...)
+		}
+	}
+	if strings.Contains(body, "data: ") {
+		for _, line := range strings.Split(body, "\n") {
+			if payload, ok := strings.CutPrefix(line, "data: "); ok && strings.TrimSpace(payload) != "[DONE]" {
+				collect(payload)
+			}
+		}
+	} else {
+		collect(body)
+	}
+	if len(parts) == 0 {
+		t.Fatalf("the reply carried no parts: %.400s", body)
+	}
+	encoded, err := json.Marshal(parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `{"role":"model","parts":` + string(encoded) + `}`
+}
+
 // TestGeminiChatReasoningReplay is the Gemini-client matrix.
 func TestGeminiChatReasoningReplay(t *testing.T) {
 	for _, tc := range []struct {
@@ -349,7 +389,7 @@ func TestGeminiChatReasoningReplay(t *testing.T) {
 				t.Fatalf("turn 1 returned no envelope: %s", body)
 			}
 			replay := `{"contents":[{"role":"user","parts":[{"text":"hi"}]},` +
-				`{"role":"model","parts":[{"text":"","thoughtSignature":"` + envelope + `"}]},` +
+				geminiReplayTurn(t, body) + `,` +
 				`{"role":"user","parts":[{"text":"again"}]}]}`
 			status, body = post(t, base+"/v1beta/models/m:generateContent", replay)
 			if status != http.StatusOK {
@@ -555,7 +595,7 @@ func TestGeminiChatReasoningDetailsStream(t *testing.T) {
 		t.Fatalf("the streamed turn sealed no envelope: %s", body)
 	}
 	replay := `{"contents":[{"role":"user","parts":[{"text":"hi"}]},` +
-		`{"role":"model","parts":[{"text":"","thoughtSignature":"` + envelope + `"}]},` +
+		geminiReplayTurn(t, body) + `,` +
 		`{"role":"user","parts":[{"text":"again"}]}]}`
 	status, body = post(t, base+"/v1beta/models/m:generateContent", replay)
 	if status != http.StatusOK {
@@ -632,7 +672,7 @@ func TestGeminiChatReasoningReplayStream(t *testing.T) {
 		t.Fatalf("the streamed turn sealed no envelope: %s", body)
 	}
 	replay := `{"contents":[{"role":"user","parts":[{"text":"hi"}]},` +
-		`{"role":"model","parts":[{"text":"","thoughtSignature":"` + envelope + `"}]},` +
+		geminiReplayTurn(t, body) + `,` +
 		`{"role":"user","parts":[{"text":"again"}]}]}`
 	status, body = post(t, base+"/v1beta/models/m:generateContent", replay)
 	if status != http.StatusOK {
@@ -734,7 +774,7 @@ func TestGeminiChatExtraContentStream(t *testing.T) {
 		t.Fatalf("the streamed turn sealed no envelope: %s", body)
 	}
 	replay := `{"contents":[{"role":"user","parts":[{"text":"hi"}]},` +
-		`{"role":"model","parts":[{"text":"","thoughtSignature":"` + envelope + `"}]},` +
+		geminiReplayTurn(t, body) + `,` +
 		`{"role":"user","parts":[{"text":"again"}]}]}`
 	status, body = post(t, base+"/v1beta/models/m:generateContent", replay)
 	if status != http.StatusOK {

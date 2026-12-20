@@ -700,6 +700,30 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			parts[j] = call
 		}
 		if len(signatures) > 0 {
+			// The full identity is the primary match. A re-rendered call may
+			// differ in namespace or arguments, so a signature whose call id
+			// names exactly one replayed call still belongs to it; two
+			// candidates are ambiguous and are never applied.
+			byCall := make(map[string][]GeminiSignatureKey, len(signatures))
+			for key := range signatures {
+				byCall[key.CallID] = append(byCall[key.CallID], key)
+			}
+			for j, part := range parts {
+				call, ok := part.(CanonicalFunctionCall)
+				if !ok || call.ThoughtSignature != "" {
+					continue
+				}
+				keys := byCall[call.CallID]
+				if len(keys) != 1 || signatures[keys[0]] == "" {
+					continue
+				}
+				call.ThoughtSignature = signatures[keys[0]]
+				delete(signatures, keys[0])
+				byCall[call.CallID] = nil
+				parts[j] = call
+			}
+		}
+		if len(signatures) > 0 {
 			for j, part := range parts {
 				if call, ok := part.(CanonicalFunctionCall); ok && call.ThoughtSignature == "" {
 					call.BlockSignatureStore = true

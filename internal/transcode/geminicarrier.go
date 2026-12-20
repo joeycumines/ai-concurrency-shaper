@@ -171,7 +171,10 @@ func restoreGeminiCarrierPositions(parts []CanonicalPart, policy LossPolicy, rep
 	}
 	insert()
 	if len(anchored) > 0 {
-		if err := report.loseWithCause(policy, FeatureAuthenticatedThinking, path, fmt.Sprintf("%d replay records no longer match their Gemini model content positions", len(anchored)), "anchor_mismatch"); err != nil {
+		first := *anchored[0].GeminiPosition
+		if err := report.loseWithCause(policy, FeatureAuthenticatedThinking, path, fmt.Sprintf(
+			"%d replay records no longer match their Gemini model content positions (first wants text=%d calls=%d, content ends at text=%d calls=%d)",
+			len(anchored), first.TextBytes, first.Calls, position.TextBytes, position.Calls), "anchor_mismatch"); err != nil {
 			return nil, err
 		}
 	}

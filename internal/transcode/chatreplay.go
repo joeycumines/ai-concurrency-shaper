@@ -455,30 +455,49 @@ func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		call := s.streamCall(id)
-		if call == nil {
-			return nil, s.wireError(fmt.Errorf("thought signature references unknown call %q", id))
+		namespace, name, arguments, found := s.streamCallIdentity(id)
+		if !found {
+			namespace, name, arguments = "", "", ""
 		}
-		if err := seal(s.extraCalls[id], "tool_call", id, call.Namespace, call.Name, call.Arguments); err != nil {
+		if err := seal(s.extraCalls[id], "tool_call", id, namespace, name, arguments); err != nil {
 			return nil, err
 		}
 		// The store write is deferred to stream success like every other
-		// streamed signature, so a truncated stream retains nothing.
-		if s.ctx.GeminiSignatures == nil {
+		// streamed signature, so a truncated stream retains nothing. An
+		// unknown call still seals under its call id; it just cannot be
+		// addressed in the identity-keyed store.
+		if s.ctx.GeminiSignatures == nil || !found {
 			continue
 		}
-		key := s.ctx.GeminiSignatures.Key(s.ctx.GeminiSignatureScope, id, call.Namespace, call.Name, json.RawMessage(call.Arguments))
+		key := s.ctx.GeminiSignatures.Key(s.ctx.GeminiSignatureScope, id, namespace, name, json.RawMessage(arguments))
 		s.ctx.pendingSignatures = append(s.ctx.pendingSignatures, pendingSignature{key: key, signature: s.extraCalls[id]})
 	}
 	return events, nil
 }
 
-// streamCall finds the emitted call with the id, if any.
-func (s *chatResponsesStreamState) streamCall(id string) *ResponsesFunctionCallOutputItem {
-	for _, item := range s.items {
-		if call, ok := item.item.(*ResponsesFunctionCallOutputItem); ok && call.CallID == id {
-			return call
+// streamCallIdentity returns the identity a streamed call was emitted with:
+// the same namespace, name and materialized arguments the client received.
+// Sealed calls live in closedCalls rather than items, so both are searched.
+func (s *chatResponsesStreamState) streamCallIdentity(id string) (namespace, name, arguments string, ok bool) {
+	for _, pending := range s.closedCalls {
+		if pending.callID == id {
+			name, namespace = s.ctx.ToolNames.clientCallName(pending.name)
+			arguments = pending.complete.String()
+			if arguments == "" {
+				arguments = "{}"
+			}
+			return namespace, name, arguments, true
 		}
 	}
-	return nil
+	for _, pending := range s.pendingCalls {
+		if pending.callID == id {
+			name, namespace = s.ctx.ToolNames.clientCallName(pending.name)
+			arguments = pending.complete.String()
+			if arguments == "" {
+				arguments = "{}"
+			}
+			return namespace, name, arguments, true
+		}
+	}
+	return "", "", "", false
 }
