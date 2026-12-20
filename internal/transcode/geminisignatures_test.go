@@ -403,6 +403,20 @@ func mustRouteKeyForTest(t *testing.T, method, path string) RouteKey {
 	return key
 }
 
+// TestGeminiSignatureStoreObserverReportsEvictions proves capacity and TTL
+// removals are observable, not silent.
+func TestGeminiSignatureStoreObserverReportsEvictions(t *testing.T) {
+	store := NewGeminiSignatureStore(GeminiSignatureConfig{Capacity: 1})
+	var events []string
+	store.SetObserver(func(op, outcome string) { events = append(events, op+"/"+outcome) })
+	store.Put(testSigKey("prov", "a"), "sig-a")
+	store.Put(testSigKey("prov", "b"), "sig-b")
+	want := []string{"put/ok", "put/ok", "evict/evicted"}
+	if strings.Join(events, ",") != strings.Join(want, ",") {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+}
+
 // TestGeminiSignatureStoreObserver proves one event per operation, including
 // ambiguity and the deferred commit outcomes.
 func TestGeminiSignatureStoreObserver(t *testing.T) {

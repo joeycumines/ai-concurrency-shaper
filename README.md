@@ -1421,7 +1421,10 @@ model or host name.
 - **Transport:** `-chatgpt-transport websocket` uses the Codex WebSocket v2
   transport for Codex profiles, with a 16 MiB frame bound, prewarm, incremental
   `previous_response_id` turns, and an HTTP/2 SSE fallback with a cooldown.
-  The default is SSE.
+  Within one logical turn the authenticated socket is reused across tool-loop
+  steps: only newly appended input is sent, and only when the acknowledged
+  prefix, endpoint, settings and credential revision still match. The default
+  is SSE.
 - **Shaping:** converted requests are always stateless and streaming, carry
   one `prompt_cache_key`/`session-id`/`thread-id`/`x-client-request-id`
   affinity identity, and drop controls the backend rejects under the
@@ -1718,10 +1721,12 @@ Every provider exports its own series on the `/metrics` endpoint (`-metrics-bind
 | `shaper_reasoning_native_scrubbed_total{kind}` | proxy-owned values removed from native requests |
 | `shaper_upstream_reasoning_transformations_total{dialect,reason}` | upstream transformation reports |
 | `shaper_principal_auth_rejections_total{mode,reason}` | pre-admission principal refusals |
-| `shaper_gemini_signature_store_operations_total{op,outcome}` | signature-store operations |
+| `shaper_gemini_signature_store_operations_total{op,outcome}` | signature-store operations (`put`/`get`/`commit` outcomes, and `evict/evicted` when a capacity, byte or TTL bound removes an entry) |
 | `shaper_continuation_hops_total{dialect,outcome}` | continuation hops |
+| `shaper_subscription_rate_limit_used_percent{window}`, `..._reset_timestamp_seconds{window}`, `..._window_seconds{window}` | subscription quota windows as the upstream last reported them (`window` is `primary` or `secondary`) |
+| `shaper_subscription_credits_balance`, `shaper_subscription_credits{kind}`, `shaper_subscription_quota_updates_total{source}` | subscription credit balance, credit flags (`has_credits`, `unlimited`) and accepted quota reports (`header` or `stream`) |
 
-The server-scope families are `shaper_principal_jwks_refresh_total{scope,result}`, `shaper_envelope_keyring_reload_total{result}`, `shaper_reasoning_reference_store_operations_total{scope,backend,op,outcome}`, and the reference-store gauges: `..._entries`, `..._bytes`, and `..._evictions_total` for a memory backend, and `..._connections{state}` for a pooled one. The TUI's Summary shows the exchange outcomes plus envelope operations, rejections, and keyring reloads; Reset Stats zeroes the provider and server collectors together.
+The server-scope families are `shaper_principal_jwks_refresh_total{scope,result}`, `shaper_envelope_keyring_reload_total{result}`, `shaper_reasoning_reference_store_operations_total{scope,backend,op,outcome}`, and the reference-store gauges: `..._entries`, `..._bytes`, and `..._evictions_total` for a memory backend, and `..._connections{state}` for a pooled one. The TUI's Summary shows the exchange outcomes plus envelope operations, rejections, keyring reloads, and the subscription plan/window/credit line when a subscription upstream reported quota; Reset Stats zeroes the provider and server collectors together.
 
 `integration/telemetry-prometheus.compose.yaml` runs a real Prometheus against a shaper and queries it through the HTTP API: the envelope operation and rejection, reference-store, principal, JWKS, signature-store, native-scrub, and transformation series are asserted with exact labels, and the remaining families are checked by presence.
 

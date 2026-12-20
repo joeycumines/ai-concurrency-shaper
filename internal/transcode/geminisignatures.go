@@ -204,8 +204,14 @@ func (s *GeminiSignatureStore) Put(key GeminiSignatureKey, signature string) {
 		return
 	}
 	outcome := "ok"
+	evicted := false
 	// Registered before the unlock, so it runs after it.
-	defer func() { s.report("put", outcome) }()
+	defer func() {
+		s.report("put", outcome)
+		if evicted {
+			s.report("evict", "evicted")
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -223,7 +229,7 @@ func (s *GeminiSignatureStore) Put(key GeminiSignatureKey, signature string) {
 	s.entries[key] = entry
 	s.order = append(s.order, key)
 	s.bytes += int64(entry.bytes)
-	s.evictLocked()
+	evicted = s.evictLocked()
 }
 
 // Get returns the retained signature for key. ok is false for an unknown,
@@ -233,7 +239,13 @@ func (s *GeminiSignatureStore) Get(key GeminiSignatureKey) (string, bool) {
 		return "", false
 	}
 	outcome := "miss"
-	defer func() { s.report("get", outcome) }()
+	expired := false
+	defer func() {
+		s.report("get", outcome)
+		if expired {
+			s.report("evict", "evicted")
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, found := s.entries[key]
@@ -242,6 +254,7 @@ func (s *GeminiSignatureStore) Get(key GeminiSignatureKey) (string, bool) {
 	}
 	if s.ttl > 0 && s.now().Sub(entry.issued) > s.ttl {
 		s.removeLocked(key)
+		expired = true
 		return "", false
 	}
 	if entry.ambiguous {
@@ -265,13 +278,15 @@ func (s *GeminiSignatureStore) BoundMaxAge(maxAge time.Duration) {
 	s.mu.Unlock()
 }
 
-// evictLocked enforces TTL, capacity, and the byte bound (oldest-first).
-// Callers hold s.mu.
-func (s *GeminiSignatureStore) evictLocked() {
+// evictLocked enforces TTL, capacity, and the byte bound (oldest-first) and
+// reports whether anything was removed. Callers hold s.mu.
+func (s *GeminiSignatureStore) evictLocked() bool {
+	evicted := false
 	now := s.now()
 	for key, entry := range s.entries {
 		if s.ttl > 0 && now.Sub(entry.issued) > s.ttl {
 			s.removeLocked(key)
+			evicted = true
 		}
 	}
 	for len(s.entries) > s.capacity || (s.bytes > s.maxTotalBytes && len(s.entries) > 0) {
@@ -279,8 +294,10 @@ func (s *GeminiSignatureStore) evictLocked() {
 		s.order = s.order[1:]
 		if _, ok := s.entries[oldest]; ok {
 			s.removeLocked(oldest)
+			evicted = true
 		}
 	}
+	return evicted
 }
 
 // removeLocked deletes one entry and its order entry. Callers hold s.mu.
