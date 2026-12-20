@@ -712,6 +712,15 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 	inProgress.Usage = nil
 	emit(responsesEvent{Type: "response.created", Response: &inProgress})
 	emit(responsesEvent{Type: "response.in_progress", Response: &inProgress})
+	if ex.turn.InBandStatus != 0 {
+		emitPayload("error", map[string]any{
+			"type":   "error",
+			"status": ex.turn.InBandStatus,
+			"error":  map[string]any{"message": "scripted in-band error", "type": "upstream_error"},
+		})
+		ex.finishStream()
+		return
+	}
 
 	for outputIndex, item := range output {
 		idx := outputIndex

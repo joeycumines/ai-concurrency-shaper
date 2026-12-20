@@ -124,6 +124,8 @@ func writeVendorNotFound(w http.ResponseWriter, protocol protoKind, path string)
 		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"not_found_error","message":"Not found"}}`))
 	case protoResponses, protoChat:
 		_, _ = w.Write([]byte(`{"error":{"message":"Invalid URL (POST ` + path + `)","type":"invalid_request_error","param":null,"code":null}}`))
+	case protoOAuth, protoCodex:
+		_, _ = w.Write([]byte(`{"detail":"Not Found"}`))
 	default:
 		_, _ = w.Write([]byte(`{"error":{"code":404,"message":"The requested operation is not supported.","status":"NOT_FOUND"}}`))
 	}

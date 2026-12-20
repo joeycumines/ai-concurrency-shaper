@@ -492,6 +492,46 @@ func TestSubscriptionCatalogDrivesLite(t *testing.T) {
 	}
 }
 
+// TestSubscriptionInBandErrorStatus proves an SSE error frame's status is the
+// status a JSON client receives, not the committed 200.
+func TestSubscriptionInBandErrorStatus(t *testing.T) {
+	resetSuite(t)
+	simScript(t, "codex-subscription", `{"turns":[{"inBandStatus":429}]}`)
+	status, body := post(t, "/codex-sse/v1/messages", messagesRequest, nil)
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("status %d body %s, want the in-band 429", status, body)
+	}
+}
+
+// TestSubscriptionSearchScrubbing proves the search endpoint never receives
+// the Responses-only cache controls the backend rejects.
+func TestSubscriptionSearchScrubbing(t *testing.T) {
+	resetSuite(t)
+	status, body := post(t, "/codex-sse/alpha/search",
+		`{"model":"model-search","id":"search-1","input":[{"type":"text","text":"query"}],"prompt_cache_key":"cache","prompt_cache_retention":"24h"}`, nil)
+	if status != http.StatusOK {
+		t.Fatalf("status %d body %s", status, body)
+	}
+	var search *simRequest
+	for _, request := range codexRequests(t) {
+		if request.Path == "/alpha/search" {
+			search = &request
+		}
+	}
+	if search == nil {
+		t.Fatal("the search request never reached the backend")
+	}
+	if search.Verdict != "accepted" {
+		t.Fatalf("the backend rejected the search request: %s", search.Rejection)
+	}
+	raw := string(search.body(t))
+	for _, forbidden := range []string{"prompt_cache_key", "prompt_cache_retention"} {
+		if strings.Contains(raw, forbidden) {
+			t.Errorf("%s reached the search endpoint: %s", forbidden, raw)
+		}
+	}
+}
+
 // TestSubscriptionWebSocketToolLoop proves one authenticated socket serves a
 // tool loop: prewarm, then incremental frames carrying only new input.
 func TestSubscriptionWebSocketToolLoop(t *testing.T) {
