@@ -1722,7 +1722,7 @@ Every provider exports its own series on the `/metrics` endpoint (`-metrics-bind
 | `shaper_reasoning_envelope_misses_total{reason}`, `shaper_reasoning_envelope_rejections_total{reason}` | dropped and refused envelopes by cause |
 | `shaper_reasoning_envelope_bytes_{bucket,sum,count}{op}` | envelope size histogram |
 | `shaper_reasoning_native_scrubbed_total{kind}` | proxy-owned values removed from native requests |
-| `shaper_upstream_reasoning_transformations_total{dialect,reason}` | upstream transformation reports |
+| `shaper_upstream_reasoning_transformations_total{dialect,reason}` | upstream transformation reports; `dialect` is `messages`, `responses` or `chat` (the chat upstream has no reason vocabulary of its own, so its reasons collapse to `other`) |
 | `shaper_principal_auth_rejections_total{mode,reason}` | pre-admission principal refusals |
 | `shaper_gemini_signature_store_operations_total{op,outcome}` | signature-store operations (`put`/`get`/`commit` outcomes, and `evict/evicted` when a capacity, byte or TTL bound removes an entry) |
 | `shaper_continuation_hops_total{dialect,outcome}` | continuation hops |
