@@ -617,6 +617,64 @@ func TestSubscriptionMalformedWebSocketFrame(t *testing.T) {
 	}
 }
 
+// TestSubscriptionCredentialRotationEvictsSocket proves a rotated credential
+// revision closes the previous revision's idle socket instead of reusing it.
+func TestSubscriptionCredentialRotationEvictsSocket(t *testing.T) {
+	resetSuite(t)
+	tool := `{"type":"function","name":"lookup","description":"Look up a value.","input_schema":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}}`
+	simScript(t, "codex-subscription", `{"turns":[{"respond":"tool_call","toolSelect":{"candidates":["lookup"],"args":{"q":"first"}}},{"respond":"text","text":"final answer"}]}`)
+	status, body := post(t, "/codex-ws/v1/messages",
+		`{"model":"model-codex-ws","max_tokens":64,"tools":[`+tool+`],"messages":[{"role":"user","content":"hello"}]}`, nil)
+	if status != http.StatusOK {
+		t.Fatalf("first turn: %d %s", status, body)
+	}
+	var reply struct {
+		Content []struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(body), &reply); err != nil {
+		t.Fatalf("first reply: %v: %s", err, body)
+	}
+	callID := ""
+	for _, block := range reply.Content {
+		if block.Type == "tool_use" {
+			callID = block.ID
+		}
+	}
+	if callID == "" {
+		t.Fatalf("first reply carried no tool call: %s", body)
+	}
+	// Rotate the credential: the next exchange refreshes it and carries a new
+	// revision, which must supersede the parked socket.
+	rewriteCredential(t, map[string]any{
+		"access_token":  claimsToken(t, 0),
+		"refresh_token": seedRefresh,
+		"account_id":    account,
+		"expires_at":    time.Now().Add(10 * time.Second).UTC().Format(time.RFC3339),
+	}, nil)
+	second := `{"model":"model-codex-ws","max_tokens":64,"tools":[` + tool + `],"messages":[` +
+		`{"role":"user","content":"hello"},` +
+		`{"role":"assistant","content":[{"type":"tool_use","id":"` + callID + `","name":"lookup","input":{"q":"first"}}]},` +
+		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + callID + `","content":"value"}]}]}`
+	if status, body := post(t, "/codex-ws/v1/messages", second, nil); status != http.StatusOK {
+		t.Fatalf("second turn: %d %s", status, body)
+	}
+	upgrades := 0
+	for _, request := range simRequests(t, "codex-subscription") {
+		if request.Method == "GET" {
+			upgrades++
+		}
+	}
+	if upgrades != 2 {
+		t.Errorf("%d WebSocket upgrades, want 2 (the rotated revision must evict the parked socket)", upgrades)
+	}
+	if len(oauthRequests(t)) != 1 {
+		t.Errorf("%d refresh requests, want exactly one", len(oauthRequests(t)))
+	}
+}
+
 // TestSubscriptionWebSocketToolLoop proves one authenticated socket serves a
 // tool loop: prewarm, then incremental frames carrying only new input.
 func TestSubscriptionWebSocketToolLoop(t *testing.T) {
