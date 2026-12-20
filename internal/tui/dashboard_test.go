@@ -116,6 +116,26 @@ func TestDashboardSummaryShowsEnvelopeActivity(t *testing.T) {
 	}
 }
 
+// TestDashboardSummaryShowsSubscriptionQuota proves the Summary view surfaces
+// the quota a subscription mount reported.
+func TestDashboardSummaryShowsSubscriptionQuota(t *testing.T) {
+	m := NewModelForProviders([]ProviderMeta{{Concurrency: 4}})
+	m.width = 100
+	m.height = 40
+	m.tab = tabDashboard
+	m.snap.SubscriptionQuota = metrics.SubscriptionQuota{
+		Plan:    "plus",
+		Primary: metrics.SubscriptionWindow{Known: true, UsedPercent: 42.5},
+		Credits: metrics.SubscriptionCredits{Known: true, Balance: 12.5},
+	}
+	v := m.View()
+	for _, want := range []string{"Subscription:", "plan plus", "primary 42.5%", "credits 12.50"} {
+		if !strings.Contains(v.Content, want) {
+			t.Errorf("Summary should show %q, got:\n%s", want, v.Content)
+		}
+	}
+}
+
 func TestDashboardSummaryShowsAborted(t *testing.T) {
 	m := NewModelForProviders([]ProviderMeta{{Concurrency: 4}})
 	m.width = 100
