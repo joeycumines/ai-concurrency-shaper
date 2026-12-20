@@ -93,11 +93,17 @@ func (p *profileState) rotateOAuth(refresh string) (grant oauthGrant, next strin
 	}
 	delete(p.oauth.refresh, refresh)
 	p.oauth.rotated[refresh] = true
-	access, next := mintOAuthToken("at_"), mintOAuthToken("rt_")
+	next = mintOAuthToken("rt_")
 	grant.Expires = time.Now().Add(time.Hour)
-	p.oauth.access[access] = grant
 	p.oauth.refresh[next] = grant
 	return grant, next, http.StatusOK, ""
+}
+
+// registerOAuthAccess records one issued access token.
+func (p *profileState) registerOAuthAccess(grant oauthGrant, access string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.oauth.access[access] = grant
 }
 
 // oauthAccess reports whether the access token is one this profile issued and
@@ -110,6 +116,17 @@ func (p *profileState) oauthAccess(token string) (oauthGrant, bool) {
 		return oauthGrant{}, false
 	}
 	return grant, true
+}
+
+// subscriptionGrant resolves an inference bearer against the OAuth profile's
+// issued tokens, so the Codex backend accepts only credentials the token
+// endpoint actually minted.
+func (s *simulator) subscriptionGrant(token string) (oauthGrant, bool) {
+	profile := s.profile("codex-oauth")
+	if profile == nil {
+		return oauthGrant{}, false
+	}
+	return profile.oauthAccess(token)
 }
 
 // oauthRequest is one parsed token-endpoint request: form or JSON.
@@ -165,8 +182,10 @@ func handleOAuth(ex *exchange) {
 	}
 	ex.accept()
 	now := time.Now()
+	access := oauthJWT(grant, now)
+	ex.profile.registerOAuthAccess(grant, access)
 	ex.writeJSON(http.StatusOK, map[string]any{
-		"access_token":  oauthJWT(grant, now),
+		"access_token":  access,
 		"refresh_token": next,
 		"id_token":      oauthJWT(grant, now),
 		"account_id":    grant.Account,

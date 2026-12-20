@@ -60,6 +60,9 @@ func (ex *exchange) requireCodexHeaders() (reason, detail string) {
 	if !ok || strings.TrimSpace(bearer) == "" {
 		return "missing bearer credential", "missing or malformed Authorization bearer"
 	}
+	if _, issued := ex.sim.subscriptionGrant(bearer); !issued {
+		return "unknown inference credential", "the bearer was not issued by the token endpoint"
+	}
 	if ex.header("OpenAI-Organization") != "" || ex.header("OpenAI-Project") != "" {
 		return "platform identity on a subscription request", "OpenAI-Organization and OpenAI-Project are reserved for API-key actors"
 	}

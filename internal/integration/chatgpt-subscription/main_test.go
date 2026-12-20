@@ -194,11 +194,7 @@ const messagesRequest = `{"model":"model-codex-sse","max_tokens":64,"messages":[
 // profile (dropping OAuth traffic).
 func codexRequests(t *testing.T) []simRequest {
 	t.Helper()
-	var out []simRequest
-	for _, request := range simRequests(t, "codex-subscription") {
-		out = append(out, request)
-	}
-	return out
+	return simRequests(t, "codex-subscription")
 }
 
 // TestSubscriptionSSEShapingAndAffinity proves a converted Messages request
