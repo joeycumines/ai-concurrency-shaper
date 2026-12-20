@@ -104,6 +104,12 @@ func handleCodexSubscription(ex *exchange) {
 			ex.reject(http.StatusBadRequest, reason, map[string]string{"detail": detail})
 			return
 		}
+		// The vendor attaches quota telemetry to every inference response.
+		ex.w.Header().Set("x-codex-plan-type", "plus")
+		ex.w.Header().Set("x-codex-primary-used-percent", "14.5")
+		ex.w.Header().Set("x-codex-primary-window-minutes", "300")
+		ex.w.Header().Set("x-codex-secondary-used-percent", "6.2")
+		ex.w.Header().Set("x-codex-secondary-window-minutes", "10080")
 		handleResponses(ex, responsesBehavior{statelessStore: true, strictPairs: true})
 	case ex.path == "/responses/compact" && ex.r.Method == http.MethodPost:
 		// Retired on ChatGPT OAuth accounts: the vendor answers 404 here.
@@ -117,6 +123,7 @@ func handleCodexSubscription(ex *exchange) {
 		ex.w.Header().Set("x-models-etag", `W/"codex-mock"`)
 		ex.writeJSON(http.StatusOK, map[string]any{"models": []map[string]any{
 			{"slug": "opaque-codex", "display_name": "Opaque Codex", "visibility": "list", "supported_in_api": true, "use_responses_lite": false},
+			{"slug": "opaque-lite", "display_name": "Opaque Lite", "visibility": "list", "supported_in_api": true, "use_responses_lite": true},
 		}})
 	case ex.path == "/alpha/search" && ex.r.Method == http.MethodPost:
 		var body map[string]json.RawMessage

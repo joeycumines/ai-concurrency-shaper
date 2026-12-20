@@ -255,6 +255,26 @@ func TestSubscriptionSSEShapingAndAffinity(t *testing.T) {
 	if len(sent.Input) == 0 {
 		t.Error("input was not an array of items")
 	}
+
+	// The vendor quota headers are retained and exported with closed labels.
+	var samples []struct {
+		Name   string            `json:"name"`
+		Labels map[string]string `json:"labels"`
+		Value  string            `json:"value"`
+	}
+	raw := harnessctl(t, "scrape", "-url", "http://shaper:9090/metrics", "-family", "shaper_subscription_rate_limit_used_percent")
+	if err := json.Unmarshal(raw, &samples); err != nil {
+		t.Fatalf("scrape: %v: %s", err, raw)
+	}
+	primary := false
+	for _, sample := range samples {
+		if sample.Labels["provider"] == "codex-sse" && sample.Labels["window"] == "primary" {
+			primary = sample.Value == "14.5"
+		}
+	}
+	if !primary {
+		t.Fatalf("the subscription quota series is missing: %s", raw)
+	}
 }
 
 // TestSubscriptionJSONClientAggregation proves a non-streaming client gets one
@@ -452,6 +472,23 @@ func TestSubscriptionResponsesLite(t *testing.T) {
 	if len(sent.Input) == 0 || sent.Input[0].Type != "additional_tools" || sent.Input[0].Role != "developer" ||
 		len(sent.Input[0].Tools) != 1 || sent.Input[0].Tools[0].Name != "lookup" {
 		t.Errorf("input does not lead with the additional_tools definitions: %s", requests[0].body(t))
+	}
+}
+
+// TestSubscriptionCatalogDrivesLite proves the fetched Codex catalog selects
+// the Lite shape for the model it marks, with no name inference.
+func TestSubscriptionCatalogDrivesLite(t *testing.T) {
+	resetSuite(t)
+	status, body := post(t, "/codex-catalog/v1/messages", `{"model":"model-codex-catalog","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`, nil)
+	if status != http.StatusOK {
+		t.Fatalf("status %d body %s", status, body)
+	}
+	requests := codexRequests(t)
+	if len(requests) != 1 {
+		t.Fatalf("%d upstream requests, want 1", len(requests))
+	}
+	if got := requests[0].Headers["X-Openai-Internal-Codex-Responses-Lite"]; got != "true" {
+		t.Errorf("Lite header = %q, want true for a catalog Lite model", got)
 	}
 }
 
