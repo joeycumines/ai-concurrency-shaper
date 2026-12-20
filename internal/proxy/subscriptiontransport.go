@@ -1,0 +1,250 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
+)
+
+const socketLimit = 16 << 20
+
+type subscriptionTransport struct {
+	inner    http.RoundTripper
+	mu       sync.Mutex
+	turns    map[auth.SubscriptionRouting]turnAffinity
+	cooldown time.Time
+}
+
+type turnAffinity struct {
+	state   string
+	expires time.Time
+}
+
+func (t *subscriptionTransport) Unwrap() http.RoundTripper { return t.inner }
+
+func (t *subscriptionTransport) affinity(key auth.SubscriptionRouting, value string) string {
+	if key.Scope == "" || key.Session == "" || key.Turn == "" {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	if entry := t.turns[key]; entry.expires.After(now) {
+		return entry.state
+	}
+	if value == "" || len(value) > 4096 || strings.ContainsAny(value, "\r\n") {
+		return ""
+	}
+	if t.turns == nil {
+		t.turns = make(map[auth.SubscriptionRouting]turnAffinity)
+	}
+	if len(t.turns) >= 1024 {
+		for k, v := range t.turns {
+			if !v.expires.After(now) {
+				delete(t.turns, k)
+			}
+		}
+		if len(t.turns) >= 1024 {
+			return ""
+		}
+	}
+	t.turns[key] = turnAffinity{value, now.Add(30 * time.Minute)}
+	return value
+}
+
+func (t *subscriptionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	key, ok := auth.SubscriptionRoutingFromContext(req.Context())
+	if !ok {
+		return t.inner.RoundTrip(req)
+	}
+	req = req.Clone(req.Context())
+	req.Header.Del("X-Codex-Turn-State")
+	applyState := func() {
+		if state := t.affinity(key, ""); state != "" {
+			req.Header.Set("X-Codex-Turn-State", state)
+		}
+	}
+	applyState()
+	t.mu.Lock()
+	ready := !time.Now().Before(t.cooldown)
+	t.mu.Unlock()
+	if key.WebSocket && ready && req.GetBody != nil && req.ContentLength > 0 && req.ContentLength <= socketLimit {
+		resp, err := t.socket(req, key)
+		if resp != nil || err != nil {
+			_ = req.Body.Close() // The socket used a replay copy.
+			return resp, err
+		}
+		if req.Context().Err() != nil {
+			_ = req.Body.Close() // No fallback on cancellation.
+			return nil, req.Context().Err()
+		}
+		t.mu.Lock()
+		t.cooldown = time.Now().Add(5 * time.Minute)
+		t.mu.Unlock()
+		applyState()
+	}
+	resp, err := t.inner.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusOK {
+		t.affinity(key, resp.Header.Get("X-Codex-Turn-State"))
+	}
+	return resp, err
+}
+
+// A nil response and nil error allow fallback while generation is still impossible.
+func (t *subscriptionTransport) socket(req *http.Request, key auth.SubscriptionRouting) (*http.Response, error) {
+	body, err := req.GetBody()
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, socketLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	var frame map[string]json.RawMessage
+	if len(data) > socketLimit || json.Unmarshal(data, &frame) != nil || frame == nil {
+		return nil, nil
+	}
+	frame["type"] = json.RawMessage(`"response.create"`)
+	frame["generate"] = json.RawMessage("false")
+	delete(frame, "stream")
+	warm, err := json.Marshal(frame)
+	if err != nil || len(warm) > socketLimit {
+		return nil, nil
+	}
+	headers := req.Header.Clone()
+	headers.Set("OpenAI-Beta", "responses_websockets=2026-02-06")
+	headers.Del("Content-Length")
+	client := &http.Client{Transport: t.inner, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ctx, cancel := context.WithTimeout(req.Context(), 15*time.Second)
+	defer cancel()
+	conn, upgrade, err := websocket.Dial(ctx, req.URL.String(), &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers})
+	if err != nil {
+		if upgrade != nil {
+			if upgrade.StatusCode == 401 || upgrade.StatusCode == 403 || upgrade.StatusCode == 429 {
+				return upgrade, nil
+			}
+			if upgrade.Body != nil {
+				_ = upgrade.Body.Close()
+			} // Discard failed handshake.
+		}
+		return nil, nil
+	}
+	owned := true
+	defer func() {
+		if owned {
+			_ = conn.CloseNow()
+		}
+	}()
+	conn.SetReadLimit(socketLimit)
+	t.affinity(key, upgrade.Header.Get("X-Codex-Turn-State"))
+	if conn.Write(ctx, websocket.MessageText, warm) != nil {
+		return nil, nil
+	}
+	for {
+		event, raw, err := readSocketEvent(ctx, conn)
+		if err != nil {
+			return nil, nil
+		}
+		switch event.Type {
+		case "codex.response.metadata":
+			t.affinity(key, event.State)
+		case "response.completed":
+			if event.Response.ID == "" {
+				return nil, nil
+			}
+			id, err := json.Marshal(event.Response.ID)
+			if err != nil {
+				return nil, err
+			}
+			frame["previous_response_id"] = id
+			frame["input"] = json.RawMessage("[]")
+			delete(frame, "generate")
+			payload, err := json.Marshal(frame)
+			if err != nil || len(payload) > socketLimit {
+				return nil, nil
+			}
+			// Once the write begins even a write error can mean the server started work.
+			if err := conn.Write(req.Context(), websocket.MessageText, payload); err != nil {
+				return nil, socketWriteError{err}
+			}
+			owned = false
+			stream := &socketStream{ctx: req.Context(), conn: conn, metadata: func(state string) { t.affinity(key, state) }}
+			return &http.Response{Request: req, StatusCode: 200, Status: "200 OK", Header: http.Header{"Content-Type": {"text/event-stream"}}, ContentLength: -1, Body: stream}, nil
+		case "error", "response.failed", "response.incomplete":
+			status := event.Status
+			if status < 400 || status > 599 {
+				status = 502
+			}
+			return &http.Response{Request: req, StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, ContentLength: int64(len(raw)), Body: io.NopCloser(bytes.NewReader(raw))}, nil
+		}
+	}
+}
+
+type socketWriteError struct{ error }
+
+func (socketWriteError) IsNonRetryable() bool { return true }
+
+type socketEvent struct {
+	Type     string `json:"type"`
+	State    string `json:"x-codex-turn-state"`
+	Status   int    `json:"status"`
+	Response struct {
+		ID string `json:"id"`
+	} `json:"response"`
+}
+
+func readSocketEvent(ctx context.Context, conn *websocket.Conn) (socketEvent, []byte, error) {
+	var event socketEvent
+	kind, raw, err := conn.Read(ctx)
+	if err != nil {
+		return event, nil, err
+	}
+	if kind != websocket.MessageText || json.Unmarshal(raw, &event) != nil || event.Type == "" || strings.ContainsAny(event.Type, "\r\n") {
+		return event, nil, errors.New("invalid subscription WebSocket event")
+	}
+	return event, raw, nil
+}
+
+type socketStream struct {
+	ctx      context.Context
+	conn     *websocket.Conn
+	metadata func(string)
+	pending  bytes.Buffer
+	terminal bool
+}
+
+func (s *socketStream) Read(p []byte) (int, error) {
+	if s.pending.Len() != 0 {
+		return s.pending.Read(p)
+	}
+	if s.terminal {
+		return 0, io.EOF
+	}
+	event, raw, err := readSocketEvent(s.ctx, s.conn)
+	if err != nil {
+		return 0, err
+	}
+	switch event.Type {
+	case "response.completed", "response.failed", "response.incomplete", "error":
+		s.terminal = true
+	case "codex.response.metadata":
+		s.metadata(event.State)
+	}
+	s.pending.WriteString("event: " + event.Type + "\ndata: ")
+	if err := json.Compact(&s.pending, raw); err != nil {
+		return 0, err
+	}
+	s.pending.WriteString("\n\n")
+	return s.pending.Read(p)
+}
+func (s *socketStream) Close() error { return s.conn.CloseNow() }

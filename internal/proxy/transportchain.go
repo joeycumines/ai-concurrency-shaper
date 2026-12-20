@@ -34,6 +34,7 @@ func buildUpstreamTransport(cfg *proxyConfig) http.RoundTripper {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
+	transport = &subscriptionTransport{inner: transport}
 	if cfg.maxRetries != 0 {
 		var checkRetry retry.CheckRetry
 		if cfg.retrySkipOn429 {

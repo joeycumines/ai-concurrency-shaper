@@ -16,12 +16,16 @@
 package proxy
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/circuitbreaker"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
 
 // reauthTransport recovers from an upstream rejection of a rotating
@@ -44,6 +48,9 @@ func (t *reauthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	reauth, ok := auth.ReauthenticationFromContext(req.Context())
 	if !ok {
 		return t.inner.RoundTrip(req)
+	}
+	if source, ok := reauth.Source.(*auth.ChatGPTSource); ok {
+		return t.roundTripSubscription(req, source, reauth)
 	}
 
 	// The retry layer re-sends the same request on every attempt, carrying
@@ -105,6 +112,79 @@ func (t *reauthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		_ = resp.Body.Close()
 	}
 	return t.inner.RoundTrip(resend)
+}
+
+func (t *reauthTransport) roundTripSubscription(req *http.Request, source *auth.ChatGPTSource, reauth auth.Reauthentication) (*http.Response, error) {
+	credential, ok := auth.SubscriptionCredential(req.Context(), source)
+	if !ok {
+		return t.inner.RoundTrip(req)
+	}
+	// A retry after another exchange refreshed the grant must not resend the
+	// old token. The source validates that the owner is unchanged.
+	current, err := source.Snapshot(req.Context())
+	if err != nil {
+		return nil, err
+	}
+	send := req.Clone(auth.WithSubscriptionCredential(req.Context(), source, current))
+	reauth.Apply(send.Header, current.AccessToken)
+	resp, err := t.inner.RoundTrip(send)
+	if err != nil || resp == nil || transcode.CommittedStreamFromContext(req.Context()) || !subscriptionCredentialRejected(resp) {
+		return resp, err
+	}
+	if req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
+		return resp, nil
+	}
+	fresh, err := source.Refresh(req.Context(), current)
+	if err != nil || fresh.AccessToken == current.AccessToken ||
+		fresh.AccountID != credential.AccountID || fresh.UserID != credential.UserID {
+		return resp, nil
+	}
+	resend := req.Clone(auth.WithSubscriptionCredential(req.Context(), source, fresh))
+	if req.GetBody != nil {
+		body, err := req.GetBody()
+		if err != nil {
+			return resp, nil
+		}
+		resend.Body = body
+	}
+	reauth.Apply(resend.Header, fresh.AccessToken)
+	if state := upstreamAttemptStateFromContext(resend.Context()); state != nil {
+		state.started.Store(false)
+	}
+	if resp.Body != nil {
+		_ = resp.Body.Close() // Discard the refused attempt before resending.
+	}
+	return t.inner.RoundTrip(resend)
+}
+
+// subscriptionResponseBody preserves the inspected response prefix for the
+// regular error-conversion path when refresh is not appropriate or fails.
+type subscriptionResponseBody struct {
+	io.Reader
+	io.Closer
+}
+
+func subscriptionCredentialRejected(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusUnauthorized || resp.Body == nil {
+		return false
+	}
+	const maxErrorBytes = 64 << 10
+	body := resp.Body
+	prefix, err := io.ReadAll(io.LimitReader(body, maxErrorBytes+1))
+	resp.Body = subscriptionResponseBody{Reader: io.MultiReader(bytes.NewReader(prefix), body), Closer: body}
+	if err != nil || len(prefix) > maxErrorBytes {
+		return false
+	}
+	var failure struct {
+		Detail string `json:"detail"`
+		Error  struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(prefix, &failure) != nil {
+		return false
+	}
+	return failure.Detail == "Unauthorized" || failure.Error.Code == "token_expired" || failure.Error.Code == "invalid_token"
 }
 
 // Unwrap exposes the inner transport to the retry/breaker detection walk.
