@@ -54,7 +54,6 @@ func cellKey(cell matrixCell) string {
 var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S5, cell: "messages->messages", profile: "anthropic-fable-strict@main", stream: true}:             {status: 400},
 	{scenario: S3, cell: "messages->responses", profile: "responses-openai-gpt62-strict@t2", stream: false}:      {status: 200, errorEvent: false, identityLost: false},
-	{scenario: S3, cell: "messages->responses", profile: "responses-openai-gpt62-strict@t2", stream: true}:       {status: 400},
 	{scenario: S5, cell: "messages->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:     {status: 400},
 	{scenario: S3, cell: "messages->responses", profile: "responses-azure-stateless@t2", stream: false}:          {status: 400},
 	{scenario: S3, cell: "messages->responses", profile: "responses-azure-stateless@t2", stream: true}:           {status: 400},
@@ -100,7 +99,6 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S2, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: true}:                 {status: 400},
 	{scenario: S3, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: true}:                 {status: 200, errorEvent: false, identityLost: false},
 	{scenario: S2, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t1", stream: false}:        {status: 400},
-	{scenario: S3, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t2", stream: false}:        {status: 400},
 	{scenario: S2, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t1", stream: true}:         {status: 400},
 	{scenario: S5, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:       {status: 400},
 	{scenario: S5, cell: "gemini->gemini", profile: "gemini-gc-strict-v4@main", stream: false}:                   {status: 200},
@@ -187,14 +185,12 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S5, cell: "gemini->messages", profile: "anthropic-fable-strict@main", stream: true}: {status: 400},
 	// The streamed reasoning item reaches the strict upstream without its
 	// paired item: the streaming restore does not yet re-apply paired ids.
-	{scenario: S3, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t2", stream: true}: {status: 400},
 	// Newly pinned from an observed run: the strict upstream refused the
 	// replayed thinking block ("bound to a different conversation") after the
 	// older thinking run was pruned, which changes the prefix its signature
 	// binds. The pin records the status only, so it cannot by itself
 	// distinguish an upstream refusal from a proxy-generated 400, though the
 	// observed body was the upstream's own error.
-	{scenario: S3, cell: "gemini->messages", profile: "anthropic-fable-strict@t2", stream: true}: {status: 400},
 }
 
 // scenarioDefaults is each scenario's default expected outcome.
