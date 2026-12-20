@@ -139,6 +139,7 @@ func buildProvider(p *config.Provider) (*proxy.Proxy, *metrics.Collector, *journ
 		return nil, nil, nil, fmt.Errorf("proxy config: %w", err)
 	}
 	transport := &http.Transport{
+		ForceAttemptHTTP2:   p.ChatGPTProfile != "",
 		MaxIdleConns:        200,
 		MaxIdleConnsPerHost: p.MaxIdleConnsPerHost(),
 		IdleConnTimeout:     120 * time.Second,
@@ -258,6 +259,9 @@ func logProviderConfig(pr *config.Provider) {
 		// classifier from reading these as actionable prose (same discipline
 		// as failure-hold above). Only references are logged - never values.
 		source := pr.AuthSource
+		if pr.ChatGPTProfile != "" {
+			source = "chatgpt:" + pr.ChatGPTProfile
+		}
 		if source == "" {
 			source = "none"
 		}
@@ -370,6 +374,12 @@ func run() error {
 	if cfg.Server.Version {
 		fmt.Println(buildVersion())
 		return nil
+	}
+	loginCtx, stopLogin := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	loginHandled, loginErr := cfg.LoginChatGPT(loginCtx, os.Stdout)
+	stopLogin()
+	if loginHandled {
+		return loginErr
 	}
 
 	// In TUI mode, capture output of the global stdlib logger and slog.Default()
@@ -633,7 +643,13 @@ func run() error {
 		defer signal.Stop(reloadCh)
 	}
 	if len(reloadSignals) > 0 || cfg.Server.TranscodeEnvelopeKeyReloadInterval > 0 {
+		reloadDone := make(chan struct{})
+		defer func() {
+			stop()
+			<-reloadDone
+		}()
 		go func() {
+			defer close(reloadDone)
 			var tick <-chan time.Time
 			if interval := cfg.Server.TranscodeEnvelopeKeyReloadInterval; interval > 0 {
 				ticker := time.NewTicker(interval)
