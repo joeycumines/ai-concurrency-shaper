@@ -420,6 +420,24 @@ func (m Model) dashboardLines() []string {
 	for _, row := range packParts(summaryParts, max(m.viewportWidth()-2, 0), "  \u2502  ") {
 		lines = append(lines, "  "+row)
 	}
+	if quota := m.snap.SubscriptionQuota; quota.Plan != "" || quota.Primary.Known || quota.Secondary.Known || quota.Credits.Known {
+		parts := make([]string, 0, 4)
+		if quota.Plan != "" {
+			parts = append(parts, "plan "+quota.Plan)
+		}
+		if quota.Primary.Known {
+			parts = append(parts, fmt.Sprintf("primary %.1f%%", quota.Primary.UsedPercent))
+		}
+		if quota.Secondary.Known {
+			parts = append(parts, fmt.Sprintf("secondary %.1f%%", quota.Secondary.UsedPercent))
+		}
+		if quota.Credits.Known {
+			parts = append(parts, fmt.Sprintf("credits %.2f", quota.Credits.Balance))
+		}
+		for _, row := range packParts([]string{"Subscription: " + strings.Join(parts, " ")}, max(m.viewportWidth()-2, 0), "  \u2502  ") {
+			lines = append(lines, "  "+row)
+		}
+	}
 
 	return lines
 }

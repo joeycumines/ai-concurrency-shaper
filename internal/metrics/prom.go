@@ -247,6 +247,65 @@ func WritePrometheusFleet(w io.Writer, providers []ProviderSnapshot) error {
 		}))
 	}
 
+	// Subscription upstream quota, one family per signal: the latest report
+	// per mount. Unknown windows and credits are omitted rather than
+	// published as zeroes. Every label value is from a closed set.
+	var usedLines, resetLines, windowLines, balanceLines, creditLines, updateLines []string
+	for i, p := range providers {
+		quota := p.Snapshot.SubscriptionQuota
+		for _, window := range []struct {
+			name  string
+			value SubscriptionWindow
+		}{{name: "primary", value: quota.Primary}, {name: "secondary", value: quota.Secondary}} {
+			if !window.value.Known {
+				continue
+			}
+			usedLines = append(usedLines, fmt.Sprintf(
+				"shaper_subscription_rate_limit_used_percent{%s,window=%q} %g\n",
+				labels[i], window.name, window.value.UsedPercent))
+			if !window.value.ResetAt.IsZero() {
+				resetLines = append(resetLines, fmt.Sprintf(
+					"shaper_subscription_rate_limit_reset_timestamp_seconds{%s,window=%q} %d\n",
+					labels[i], window.name, window.value.ResetAt.Unix()))
+			}
+			if window.value.WindowMinutes > 0 {
+				windowLines = append(windowLines, fmt.Sprintf(
+					"shaper_subscription_rate_limit_window_seconds{%s,window=%q} %d\n",
+					labels[i], window.name, window.value.WindowMinutes*60))
+			}
+		}
+		if credits := quota.Credits; credits.Known {
+			balanceLines = append(balanceLines, fmt.Sprintf(
+				"shaper_subscription_credits_balance{%s} %g\n", labels[i], credits.Balance))
+			for _, flag := range []struct {
+				kind  string
+				value bool
+			}{{kind: "has_credits", value: credits.HasCredits}, {kind: "unlimited", value: credits.Unlimited}} {
+				value := 0
+				if flag.value {
+					value = 1
+				}
+				creditLines = append(creditLines, fmt.Sprintf(
+					"shaper_subscription_credits{%s,kind=%q} %d\n", labels[i], flag.kind, value))
+			}
+		}
+		for _, source := range []struct {
+			name  string
+			count int64
+		}{{name: "header", count: quota.HeaderUpdates}, {name: "stream", count: quota.StreamUpdates}} {
+			if source.count == 0 {
+				continue
+			}
+			updateLines = append(updateLines, fmt.Sprintf(
+				"shaper_subscription_quota_updates_total{%s,source=%q} %d\n", labels[i], source.name, source.count))
+		}
+	}
+	for _, family := range [][]string{usedLines, resetLines, windowLines, balanceLines, creditLines, updateLines} {
+		if len(family) > 0 {
+			families = append(families, family)
+		}
+	}
+
 	// Reasoning-envelope misses, one series per cause. Only non-zero causes
 	// are exported: a provider that has never missed reasoning should not
 	// publish a row of zeroes pretending to be a diagnosis.

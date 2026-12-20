@@ -158,7 +158,7 @@ func (t *subscriptionTransport) generate(req *http.Request, key auth.Subscriptio
 	if err := conn.Write(req.Context(), websocket.MessageText, payload); err != nil {
 		return nil, socketWriteError{err}
 	}
-	stream := &socketStream{ctx: req.Context(), conn: conn, metadata: func(state string) { t.affinity(key, state) }}
+	stream := &socketStream{ctx: req.Context(), conn: conn, metadata: func(state string) { t.affinity(key, state) }, quota: t.observeRateLimits}
 	if key.Scope != "" && key.Session != "" && key.Turn != "" && key.Revision != "" && len(history.items) > 0 {
 		stream.reuse = func(id string, output []json.RawMessage) bool {
 			if id == "" || len(output) == 0 || !history.appendItems(output) {

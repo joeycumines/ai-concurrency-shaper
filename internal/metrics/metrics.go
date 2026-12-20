@@ -134,6 +134,10 @@ type Collector struct {
 	principalMu             sync.Mutex
 	principalAuthRejections map[PrincipalRejectionKey]int64
 
+	// Subscription upstream quota, the latest accepted report per mount.
+	quotaMu sync.Mutex
+	quota   SubscriptionQuota
+
 	// Ring buffer of completed requests.
 	logMu    sync.Mutex
 	logBuf   [maxLogEntries]RequestLogEntry
@@ -357,6 +361,39 @@ func (c *Collector) IncPrincipalAuthRejection(mode, reason string) {
 	}
 	c.principalAuthRejections[PrincipalRejectionKey{Mode: mode, Reason: reason}]++
 	c.principalMu.Unlock()
+}
+
+// ObserveSubscriptionQuota merges one subscription upstream quota report.
+// Only fields the report actually carried overwrite the retained state, so an
+// in-band event with just the primary window keeps a known secondary window.
+// source is "header" or "stream".
+func (c *Collector) ObserveSubscriptionQuota(report SubscriptionQuota, source string) {
+	c.quotaMu.Lock()
+	defer c.quotaMu.Unlock()
+	if report.Plan != "" {
+		c.quota.Plan = report.Plan
+	}
+	if report.Active != "" {
+		c.quota.Active = report.Active
+	}
+	if report.Primary.Known {
+		c.quota.Primary = report.Primary
+	}
+	if report.Secondary.Known {
+		c.quota.Secondary = report.Secondary
+	}
+	if report.Credits.Known {
+		c.quota.Credits = report.Credits
+	}
+	if !report.ObservedAt.IsZero() {
+		c.quota.ObservedAt = report.ObservedAt
+	}
+	switch source {
+	case "header":
+		c.quota.HeaderUpdates++
+	case "stream":
+		c.quota.StreamUpdates++
+	}
 }
 
 // RecordStatus records an HTTP status code.
@@ -708,6 +745,9 @@ func (c *Collector) Reset() {
 	c.principalMu.Lock()
 	c.principalAuthRejections = nil
 	c.principalMu.Unlock()
+	c.quotaMu.Lock()
+	c.quota = SubscriptionQuota{}
+	c.quotaMu.Unlock()
 	c.logMu.Lock()
 	c.logHead = 0
 	c.logCount = 0
@@ -808,6 +848,10 @@ func (c *Collector) Snapshot() Snapshot {
 	}
 	c.principalMu.Unlock()
 
+	c.quotaMu.Lock()
+	s.SubscriptionQuota = c.quota
+	c.quotaMu.Unlock()
+
 	// Calculate oldest queued age from in-flight snapshot.
 	var oldestQueue time.Duration
 	for _, e := range s.InFlight {
@@ -897,6 +941,40 @@ type Snapshot struct {
 	GeminiSignatureOperations map[string]int64
 	// ContinuationHops counts continuation hops, keyed as "dialect\x00outcome".
 	ContinuationHops map[string]int64
+	// SubscriptionQuota is the latest quota telemetry a subscription
+	// upstream reported through HTTP headers or in-band stream frames.
+	SubscriptionQuota SubscriptionQuota
+}
+
+// SubscriptionQuota is the most recent vendor-reported quota state for one
+// subscription mount. A zero window or credits value means "not reported";
+// ObservedAt marks the last accepted report.
+type SubscriptionQuota struct {
+	Plan       string
+	Active     string
+	Primary    SubscriptionWindow
+	Secondary  SubscriptionWindow
+	Credits    SubscriptionCredits
+	ObservedAt time.Time
+	// HeaderUpdates and StreamUpdates count accepted reports by source.
+	HeaderUpdates int64
+	StreamUpdates int64
+}
+
+// SubscriptionWindow is one rolling quota window. ResetAt is absolute.
+type SubscriptionWindow struct {
+	Known         bool
+	UsedPercent   float64
+	WindowMinutes int64
+	ResetAt       time.Time
+}
+
+// SubscriptionCredits is the credit balance a plan may spill into.
+type SubscriptionCredits struct {
+	Known      bool
+	HasCredits bool
+	Unlimited  bool
+	Balance    float64
 }
 
 // CBStats is a snapshot of circuit breaker state for the TUI.

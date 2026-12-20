@@ -605,3 +605,35 @@ func TestWritePrometheusSignatureStoreFamily(t *testing.T) {
 		}
 	}
 }
+
+func TestWritePrometheusSubscriptionQuotaFamilies(t *testing.T) {
+	c := NewCollector()
+	reset := time.Unix(1_700_003_600, 0)
+	c.ObserveSubscriptionQuota(SubscriptionQuota{
+		Primary: SubscriptionWindow{Known: true, UsedPercent: 14.5, WindowMinutes: 300, ResetAt: reset},
+		Credits: SubscriptionCredits{Known: true, HasCredits: true},
+	}, "header")
+	c.ObserveSubscriptionQuota(SubscriptionQuota{
+		Secondary: SubscriptionWindow{Known: true, UsedPercent: 6},
+	}, "stream")
+	var buf bytes.Buffer
+	if err := WritePrometheusFleet(&buf, []ProviderSnapshot{{Name: "p", Snapshot: c.Snapshot()}}); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		`shaper_subscription_rate_limit_used_percent{provider="p",window="primary"} 14.5`,
+		`shaper_subscription_rate_limit_used_percent{provider="p",window="secondary"} 6`,
+		`shaper_subscription_rate_limit_reset_timestamp_seconds{provider="p",window="primary"} 1700003600`,
+		`shaper_subscription_rate_limit_window_seconds{provider="p",window="primary"} 18000`,
+		`shaper_subscription_credits_balance{provider="p"} 0`,
+		`shaper_subscription_credits{provider="p",kind="has_credits"} 1`,
+		`shaper_subscription_credits{provider="p",kind="unlimited"} 0`,
+		`shaper_subscription_quota_updates_total{provider="p",source="header"} 1`,
+		`shaper_subscription_quota_updates_total{provider="p",source="stream"} 1`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+}

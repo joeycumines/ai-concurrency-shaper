@@ -20,11 +20,33 @@ const socketLimit = 16 << 20
 
 type subscriptionTransport struct {
 	inner    http.RoundTripper
+	quota    SubscriptionQuotaObserver
 	mu       sync.Mutex
 	idle     map[auth.SubscriptionRouting]*idleSocket
 	turns    map[auth.SubscriptionRouting]turnAffinity
 	latest   map[string]string
 	cooldown time.Time
+}
+
+// observeQuota retains the vendor quota the response headers report.
+func (t *subscriptionTransport) observeQuota(header http.Header) {
+	if t.quota == nil {
+		return
+	}
+	report := parseSubscriptionQuotaHeaders(header, time.Now())
+	if report.Plan != "" || report.Active != "" || report.Primary.Known || report.Secondary.Known || report.Credits.Known {
+		t.quota.ObserveSubscriptionQuota(report, "header")
+	}
+}
+
+// observeRateLimits retains the vendor quota one in-band frame reports.
+func (t *subscriptionTransport) observeRateLimits(raw []byte) {
+	if t.quota == nil {
+		return
+	}
+	if report, ok := parseCodexRateLimits(raw, time.Now()); ok {
+		t.quota.ObserveSubscriptionQuota(report, "stream")
+	}
 }
 
 type turnAffinity struct {
@@ -97,6 +119,9 @@ func (t *subscriptionTransport) RoundTrip(req *http.Request) (*http.Response, er
 		applyState()
 	}
 	resp, err := t.inner.RoundTrip(req)
+	if resp != nil {
+		t.observeQuota(resp.Header)
+	}
 	if err == nil && resp.StatusCode == http.StatusOK {
 		t.affinity(key, resp.Header.Get("X-Codex-Turn-State"))
 	}
@@ -159,6 +184,7 @@ func (t *subscriptionTransport) socket(req *http.Request, key auth.SubscriptionR
 	}()
 	conn.SetReadLimit(socketLimit)
 	t.affinity(key, upgrade.Header.Get("X-Codex-Turn-State"))
+	t.observeQuota(upgrade.Header)
 	if conn.Write(ctx, websocket.MessageText, warm) != nil {
 		return nil, nil
 	}
@@ -170,6 +196,8 @@ func (t *subscriptionTransport) socket(req *http.Request, key auth.SubscriptionR
 		switch event.Type {
 		case "codex.response.metadata":
 			t.affinity(key, event.State)
+		case "codex.rate_limits":
+			t.observeRateLimits(raw)
 		case "response.completed":
 			if event.Response.ID == "" {
 				return nil, nil
@@ -218,6 +246,7 @@ type socketStream struct {
 	ctx       context.Context
 	conn      *websocket.Conn
 	metadata  func(string)
+	quota     func([]byte)
 	pending   bytes.Buffer
 	terminal  bool
 	reuse     func(string, []json.RawMessage) bool
@@ -281,6 +310,8 @@ func (s *socketStream) Read(p []byte) (int, error) {
 		s.terminal = true
 	case "codex.response.metadata":
 		s.metadata(event.State)
+	case "codex.rate_limits":
+		s.quota(raw)
 	case "response.output_item.done":
 		if !s.recordItem(event) {
 			s.invalid = true // A duplicate, gap or over-bound snapshot cannot be trusted.
