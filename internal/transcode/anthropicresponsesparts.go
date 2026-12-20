@@ -482,7 +482,7 @@ func (s *anthropicResponsesStreamState) loseReasoningOnce() error {
 // its own, with nothing to show: the readable summary, where the client may see
 // it, was already streamed.
 func (s *anthropicResponsesStreamState) reasoningItemDone(item *ResponsesReasoningOutputItem) ([]AnthropicStreamEvent, error) {
-	token, ok := s.ctx.reasoningItemToken(item)
+	token, ok := s.ctx.reasoningItemToken(item, s.pairedItemIDs)
 	if !ok {
 		shown := s.capabilities.ProviderReasoningThinking && len(reasoningSummaryTexts(item)) > 0
 		if shown && item.EncryptedContent == "" && len(item.Content) == 0 {

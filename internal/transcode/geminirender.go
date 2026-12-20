@@ -349,7 +349,7 @@ func RenderGeminiRequest(
 				// content gets the documented placeholder.
 				if p.ThoughtSignature != "" {
 					part.ThoughtSignature = new(p.ThoughtSignature)
-				} else if context != nil && context.GeminiSignatures != nil {
+				} else if !p.BlockSignatureStore && context != nil && context.GeminiSignatures != nil {
 					key := context.GeminiSignatures.Key(context.GeminiSignatureScope, p.CallID, p.Namespace, p.Name, p.Arguments)
 					if sig, ok := context.GeminiSignatures.Get(key); ok {
 						part.ThoughtSignature = new(sig)

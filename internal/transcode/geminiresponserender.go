@@ -128,7 +128,7 @@ func geminiResponseParts(
 	for _, item := range response.Items {
 		switch value := item.(type) {
 		case *CanonicalMessageItem:
-			if value.Phase.Set && !phaseRecorded {
+			if value.Phase.Set && !phaseRecorded && !context.deferGeminiCarriers {
 				phaseRecorded = true
 				if err := report.Lose(
 					context.lossPolicy(), FeatureOutputPhase, "output[].phase",
@@ -169,7 +169,7 @@ func geminiResponseParts(
 				}
 				parts = append(parts, rendered...)
 			}
-			if token, ok := context.reasoningItemToken(reasoning); ok {
+			if token, ok := context.reasoningItemToken(reasoning, value.PairedItemIDs); ok {
 				parts = append(parts, geminiEnvelopePart(token))
 				continue
 			}
@@ -188,6 +188,15 @@ func geminiResponseParts(
 		default:
 			return nil, "", fmt.Errorf("response item: unknown canonical item type %T", item)
 		}
+	}
+	if context.deferGeminiCarriers {
+		var carriers geminiCarrierBatch
+		parts = carriers.collect(parts, context)
+		bundle, err := carriers.finish(context, report)
+		if err != nil {
+			return nil, "", err
+		}
+		parts = append(parts, bundle...)
 	}
 	finish, err := geminiFinishReason(response, report)
 	if err != nil {
@@ -278,6 +287,9 @@ func geminiOutputPart(part CanonicalPart, context *ExchangeContext, report *Conv
 // geminiFinishReason maps the stop reason. A refusal finishes with SAFETY,
 // recorded as a note, because that is the closest Gemini reason.
 func geminiFinishReason(response CanonicalResponse, report *ConversionReport) (string, error) {
+	if response.ContinuationToken != "" && geminiContinuationReason(response.IncompleteReason) {
+		return response.IncompleteReason, nil
+	}
 	switch response.Stop.Reason {
 	case CanonicalStopMaxTokens:
 		return "MAX_TOKENS", nil

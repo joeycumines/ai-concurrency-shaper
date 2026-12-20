@@ -230,6 +230,9 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 	// hashes the specification rather than any resolved credential value, so
 	// it never retains a secret.
 	reasoningAccountSource := p.AuthSource + "|" + p.TranscodeAuthSource
+	if p.ChatGPTProfile != "" {
+		reasoningAccountSource = strings.Join([]string{p.ChatGPTProfile, effectiveName(p), p.Prefix, p.ChatGPTCredentialFile}, "\x00")
+	}
 	switch p.TranscodeResponsesReasoningIDPolicy {
 	case "", "preserve", "omit":
 	default:
@@ -419,6 +422,10 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		return err
 	}
 
+	if err := p.validateDialectSettings(mappings); err != nil {
+		return err
+	}
+
 	// Apply model map, auth, body limits, and check duplicate client routes within this provider.
 	type transcodeTargetKey struct {
 		routeKey transcode.RouteKey
@@ -442,6 +449,14 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		Provider:  effectiveName(p),
 	}
 	for i := range mappings {
+		if p.ChatGPTProfile != "" {
+			if mappings[i].UpstreamProtocol != transcode.UpstreamResponses {
+				return fmt.Errorf("-chatgpt-profile requires a Responses upstream mapping")
+			}
+			if p.ChatGPTProfile != "siwc" && mappings[i].UpstreamPath == "/v1/responses" {
+				mappings[i].UpstreamPath = "/responses"
+			}
+		}
 		mappings[i].Mapping.Opencode = p.opencodePreset
 		targetKey := transcodeTargetKey{
 			routeKey: mappings[i].ClientRoute,
@@ -516,6 +531,7 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		mappings[i].Mapping.ExcludeEncryptedReasoningInclude = !p.TranscodeResponsesIncludeEncryptedReasoning
 		mappings[i].Mapping.ReasoningAccountDomain = p.TranscodeEnvelopeAccountDomain
 		mappings[i].Mapping.ReasoningAccountSourceSpec = reasoningAccountSource
+		mappings[i].Mapping.SubscriptionWebSocket = p.ChatGPTTransport == "websocket"
 		if mappings[i].ClientProtocol == transcode.ClientMessages {
 			mappings[i].Mapping.AnthropicPingInterval = p.TranscodeAnthropicPing
 		}
@@ -536,7 +552,7 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 			mappings[i].ContinuityKey = p.Name
 		}
 
-		if mappings[i].UpstreamProtocol == transcode.UpstreamGemini {
+		if p.usesGeminiSignatureStore(mappings[i].UpstreamProtocol) {
 			if p.geminiSignatureStore == nil {
 				p.geminiSignatureStore = transcode.NewGeminiSignatureStore(transcode.GeminiSignatureConfig{
 					Capacity:      p.TranscodeSignatureCap,
@@ -652,6 +668,9 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		nr, err := parseNativeRoute(raw)
 		if err != nil {
 			return err
+		}
+		if p.ChatGPTProfile != "" && nr.Protocol != transcode.NativeResponses {
+			return fmt.Errorf("-chatgpt-profile requires a native Responses route")
 		}
 		// A native route MAY share its client route with a transcode
 		// mapping: dispatch tries native first and falls through to the

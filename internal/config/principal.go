@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
@@ -140,6 +141,29 @@ func principalDefaults(settings principalSettings) principalSettings {
 // validatePrincipalSettings refuses an inconsistent configuration at startup,
 // before any socket binds.
 func (p *Provider) validatePrincipalSettings(settings principalSettings, server *Server) error {
+	if settings.JWKSRefresh < 0 {
+		return errors.New("-transcode-principal-jwks-refresh must be non-negative")
+	}
+	if settings.ClockSkew < 0 {
+		return errors.New("-transcode-principal-clock-skew must be non-negative")
+	}
+	mode := settings.Mode
+	if mode == "" {
+		mode = PrincipalModeAuto
+	}
+	if mode != PrincipalModeJWT && (settings.JWKS != "" || settings.JWKSCA != "" ||
+		settings.JWKSRefresh != 0 || settings.JWTHeader != "" || settings.Issuer != "" ||
+		len(settings.Audiences) != 0 || settings.Claim != "" || len(settings.GrantClaims) != 0 ||
+		settings.Typ != "" || settings.ClockSkew != 0) {
+		return errors.New("-transcode-principal-jwks and other JWT settings require -transcode-principal-mode jwt")
+	}
+	if mode != PrincipalModeTrustedHeader && (settings.Header != "" || len(settings.TrustedProxies) != 0) {
+		return errors.New("-transcode-principal-header and -transcode-principal-trusted-proxy require -transcode-principal-mode trusted-header")
+	}
+	if mode != PrincipalModeMTLS && settings.MTLSSource != "" {
+		return errors.New("-transcode-principal-mtls-source requires -transcode-principal-mode mtls")
+	}
+	settings = principalDefaults(settings)
 	switch settings.Mode {
 	case PrincipalModeAuto, PrincipalModeJWT, PrincipalModeTrustedHeader, PrincipalModeMTLS:
 	default:
@@ -154,6 +178,11 @@ func (p *Provider) validatePrincipalSettings(settings principalSettings, server 
 		}
 		if settings.Issuer == "" {
 			return errors.New("-transcode-principal-mode jwt requires -transcode-principal-issuer")
+		}
+		if !strings.EqualFold(settings.JWTHeader, "Authorization") {
+			if err := p.validatePrincipalHeaderName(settings.JWTHeader); err != nil {
+				return fmt.Errorf("-transcode-principal-jwt-header: %w", err)
+			}
 		}
 		if len(settings.Audiences) == 0 {
 			return errors.New("-transcode-principal-mode jwt requires at least one -transcode-principal-audience")
@@ -195,10 +224,15 @@ var modeledCredentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Ap
 // validatePrincipalHeaderName refuses a principal header that collides with a
 // modeled credential header (case-insensitively).
 func (p *Provider) validatePrincipalHeaderName(name string) error {
-	for _, other := range append(append([]string{}, modeledCredentialHeaders...), p.AuthHeader, p.TranscodeAuthHeader) {
+	_, modeHeader, _ := strings.Cut(p.AuthMode, ":")
+	for _, other := range append(append([]string{}, modeledCredentialHeaders...), p.AuthHeader, modeHeader, p.TranscodeAuthHeader) {
 		if other != "" && strings.EqualFold(name, other) {
 			return fmt.Errorf("principal header %q collides with the credential header %q", name, other)
 		}
+	}
+	if !auth.ValidHeaderName(name) || transcode.ReservedHeaderName(name) ||
+		(p.Opencode && transcode.PresetManagedHeaderName(name)) {
+		return fmt.Errorf("principal header %q is invalid or reserved", name)
 	}
 	return nil
 }
@@ -225,9 +259,6 @@ func (c *Config) resolvePrincipalResolvers() error {
 	shared := map[string]transcode.PrincipalResolver{}
 	for _, p := range c.Providers {
 		settings := principalDefaults(p.effectivePrincipalSettings(c.Server.Principal))
-		if err := p.validatePrincipalSettings(settings, &c.Server); err != nil {
-			return fmt.Errorf("provider %q: %w", effectiveName(p), err)
-		}
 		logPrincipalMode(p, settings)
 		if settings.Mode == PrincipalModeAuto {
 			p.principalResolver = nil

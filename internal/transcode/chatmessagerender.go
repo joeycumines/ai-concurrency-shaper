@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -405,7 +406,7 @@ func canonicalAssistantTurnToChatMessage(
 	var restoredReasoningContent, restoredReasoning *string
 	var restoredDetails json.RawMessage
 	var restoredMessageExtra json.RawMessage
-	restoredCallExtra := make(map[string]json.RawMessage)
+	restoredCallExtra := make(map[GeminiSignatureKey]json.RawMessage)
 	for i, part := range turn.Parts {
 		switch value := part.(type) {
 		case CanonicalText:
@@ -448,9 +449,12 @@ func canonicalAssistantTurnToChatMessage(
 					continue
 				}
 				var record struct {
-					Level     string `json:"level"`
-					CallID    string `json:"call_id"`
-					Signature string `json:"signature"`
+					Level      string `json:"level"`
+					CallID     string `json:"call_id"`
+					Signature  string `json:"signature"`
+					Namespace  string `json:"namespace"`
+					FnName     string `json:"fn_name"`
+					ArgsSHA256 string `json:"args_sha256"`
 				}
 				if err := json.Unmarshal(value.Data, &record); err != nil {
 					return ChatMessage{}, fmt.Errorf("%s.parts[%d]: %w", turnPath, i, errInvalidReasoning)
@@ -464,7 +468,12 @@ func canonicalAssistantTurnToChatMessage(
 				if record.Level == "message" {
 					restoredMessageExtra = extra
 				} else {
-					restoredCallExtra[record.CallID] = extra
+					key := GeminiSignatureKey{CallID: record.CallID, Namespace: record.Namespace, Function: record.FnName, ArgsSHA256: record.ArgsSHA256}
+					if existing, exists := restoredCallExtra[key]; exists && !bytes.Equal(existing, extra) {
+						restoredCallExtra[key] = nil
+					} else {
+						restoredCallExtra[key] = extra
+					}
 				}
 				continue
 			}
@@ -541,7 +550,7 @@ func canonicalAssistantTurnToChatMessage(
 					Arguments: arguments,
 				},
 			})
-			callIdentities[callID] = chatCallIdentity{namespace: value.Namespace, name: name, args: value.Arguments}
+			callIdentities[callID] = chatCallIdentity{namespace: value.Namespace, name: value.Name, args: value.Arguments, blockSignatureStore: value.BlockSignatureStore}
 
 		default:
 			return ChatMessage{}, fmt.Errorf(
@@ -580,18 +589,26 @@ func canonicalAssistantTurnToChatMessage(
 		if call.ID == nil {
 			continue
 		}
-		if extra, ok := restoredCallExtra[*call.ID]; ok {
-			call.ExtraContent = extra
-			continue
-		}
 		identity, known := callIdentities[*call.ID]
 		if !known || replay.chatReplayMode != "google_extra_content" {
 			continue
 		}
+		key := GeminiSignatureKey{CallID: *call.ID, Namespace: identity.namespace, Function: identity.name, ArgsSHA256: canonicalArgsSHA256(identity.args)}
+		if extra, exists := restoredCallExtra[key]; exists && extra != nil {
+			call.ExtraContent = extra
+			delete(restoredCallExtra, key)
+			continue
+		}
+		for candidate := range restoredCallExtra {
+			if candidate.CallID == *call.ID {
+				identity.blockSignatureStore = true
+				break
+			}
+		}
 		// A missing Gemini-compat signature consults the store, then falls
 		// back to the documented placeholder.
 		signature := ""
-		if replay.signatureStore != nil {
+		if replay.signatureStore != nil && !identity.blockSignatureStore {
 			key := replay.signatureStore.Key(replay.signatureScope, *call.ID, identity.namespace, identity.name, identity.args)
 			if stored, ok := replay.signatureStore.Get(key); ok {
 				signature = stored
@@ -612,6 +629,11 @@ func canonicalAssistantTurnToChatMessage(
 			return ChatMessage{}, err
 		}
 		call.ExtraContent = extra
+	}
+	if len(restoredCallExtra) > 0 {
+		if err := replay.report.loseWithCause(replay.policy, FeatureAuthenticatedThinking, turnPath+".parts", "a signed tool call is ambiguous or no longer matches its replayed identity", "anchor_mismatch"); err != nil {
+			return ChatMessage{}, err
+		}
 	}
 	if len(toolCalls) > 0 || refusal != nil || restoredReasoningContent != nil ||
 		restoredReasoning != nil || len(restoredDetails) > 0 || len(restoredMessageExtra) > 0 {

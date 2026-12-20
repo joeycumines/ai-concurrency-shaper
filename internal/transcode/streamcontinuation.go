@@ -48,5 +48,9 @@ func (h *continuationHandle) takePending() string {
 	}
 	token := h.pending
 	h.pending = ""
+	h.offered = ""
+	h.ready = false
+	h.advanced = true
+	h.reason = ""
 	return token
 }

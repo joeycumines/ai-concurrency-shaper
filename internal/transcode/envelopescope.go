@@ -48,6 +48,17 @@ func TargetCompat(protocol UpstreamProtocol, model, group string) string {
 // accountDomainSeed separates the account hash from every other use.
 const accountDomainSeed = "acs-account-v2\x00"
 
+// Subscription replay remains bound to the mount and upstream user/account
+// across access-token refresh. Credential revisions are deliberately omitted.
+func subscriptionAccountDomain(base, mount string, credential auth.ChatGPTCredential) string {
+	h := sha256.New()
+	h.Write([]byte("acs-subscription-account\x00"))
+	for _, field := range []string{base, mount, credential.AccountID, credential.UserID} {
+		h.Write(lenPrefixed(field))
+	}
+	return "subscription:" + hex.EncodeToString(h.Sum(nil))
+}
+
 // NormalizedTarget identifies the upstream endpoint a route talks to: the
 // lower-cased scheme and host, a non-default port, the provider base path, and
 // the mapping's upstream route path. Path-scoped tenants on one host (Vertex

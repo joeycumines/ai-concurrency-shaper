@@ -80,9 +80,10 @@ type ChatToolCallFunction = openaichat.ToolCallFunction
 
 // chatCallIdentity is the signature-store identity of one replayed call.
 type chatCallIdentity struct {
-	namespace string
-	name      string
-	args      json.RawMessage
+	blockSignatureStore bool
+	namespace           string
+	name                string
+	args                json.RawMessage
 }
 
 // ChatMessageToolCall is a non-stream tool call on an assistant message. The

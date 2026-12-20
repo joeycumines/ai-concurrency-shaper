@@ -116,16 +116,18 @@ type ReplayAnchor struct {
 	PairedItemIDs []string `json:"paired_item_ids,omitempty"`
 	Phase         string   `json:"phase,omitempty"`
 	// MsgOrdinal is a pointer because ordinal zero is meaningful.
-	MsgOrdinal     *int   `json:"msg_ordinal,omitempty"`
-	NextCallID     string `json:"next_call_id,omitempty"`
-	PartRole       string `json:"part_role,omitempty"`
-	HasText        bool   `json:"has_text,omitempty"`
-	Thought        bool   `json:"thought,omitempty"`
-	TextInContent  bool   `json:"text_in_content,omitempty"`
-	InlineSHA256   string `json:"inline_sha256,omitempty"`
-	StepType       string `json:"step_type,omitempty"`
-	StepID         string `json:"step_id,omitempty"`
-	CompactionMode string `json:"compaction_mode,omitempty"`
+	MsgOrdinal      *int   `json:"msg_ordinal,omitempty"`
+	NextCallID      string `json:"next_call_id,omitempty"`
+	PartRole        string `json:"part_role,omitempty"`
+	HasText         bool   `json:"has_text,omitempty"`
+	Thought         bool   `json:"thought,omitempty"`
+	TextInContent   bool   `json:"text_in_content,omitempty"`
+	InlineSHA256    string `json:"inline_sha256,omitempty"`
+	StepType        string `json:"step_type,omitempty"`
+	StepID          string `json:"step_id,omitempty"`
+	CompactionMode  string `json:"compaction_mode,omitempty"`
+	GeminiTextBytes *int   `json:"gemini_text_bytes,omitempty"`
+	GeminiCalls     *int   `json:"gemini_calls,omitempty"`
 }
 
 // Encode returns the canonical JSON bytes stored inside a record.
@@ -196,6 +198,12 @@ func anchorMembers(a ReplayAnchor) map[string]any {
 	if a.CompactionMode != "" {
 		put("compaction_mode", a.CompactionMode)
 	}
+	if a.GeminiTextBytes != nil {
+		put("gemini_text_bytes", json.Number(strconv.Itoa(*a.GeminiTextBytes)))
+	}
+	if a.GeminiCalls != nil {
+		put("gemini_calls", json.Number(strconv.Itoa(*a.GeminiCalls)))
+	}
 	return members
 }
 
@@ -214,6 +222,9 @@ func DecodeReplayAnchor(raw []byte) (ReplayAnchor, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&a); err != nil {
 		return a, fmt.Errorf("anchor: %w", err)
+	}
+	if (a.GeminiTextBytes == nil) != (a.GeminiCalls == nil) || (a.GeminiTextBytes != nil && (*a.GeminiTextBytes < 0 || *a.GeminiCalls < 0)) {
+		return ReplayAnchor{}, fmt.Errorf("anchor: invalid Gemini carrier position")
 	}
 	return a, nil
 }

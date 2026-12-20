@@ -19,9 +19,13 @@ import (
 // SSEReader parses one SSE event at a time from an upstream stream, applying
 // configurable line and frame bounds (the package defaults when unset).
 type SSEReader struct {
-	br       *bufio.Reader
-	lineMax  int
-	frameMax int
+	br                 *bufio.Reader
+	lineMax            int
+	frameMax           int
+	subscriptionFrames *subscriptionFrameState
+	pairResponses      bool
+	lookahead          *SSEEvent
+	lookaheadErr       error
 }
 
 // NewSSEReaderWithLimits wraps r with explicit line and frame bounds. Zero
@@ -38,6 +42,45 @@ func NewSSEReaderWithLimits(r io.Reader, lineMax, frameMax int) *SSEReader {
 
 // Next returns the next SSE event, or io.EOF at the end of the stream.
 func (r *SSEReader) Next() (SSEEvent, error) {
+	var frame SSEEvent
+	var err error
+	if r.lookahead != nil {
+		frame, err = *r.lookahead, r.lookaheadErr
+		r.lookahead, r.lookaheadErr = nil, nil
+	} else {
+		frame, err = r.nextVisibleFrame()
+	}
+	if !r.pairResponses || err != nil || !responsesReasoningDone(frame) {
+		return frame, err
+	}
+	// The following announcement already carries the original item's id.
+	// Hold only the reasoning carrier for this one frame; visible deltas
+	// before and after it still stream in order.
+	next, nextErr := r.nextVisibleFrame()
+	r.lookahead, r.lookaheadErr = &next, nextErr
+	if id := responsesFollowingItemID(next); id != "" {
+		frame.PairedItemIDs = []string{id}
+	}
+	return frame, nil
+}
+
+func (r *SSEReader) nextVisibleFrame() (SSEEvent, error) {
+	for {
+		frame, err := r.nextFrame()
+		if r.subscriptionFrames == nil || (err != nil && !errors.Is(err, io.EOF)) {
+			return frame, err
+		}
+		frame, processErr := r.subscriptionFrames.process(frame)
+		if processErr != nil {
+			return SSEEvent{}, processErr
+		}
+		if len(frame.Data) != 0 || err != nil {
+			return frame, err
+		}
+	}
+}
+
+func (r *SSEReader) nextFrame() (SSEEvent, error) {
 	if r.lineMax == 0 {
 		return readSSEEvent(r.br)
 	}

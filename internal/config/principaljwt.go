@@ -30,15 +30,16 @@ import (
 	"errors"
 	"fmt"
 	"hash"
-	"io"
 	"math/big"
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
 
 // jwtPrincipalResolver verifies RFC 8725 / RFC 9068 asymmetric bearer JWTs
@@ -209,7 +210,7 @@ func (r *jwtPrincipalResolver) Resolve(ctx context.Context, req *http.Request) (
 	if value == "" {
 		return "", invalid("bad_claim", fmt.Sprintf("the JWT claim %q is missing or not a string", r.claim))
 	}
-	return "jwt:" + issuer + "\x00" + value + r.grantSuffix(claims), nil
+	return "jwt:" + string(lenPrefixedJoin([]string{issuer, value, r.grantSuffix(claims)})), nil
 }
 
 // claimsReason maps a claim failure to the closed metric reason.
@@ -263,9 +264,11 @@ func (r *jwtPrincipalResolver) audienceMatches(raw any) bool {
 		got = []string{value}
 	case []any:
 		for _, item := range value {
-			if text, ok := item.(string); ok {
-				got = append(got, text)
+			text, ok := item.(string)
+			if !ok {
+				return false
 			}
+			got = append(got, text)
 		}
 	}
 	for _, want := range r.audiences {
@@ -282,7 +285,7 @@ func (r *jwtPrincipalResolver) audienceMatches(raw any) bool {
 func (r *jwtPrincipalResolver) grantSuffix(claims map[string]any) string {
 	names := append([]string(nil), r.grantClaims...)
 	sort.Strings(names)
-	var out strings.Builder
+	var parts []string
 	for _, name := range names {
 		raw, present := claims[name]
 		if !present {
@@ -298,20 +301,17 @@ func (r *jwtPrincipalResolver) grantSuffix(claims map[string]any) string {
 			}
 		case []any:
 			for _, item := range value {
-				if text, ok := item.(string); ok {
-					values = append(values, text)
-				}
+				encoded, _ := json.Marshal(item)
+				values = append(values, string(encoded))
 			}
-		case json.Number:
-			values = []string{value.String()}
-		case bool:
-			values = []string{fmt.Sprint(value)}
+		default:
+			encoded, _ := json.Marshal(value)
+			values = []string{string(encoded)}
 		}
 		sort.Strings(values)
-		out.WriteString(string(lenPrefixedJoin([]string{name})))
-		out.WriteString(string(lenPrefixedJoin([]string{strings.Join(values, " ")})))
+		parts = append(parts, name, fmt.Sprintf("%T", raw), string(lenPrefixedJoin(values)))
 	}
-	return out.String()
+	return string(lenPrefixedJoin(parts))
 }
 
 // jwtTypeMatches compares the token typ with the configured one, accepting
@@ -351,50 +351,52 @@ func splitJWT(token string) (header, payload, signingInput, signature []byte, er
 // makes claim names unique, and a lenient parser here would invite a parser
 // differential with any other service that reads the same issuer's tokens.
 func decodeJWTMembers(raw []byte) (map[string]any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if tok, err := decoder.Token(); err != nil || tok != json.Delim('{') {
-		return nil, errors.New("not a JSON object")
-	}
-	members := map[string]any{}
-	for decoder.More() {
-		nameToken, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		name, ok := nameToken.(string)
-		if !ok {
-			return nil, errors.New("member name is not a string")
-		}
-		if _, duplicate := members[name]; duplicate {
-			return nil, fmt.Errorf("duplicate member %q", name)
-		}
-		var value any
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		members[name] = value
-	}
-	if _, err := decoder.Token(); err != nil {
+	// The shared wire decoder detects duplicate keys at every depth.
+	var checked map[string]json.RawMessage
+	if err := wire.Decode(raw, &checked); err != nil {
 		return nil, err
 	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errors.New("trailing data after the object")
+	if checked == nil {
+		return nil, errors.New("not a JSON object")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var members map[string]any
+	if err := decoder.Decode(&members); err != nil {
+		return nil, err
 	}
 	return members, nil
 }
 
-// numericDate reads a NumericDate claim (seconds since the epoch).
+// numericDate reads seconds since the epoch, retaining the fractional
+// nanoseconds exactly within the calendar range accepted by the proxy.
 func numericDate(raw any) (time.Time, bool) {
 	number, ok := raw.(json.Number)
 	if !ok {
 		return time.Time{}, false
 	}
-	seconds, err := number.Float64()
-	if err != nil {
+	spelling := number.String()
+	if len(spelling) > 128 {
 		return time.Time{}, false
 	}
-	return time.Unix(0, int64(seconds*float64(time.Second))), true
+	if i := strings.IndexAny(spelling, "eE"); i >= 0 {
+		exp, err := strconv.Atoi(spelling[i+1:])
+		if err != nil || exp < -400 || exp > 400 {
+			return time.Time{}, false
+		}
+	}
+	rational, ok := new(big.Rat).SetString(spelling)
+	if !ok {
+		return time.Time{}, false
+	}
+	seconds, remainder := new(big.Int), new(big.Int)
+	seconds.QuoRem(rational.Num(), rational.Denom(), remainder)
+	if !seconds.IsInt64() || seconds.Int64() < -62135596800 || seconds.Int64() > 253402300799 {
+		return time.Time{}, false
+	}
+	remainder.Mul(remainder, big.NewInt(int64(time.Second)))
+	remainder.Quo(remainder, rational.Denom())
+	return time.Unix(seconds.Int64(), remainder.Int64()), true
 }
 
 // jwtAlgorithm is one allowed asymmetric algorithm.
@@ -419,16 +421,16 @@ var allowedJWTAlgorithms = map[string]jwtAlgorithm{
 
 // jwk is one parsed JSON Web Key.
 type jwk struct {
-	Kty    string   `json:"kty"`
-	Kid    string   `json:"kid"`
-	Alg    string   `json:"alg"`
-	Use    string   `json:"use"`
-	KeyOps []string `json:"key_ops"`
-	Crv    string   `json:"crv"`
-	N      string   `json:"n"`
-	E      string   `json:"e"`
-	X      string   `json:"x"`
-	Y      string   `json:"y"`
+	Kty    string               `json:"kty"`
+	Kid    string               `json:"kid"`
+	Alg    string               `json:"alg"`
+	Use    string               `json:"use"`
+	KeyOps wire.Field[[]string] `json:"key_ops"`
+	Crv    string               `json:"crv"`
+	N      string               `json:"n"`
+	E      string               `json:"e"`
+	X      string               `json:"x"`
+	Y      string               `json:"y"`
 }
 
 // verify checks one signature with this key.
@@ -443,7 +445,7 @@ func (k jwk) verify(alg string, signingInput, signature []byte) error {
 	if k.Use != "" && k.Use != "sig" {
 		return errors.New("the key is not a signing key")
 	}
-	if len(k.KeyOps) > 0 && !containsString(k.KeyOps, "verify") {
+	if k.KeyOps.Present && (k.KeyOps.Null || !containsString(k.KeyOps.Value, "verify")) {
 		return errors.New("the key does not permit verification")
 	}
 	digest := func() []byte {

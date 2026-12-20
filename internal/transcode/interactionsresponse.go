@@ -58,8 +58,14 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	// The continuation handle is opaque upstream state, forwarded only to a
 	// client of the family that issued it (the renderers decide).
 	var continuation string
-	if len(v.ContinuationToken) > 0 && json.Unmarshal(v.ContinuationToken, &continuation) == nil {
+	if len(v.ContinuationToken) > 0 {
+		if err := json.Unmarshal(v.ContinuationToken, &continuation); err != nil || continuation == "" {
+			return CanonicalResponse{}, report, interactionsWireError(errors.New("invalid continuation_token"))
+		}
 		out.ContinuationToken = continuation
+	}
+	if v.Status == "requires_continuation" && continuation == "" {
+		return CanonicalResponse{}, report, interactionsWireError(errors.New("continuation status without a continuation_token"))
 	}
 	var message *CanonicalMessageItem
 	say := func(part CanonicalPart) {
@@ -212,6 +218,9 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	switch out.Status {
 	case CanonicalResponseIncomplete:
 		out.Stop.Reason, out.IncompleteReason = CanonicalStopMaxTokens, "max_output_tokens"
+		if continuation != "" {
+			out.IncompleteReason = "CONTINUATION"
+		}
 	case CanonicalResponseFailed:
 		out.Stop.Reason, out.ErrorMessage = CanonicalStopEndTurn, interactionsFailure(v)
 	}
@@ -328,6 +337,9 @@ func RenderInteractionsResponse(response CanonicalResponse, context *ExchangeCon
 		out.Steps = appendInteractionsPart(out.Steps, part)
 	}
 	out.Status = interactionsStatus(finish, out.Steps)
+	if response.ContinuationToken != "" {
+		out.Status = "requires_continuation"
+	}
 	out.Usage = renderInteractionsUsage(usage)
 	if response.ContinuationToken != "" {
 		out.ContinuationToken = geminiinteractions.Raw(strconv.Quote(response.ContinuationToken))
@@ -371,6 +383,9 @@ func appendInteractionsPart(steps []geminiinteractions.Step, part geminiPart) []
 // interactionsStatus is the status of a finished reply. The API has no status
 // for a refusal; the note of the finish reason names it.
 func interactionsStatus(finish string, steps []geminiinteractions.Step) string {
+	if geminiContinuationReason(finish) {
+		return "requires_continuation"
+	}
 	if finish != "STOP" {
 		return "incomplete"
 	}

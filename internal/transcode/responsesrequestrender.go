@@ -247,12 +247,36 @@ func RenderResponsesRequest(
 	// Sibling upstream ids restored with a reasoning item are applied to the
 	// items that follow it, in order.
 	var pendingPaired []string
+	var pairedReasoning *ResponsesReasoningInput
+	type pairedUpdate struct {
+		target   *string
+		original string
+	}
+	var pairedUpdates []pairedUpdate
 	takePairedID := func(target *string) {
 		if len(pendingPaired) == 0 {
 			return
 		}
+		pairedUpdates = append(pairedUpdates, pairedUpdate{target, *target})
 		*target = pendingPaired[0]
 		pendingPaired = pendingPaired[1:]
+	}
+	finishPair := func() error {
+		if len(pendingPaired) > 0 {
+			if err := report.Lose(context.lossPolicy(), FeatureAuthenticatedThinking, "input[]",
+				"a recorded paired item id had no matching replayed item"); err != nil {
+				return err
+			}
+			// A partially restored identity group is unusable. Keep the
+			// encrypted reasoning and semantic call ids, and undo only
+			// the provider item identities restored by this group.
+			pairedReasoning.ID = ""
+			for _, update := range pairedUpdates {
+				*update.target = update.original
+			}
+		}
+		pendingPaired, pairedUpdates, pairedReasoning = nil, nil, nil
+		return nil
 	}
 	for _, entry := range conversationTurns {
 		turn := entry.turn
@@ -467,8 +491,10 @@ func RenderResponsesRequest(
 				var pairedProbe struct {
 					PairedItemIDs []string `json:"paired_item_ids"`
 				}
+				if err := finishPair(); err != nil {
+					return nil, report, err
+				}
 				if json.Unmarshal(value.Data, &pairedProbe) == nil && len(pairedProbe.PairedItemIDs) > 0 {
-					pendingPaired = append(pendingPaired, pairedProbe.PairedItemIDs...)
 					var members map[string]json.RawMessage
 					if err := json.Unmarshal(value.Data, &members); err == nil {
 						delete(members, "paired_item_ids")
@@ -485,6 +511,9 @@ func RenderResponsesRequest(
 				// the upstream needs back.
 				if context != nil && context.ResponsesReasoningIDPolicy == "omit" {
 					item.ID = ""
+				} else if item.ID != "" && len(pairedProbe.PairedItemIDs) > 0 {
+					pendingPaired = pairedProbe.PairedItemIDs
+					pairedReasoning = &item
 				}
 				input = append(input, &item)
 				produced++
@@ -494,6 +523,9 @@ func RenderResponsesRequest(
 			}
 		}
 		if err := flushContent(); err != nil {
+			return nil, report, err
+		}
+		if err := finishPair(); err != nil {
 			return nil, report, err
 		}
 		if produced == 0 {
@@ -507,14 +539,6 @@ func RenderResponsesRequest(
 				"%s has no content that the Responses input can carry after scrubbing proxy-synthesized thinking",
 				turnPath,
 			)
-		}
-	}
-	if len(pendingPaired) > 0 {
-		// A recorded sibling id with no matching replayed item is dropped
-		// observably rather than attached to an unrelated item.
-		if err := report.Lose(context.lossPolicy(), FeatureAuthenticatedThinking, "input[]",
-			"a recorded paired item id had no matching replayed item"); err != nil {
-			return nil, report, err
 		}
 	}
 
@@ -664,6 +688,14 @@ func RenderResponsesRequest(
 	// id would make the upstream continue the conversation a second time. An
 	// UNRESOLVED id is forwarded as the client sent it.
 	out.Store = context.storagePreference()
+	if context != nil && context.subscriptionCredential.AccessToken != "" {
+		// Subscription inference uses the stateless stream surface even when
+		// the downstream requested a complete JSON response.
+		store := false
+		out.Store = &store
+		out.Stream = wire.Field[bool]{Value: true, Present: true}
+		out.PromptCacheKey = context.subscriptionSession
+	}
 	if context != nil && context.OriginalResponsesRequest != nil {
 		echo := context.OriginalResponsesRequest
 		out.User = echo.User

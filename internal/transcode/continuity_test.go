@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -20,11 +21,11 @@ import (
 // handler built without Continuity keeps the existing observable loss.
 func TestContinuityStoreDisabledByDefault(t *testing.T) {
 	var store *ContinuityStore
-	if _, _, ok := resolveContinuityChain(store, "m", "resp_1"); ok {
+	if _, _, ok := resolveContinuityChain(context.Background(), nil, store, "m", "resp_1"); ok {
 		t.Fatal("nil store resolved an id")
 	}
 	// Record on a nil store must not panic.
-	store.Record("m", "resp_1", []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}}}, 0, false)
+	store.Record(context.Background(), nil, "m", "resp_1", []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}}}, 0, false)
 	if store.Len() != 0 {
 		t.Fatal("nil store retained a chain")
 	}
@@ -36,8 +37,8 @@ func TestContinuityStoreDisabledByDefault(t *testing.T) {
 func TestContinuityStoreRecordResolve(t *testing.T) {
 	store := NewContinuityStore(ContinuityConfig{Capacity: 8, TTL: time.Hour})
 	first := []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "first"}}}}
-	store.Record("map-a", "resp_1", first, 0, false)
-	got, depth, ok := store.Resolve("map-a", "resp_1")
+	store.Record(context.Background(), nil, "map-a", "resp_1", first, 0, false)
+	got, depth, ok := store.Resolve(context.Background(), nil, "map-a", "resp_1")
 	if !ok {
 		t.Fatal("recorded id did not resolve")
 	}
@@ -49,8 +50,8 @@ func TestContinuityStoreRecordResolve(t *testing.T) {
 	}
 	// Second generation: request turns (prior + own) recorded under resp_2.
 	second := append(got, CanonicalTurn{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "second"}}})
-	store.Record("map-a", "resp_2", second, 1, false)
-	got2, depth2, ok := store.Resolve("map-a", "resp_2")
+	store.Record(context.Background(), nil, "map-a", "resp_2", second, 1, false)
+	got2, depth2, ok := store.Resolve(context.Background(), nil, "map-a", "resp_2")
 	if !ok || depth2 != 1 || len(got2) != 2 {
 		t.Fatalf("second generation = %+v depth %d ok %v, want 2 turns at depth 1", got2, depth2, ok)
 	}
@@ -61,7 +62,7 @@ func TestContinuityStoreRecordResolve(t *testing.T) {
 // to ok=false so the caller falls back to the existing observable loss.
 func TestContinuityStoreMissDegrades(t *testing.T) {
 	store := NewContinuityStore(ContinuityConfig{Capacity: 8, TTL: time.Hour})
-	store.Record("map-a", "resp_1", []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "x"}}}}, 0, false)
+	store.Record(context.Background(), nil, "map-a", "resp_1", []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "x"}}}}, 0, false)
 	for _, tc := range []struct {
 		name string
 		key  string
@@ -72,7 +73,7 @@ func TestContinuityStoreMissDegrades(t *testing.T) {
 		{"empty id", "map-a", ""},
 		{"empty mapping", "", "resp_1"},
 	} {
-		if _, _, ok := store.Resolve(tc.key, tc.id); ok {
+		if _, _, ok := store.Resolve(context.Background(), nil, tc.key, tc.id); ok {
 			t.Fatalf("%s resolved, want a miss", tc.name)
 		}
 	}
@@ -83,7 +84,7 @@ func TestContinuityStoreMissDegrades(t *testing.T) {
 func TestContinuityStoreStoreFalseRetainsNothing(t *testing.T) {
 	store := NewContinuityStore(ContinuityConfig{Capacity: 8, TTL: time.Hour})
 	turns := []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "x"}}}}
-	store.Record("m", "resp_1", turns, 0, true)
+	store.Record(context.Background(), nil, "m", "resp_1", turns, 0, true)
 	if store.Len() != 0 {
 		t.Fatal("store:false retained a chain")
 	}
@@ -97,17 +98,17 @@ func TestContinuityStoreCapacityEvictsOldest(t *testing.T) {
 	mk := func(text string) []CanonicalTurn {
 		return []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: text}}}}
 	}
-	store.Record("m", "resp_1", mk("one"), 0, false)
-	store.Record("m", "resp_2", mk("two"), 0, false)
-	store.Record("m", "resp_3", mk("three"), 0, false)
+	store.Record(context.Background(), nil, "m", "resp_1", mk("one"), 0, false)
+	store.Record(context.Background(), nil, "m", "resp_2", mk("two"), 0, false)
+	store.Record(context.Background(), nil, "m", "resp_3", mk("three"), 0, false)
 	if store.Len() != 2 {
 		t.Fatalf("Len = %d, want 2", store.Len())
 	}
-	if _, _, ok := store.Resolve("m", "resp_1"); ok {
+	if _, _, ok := store.Resolve(context.Background(), nil, "m", "resp_1"); ok {
 		t.Fatal("evicted resp_1 still resolves")
 	}
 	for _, id := range []string{"resp_2", "resp_3"} {
-		if _, _, ok := store.Resolve("m", id); !ok {
+		if _, _, ok := store.Resolve(context.Background(), nil, "m", id); !ok {
 			t.Fatalf("%s does not resolve, want survivor", id)
 		}
 	}
@@ -120,13 +121,13 @@ func TestContinuityStoreTTLExpires(t *testing.T) {
 	now := time.Now()
 	store.now = func() time.Time { return now }
 	turns := []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "x"}}}}
-	store.Record("m", "resp_1", turns, 0, false)
+	store.Record(context.Background(), nil, "m", "resp_1", turns, 0, false)
 	now = now.Add(2 * time.Minute)
-	if _, _, ok := store.Resolve("m", "resp_1"); ok {
+	if _, _, ok := store.Resolve(context.Background(), nil, "m", "resp_1"); ok {
 		t.Fatal("expired chain resolved, want a miss")
 	}
-	store.Record("m", "resp_1", turns, 0, false)
-	if _, _, ok := store.Resolve("m", "resp_1"); !ok {
+	store.Record(context.Background(), nil, "m", "resp_1", turns, 0, false)
+	if _, _, ok := store.Resolve(context.Background(), nil, "m", "resp_1"); !ok {
 		t.Fatal("re-recorded chain did not resolve")
 	}
 }
@@ -136,8 +137,8 @@ func TestContinuityStoreTTLExpires(t *testing.T) {
 func TestContinuityChainDepthCapped(t *testing.T) {
 	store := NewContinuityStore(ContinuityConfig{Capacity: 8, TTL: time.Hour})
 	turns := []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "x"}}}}
-	store.Record("m", "resp_deep", turns, MaxContinuityDepth, false)
-	_, depth, ok := resolveContinuityChain(store, "m", "resp_deep")
+	store.Record(context.Background(), nil, "m", "resp_deep", turns, MaxContinuityDepth, false)
+	_, depth, ok := resolveContinuityChain(context.Background(), nil, store, "m", "resp_deep")
 	if !ok {
 		t.Fatal("deep chain did not resolve")
 	}
@@ -157,8 +158,8 @@ func TestContinuityConcurrentIsolation(t *testing.T) {
 		go func(id string, seed int) {
 			for j := range 25 {
 				text := strings.Repeat(id, j+1)
-				store.Record("m", id, []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: text}}}}, 0, false)
-				got, _, ok := store.Resolve("m", id)
+				store.Record(context.Background(), nil, "m", id, []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: text}}}}, 0, false)
+				got, _, ok := store.Resolve(context.Background(), nil, "m", id)
 				if !ok || len(got) != 1 {
 					t.Errorf("id %q: resolve failed", id)
 					done <- false
@@ -196,10 +197,10 @@ func TestContinuityConcurrentIsolation(t *testing.T) {
 func TestContinuityFollowUpReconstructs(t *testing.T) {
 	store := NewContinuityStore(ContinuityConfig{Capacity: 8, TTL: time.Hour})
 	prior := []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "prior question"}}}}
-	store.Record("map-a", "resp_1", prior, 0, false)
+	store.Record(context.Background(), nil, "map-a", "resp_1", prior, 0, false)
 
 	// Hit path: resolve + prepend + note.
-	resolved, depth, ok := resolveContinuityChain(store, "map-a", "resp_1")
+	resolved, depth, ok := resolveContinuityChain(context.Background(), nil, store, "map-a", "resp_1")
 	if !ok || depth != 1 {
 		t.Fatalf("hit = ok %v depth %d, want ok true depth 1", ok, depth)
 	}
@@ -218,7 +219,7 @@ func TestContinuityFollowUpReconstructs(t *testing.T) {
 
 	// Miss path: unknown id resolves to ok=false; the caller then applies
 	// the existing observable loss (a Lose under the approved policy).
-	if _, _, ok := resolveContinuityChain(store, "map-a", "resp_404"); ok {
+	if _, _, ok := resolveContinuityChain(context.Background(), nil, store, "map-a", "resp_404"); ok {
 		t.Fatal("unknown id resolved, want a miss")
 	}
 	var missReport ConversionReport
@@ -459,10 +460,10 @@ func TestContinuityStreamRetains(t *testing.T) {
 		if id != "resp_stream_1" {
 			t.Fatalf("id = %q, want resp_stream_1", id)
 		}
-		store.Record("k", id, turns, depth, false)
+		store.Record(context.Background(), nil, "k", id, turns, depth, false)
 	}
 	// Follow-up resolves: prior + answer + new question.
-	prior, depth, ok := resolveContinuityChain(store, "k", "resp_stream_1")
+	prior, depth, ok := resolveContinuityChain(context.Background(), nil, store, "k", "resp_stream_1")
 	if !ok || depth != 1 {
 		t.Fatalf("resolve = ok %v depth %d, want ok true depth 1", ok, depth)
 	}
@@ -495,16 +496,16 @@ func TestContinuityForeignIdRefusal(t *testing.T) {
 	chainA := []CanonicalTurn{
 		{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "chain A turn"}}},
 	}
-	store.Record("provider1", "resp-a", chainA, 0, false)
+	store.Record(context.Background(), nil, "provider1", "resp-a", chainA, 0, false)
 
 	// Request for chain B (different id, same provider) should miss.
-	_, _, ok := store.Resolve("provider1", "resp-b")
+	_, _, ok := store.Resolve(context.Background(), nil, "provider1", "resp-b")
 	if ok {
 		t.Error("foreign id within same provider should not resolve")
 	}
 
 	// Request for chain A with wrong provider should miss.
-	_, _, ok = store.Resolve("provider2", "resp-a")
+	_, _, ok = store.Resolve(context.Background(), nil, "provider2", "resp-a")
 	if ok {
 		t.Error("foreign provider should not resolve")
 	}

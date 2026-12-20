@@ -1,0 +1,90 @@
+package transcode
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+)
+
+// subscriptionJSONResponse consumes a complete upstream Responses SSE
+// exchange before rendering one downstream JSON response. The same strict
+// lifecycle validator used by streaming converters checks every model event.
+func (h *TranscodeHandler) subscriptionJSONResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, exchange *ExchangeContext) {
+	body, err := readSubscriptionTerminal(resp.Body, h.cfg.BodyLimits)
+	_ = resp.Body.Close() // The upstream segment has ended, or is being abandoned.
+	if err != nil {
+		if r.Context().Err() != nil && isContextCancellationError(err) {
+			h.recordOutcome(r, Outcome{Provenance: ProvenanceClientAbort, ClientAborted: true})
+			return
+		}
+		h.writeDialectHTTPError(r, w, CanonicalAPIError{
+			Status: http.StatusBadGateway, Type: "api_error", Code: "upstream_body_error",
+			Message: h.boundErrorMessage(err.Error()),
+		}, ProvenanceUpstreamBodyError)
+		return
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.Header.Set("Content-Type", "application/json")
+	h.jsonResponse(w, r, resp, exchange)
+}
+
+func readSubscriptionTerminal(body io.Reader, limits BodyLimits) ([]byte, error) {
+	limit := limits.SuccessfulResponseBytes
+	if limit <= 0 {
+		limit = 32 << 20
+	}
+	bounded := &io.LimitedReader{R: body, N: limit + 1}
+	reader := NewSSEReaderWithLimits(bounded, limits.SSELineBytes, limits.SSEFrameBytes)
+	reader.subscriptionFrames = &subscriptionFrameState{}
+	fsm := newResponsesStreamFSM()
+	for {
+		frame, err := reader.Next()
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if bounded.N == 0 {
+			return nil, errors.New("subscription response exceeds the configured limit")
+		}
+		if len(frame.Data) == 0 {
+			if errors.Is(err, io.EOF) {
+				return nil, errStreamTruncated
+			}
+			continue
+		}
+		var probe struct {
+			Type     string          `json:"type"`
+			Response json.RawMessage `json:"response"`
+		}
+		if err := json.Unmarshal(frame.Data, &probe); err != nil {
+			return nil, err
+		}
+		if frame.Event != "" {
+			if err := validateEventNameMatchesJSONType(frame); err != nil {
+				return nil, err
+			}
+		}
+		switch probe.Type {
+		case "codex.rate_limits", "codex.response.metadata":
+			// Transport telemetry is outside the Responses model event stream.
+			continue
+		}
+		event, err := decodeResponsesSSEEvent(frame.Data)
+		if err != nil {
+			return nil, err
+		}
+		if err := fsm.Validate(event); err != nil {
+			return nil, err
+		}
+		switch e := event.(type) {
+		case ResponseCompletedEvent, ResponseIncompleteEvent, ResponseFailedEvent:
+			// Retain the terminal's original envelope, including tolerated
+			// response-level vendor extensions consumed by the batch decoder.
+			return probe.Response, nil
+		case ResponseErrorEvent:
+			return nil, fmt.Errorf("subscription response failed: %s", e.Message)
+		}
+	}
+}

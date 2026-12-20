@@ -4,6 +4,7 @@ package transcode
 // envelope restores, independently of any provider display label.
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -75,10 +76,10 @@ func TestScopeMatrixBasePathAxis(t *testing.T) {
 // while a rotated credential for the same principal keeps the chain.
 func TestContinuityScopeIsolatesTenants(t *testing.T) {
 	store := NewContinuityStore(ContinuityConfig{Capacity: 8})
-	alice := store.ScopeDigest("jwt:iss\x00alice", "account-a")
-	aliceRotated := store.ScopeDigest("jwt:iss\x00alice", "account-a")
-	bob := store.ScopeDigest("jwt:iss\x00bob", "account-a")
-	otherAccount := store.ScopeDigest("jwt:iss\x00alice", "account-b")
+	alice := store.ScopeDigest("jwt:iss\x00alice", "account-a", nil)
+	aliceRotated := store.ScopeDigest("jwt:iss\x00alice", "account-a", nil)
+	bob := store.ScopeDigest("jwt:iss\x00bob", "account-a", nil)
+	otherAccount := store.ScopeDigest("jwt:iss\x00alice", "account-b", nil)
 	if alice != aliceRotated {
 		t.Fatal("the same principal and account produced different digests")
 	}
@@ -87,14 +88,14 @@ func TestContinuityScopeIsolatesTenants(t *testing.T) {
 	}
 	// The digest is the store key prefix: tenant B can never resolve A's id.
 	handler := &TranscodeHandler{cfg: HandlerConfig{Continuity: store, ContinuityKey: "route"}, accountDomain: "account-a"}
-	aliceKey := handler.continuityMappingKey("jwt:iss\x00alice")
-	bobKey := handler.continuityMappingKey("jwt:iss\x00bob")
+	aliceKey := handler.continuityMappingKey("jwt:iss\x00alice", handler.accountDomain, nil)
+	bobKey := handler.continuityMappingKey("jwt:iss\x00bob", handler.accountDomain, nil)
 	turns := []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "secret"}}}}
-	store.Record(aliceKey, "resp_1", turns, 0, false)
-	if _, _, ok := store.Resolve(bobKey, "resp_1"); ok {
+	store.Record(context.Background(), nil, aliceKey, "resp_1", turns, 0, false)
+	if _, _, ok := store.Resolve(context.Background(), nil, bobKey, "resp_1"); ok {
 		t.Fatal("tenant B resolved tenant A's response id")
 	}
-	if resolved, _, ok := store.Resolve(aliceKey, "resp_1"); !ok || len(resolved) != 1 {
+	if resolved, _, ok := store.Resolve(context.Background(), nil, aliceKey, "resp_1"); !ok || len(resolved) != 1 {
 		t.Fatal("the same principal could not resolve its own response id")
 	}
 }

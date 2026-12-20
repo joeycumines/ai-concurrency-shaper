@@ -43,6 +43,9 @@ func newInteractionsUpstreamState(items *geminiResponsesStreamState) *interactio
 }
 
 func (s *interactionsUpstreamState) convert(e geminiinteractions.Event) ([]ResponsesSSEEvent, error) {
+	if s.ended {
+		return nil, interactionsWireError(errors.New("an interaction event arrived after the terminal"))
+	}
 	if err := s.items.budget.addEvent(); err != nil {
 		return nil, interactionsWireError(err)
 	}
@@ -411,7 +414,15 @@ func (s interactionsSource) frame(frame SSEEvent) ([]ResponsesSSEEvent, error) {
 	if frame.Event != "" && frame.Event != event.EventType {
 		return nil, interactionsWireError(fmt.Errorf("event name %q does not match its type %q", frame.Event, event.EventType))
 	}
-	return s.convert(event)
+	var boundary []ResponsesSSEEvent
+	if handle := s.items.continuation; handle != nil && handle.advanced {
+		handle.advanced = false
+		boundary = s.items.advanceContinuation()
+		s.id, s.ended, s.next, s.steps = "", false, 0, nil
+		s.checkpointStatus, s.checkpointUsage = "", nil
+	}
+	events, err := s.convert(event)
+	return append(boundary, events...), err
 }
 
 func (s interactionsSource) end() ([]ResponsesSSEEvent, error) {
@@ -544,6 +555,8 @@ func (e *interactionsEncoder) chunk(chunk geminiResponse) (events []geminiintera
 		completed.Updated = interactionsTime()
 		completed.Status = "completed"
 		switch {
+		case len(completed.ContinuationToken) != 0:
+			completed.Status = "requires_continuation"
 		case finish != "STOP":
 			completed.Status = "incomplete"
 		case e.called:

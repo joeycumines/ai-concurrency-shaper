@@ -131,6 +131,7 @@ type Server struct {
 	BindCert     string
 	BindKey      string
 	BindClientCA string
+	inboundTLS   *tls.Config
 	// MetricsBind is the dedicated listen address for the Prometheus
 	// /metrics endpoint (-metrics-bind). Empty disables the endpoint.
 	MetricsBind string
@@ -250,6 +251,20 @@ type Provider struct {
 	// AnthropicVersion is applied as the Anthropic-Version header when the
 	// resolved mode is x-api-key.
 	AnthropicVersion string
+
+	// ChatGPT subscription authentication is explicitly selected per mount.
+	ChatGPTProfile        string
+	ChatGPTCredentialFile string
+	ChatGPTSharedCodex    bool
+	ChatGPTIssuer         string
+	ChatGPTClientID       string
+	ChatGPTHostIDFile     string
+	ChatGPTAccountID      string
+	ChatGPTUserID         string
+	ChatGPTOAuthCA        string
+	ChatGPTLogin          string
+	ChatGPTCallback       string
+	ChatGPTTransport      string
 
 	// ---- Transcoding (provider scope) ----
 
@@ -677,6 +692,7 @@ func (c *Config) ResolveAndValidate() error {
 // Close releases every resource the resolved configuration owns. It is
 // idempotent and safe to call on a partially resolved Config.
 func (c *Config) Close() {
+	c.Server.inboundTLS = nil
 	c.Server.rcServerConfig = nil
 	c.ephemeralReasoningCodec = nil
 	for _, resolver := range c.principalResolvers {
@@ -757,6 +773,11 @@ func (c *Config) resolveAndValidate() error {
 	}
 	if err := c.Server.validateInboundTLS(); err != nil {
 		return err
+	}
+	for _, p := range c.Providers {
+		if err := p.validatePrincipalSettings(p.effectivePrincipalSettings(c.Server.Principal), &c.Server); err != nil {
+			return fmt.Errorf("provider %q: %w", effectiveName(p), err)
+		}
 	}
 
 	for i, p := range c.Providers {
@@ -897,6 +918,12 @@ func (p *Provider) resolve(index int, multi bool, modelTable []modelTableEntry) 
 	}
 
 	if err := p.resolveTranscode(modelTable); err != nil {
+		return fmt.Errorf("%s%w", ctx(), err)
+	}
+
+	// Reading a subscription credential can refresh and persist tokens, so it
+	// happens only after every configuration check above has passed.
+	if err := p.validateChatGPTCredential(); err != nil {
 		return fmt.Errorf("%s%w", ctx(), err)
 	}
 

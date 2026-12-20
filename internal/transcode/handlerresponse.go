@@ -177,9 +177,10 @@ func mergeContinuation(accumulated, hop CanonicalResponse) CanonicalResponse {
 	// The prompt is counted once (the first hop); every later hop only
 	// generated.
 	merged.Usage.TotalTokens = merged.Usage.InputTokens + merged.Usage.OutputTokens
-	merged.Usage.OutputKnown = accumulated.Usage.OutputKnown || hop.Usage.OutputKnown
-	merged.Usage.ReasoningKnown = accumulated.Usage.ReasoningKnown || hop.Usage.ReasoningKnown
-	merged.Usage.TotalKnown = accumulated.Usage.TotalKnown || hop.Usage.TotalKnown
+	// A sum is complete only if every segment reported its component.
+	merged.Usage.OutputKnown = accumulated.Usage.OutputKnown && hop.Usage.OutputKnown
+	merged.Usage.ReasoningKnown = accumulated.Usage.ReasoningKnown && hop.Usage.ReasoningKnown
+	merged.Usage.TotalKnown = merged.Usage.InputKnown && merged.Usage.OutputKnown
 	return merged
 }
 
@@ -210,6 +211,7 @@ func (h *TranscodeHandler) convertResponseFollowing(
 		hopBody, fetchErr := fetch(response.ContinuationToken)
 		if fetchErr != nil {
 			if errors.Is(fetchErr, errContinuationHopReported) {
+				context.noteContinuationHop("upstream_error")
 				return nil, ProvenanceUpstreamHTTP, fetchErr
 			}
 			context.noteContinuationHop("upstream_error")
@@ -217,9 +219,10 @@ func (h *TranscodeHandler) convertResponseFollowing(
 		}
 		hopResponse, hopReport, decodeErr := h.decodeUpstreamResponse(hopBody, context)
 		if decodeErr != nil {
+			context.noteContinuationHop("upstream_error")
 			return nil, conversionProvenance(decodeErr), decodeErr
 		}
-		decodeReport.Losses = append(decodeReport.Losses, hopReport.Losses...)
+		decodeReport.absorb(hopReport)
 		response = mergeContinuation(response, hopResponse)
 		context.noteContinuationHop("completed")
 	}

@@ -323,6 +323,7 @@ type Mapping struct {
 	// credential source (for example an exec: argv), hashed into the account
 	// axis for a dynamic source so the axis tracks the source, not a value.
 	ReasoningAccountSourceSpec string
+	SubscriptionWebSocket      bool
 
 	// ChatReasoningReplay selects the provider reasoning member captured and
 	// restored on chat exchanges (empty or off means none).

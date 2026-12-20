@@ -82,6 +82,12 @@ func (c *geminiToResponsesConverter) events(frame SSEEvent) ([]ResponsesSSEEvent
 				errors.New("gemini stream [DONE] before a terminal condition"),
 			)
 		}
+		if c.state.continuation.hopPending() {
+			return nil, nil
+		}
+		if geminiContinuationReason(c.state.finishReason) && (c.state.continuation == nil || c.state.continuation.offered == "") {
+			return nil, c.state.wireError(errors.New("gemini continuation finish reason without a continuationToken"))
+		}
 		held, ok := c.state.releaseTerminal()
 		if !ok {
 			return nil, c.state.wireError(errors.New(
@@ -223,6 +229,12 @@ func (c *geminiToAnthropicConverter) convertFrame(frame SSEEvent) (convertedBatc
 				UpstreamGemini, http.StatusOK,
 				errors.New("gemini stream [DONE] before a terminal condition"),
 			)
+		}
+		if c.gemini.continuation.hopPending() {
+			return convertedBatch{}, nil
+		}
+		if geminiContinuationReason(c.gemini.finishReason) && (c.gemini.continuation == nil || c.gemini.continuation.offered == "") {
+			return convertedBatch{}, c.gemini.wireError(errors.New("gemini continuation finish reason without a continuationToken"))
 		}
 		held, ok := c.gemini.releaseTerminal()
 		if !ok {

@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"errors"
 	"net/http"
 )
 
@@ -73,7 +74,7 @@ func (s *geminiResponsesStreamState) terminalEnvelope() ResponsesSSEEvent {
 	switch {
 	case s.refused:
 		incompleteReason = "content_filter"
-	case s.finishReason == "MAX_TOKENS":
+	case s.finishReason == "MAX_TOKENS" || geminiContinuationReason(s.finishReason):
 		incompleteReason = "max_output_tokens"
 	}
 	if incompleteReason != "" {
@@ -130,12 +131,10 @@ func (s *geminiResponsesStreamState) finalizeEOF() ([]ResponsesSSEEvent, error) 
 			// A token absorbed after the finish chunk opens another hop whose
 			// chunks continue this response: release only the item closes and
 			// fold this hop's usage before waiting for the next finish.
-			held := s.heldTerminal
-			s.heldTerminal = nil
-			s.sawTerm = false
-			s.hopUsage = foldHopUsage(s.hopUsage, s.usage)
-			s.usage = nil
-			return held, nil
+			return s.advanceContinuation(), nil
+		}
+		if geminiContinuationReason(s.finishReason) && (s.continuation == nil || s.continuation.offered == "") {
+			return nil, s.wireError(errors.New("gemini continuation finish reason without a continuationToken"))
 		}
 		held, _ := s.releaseTerminal()
 		return held, nil
@@ -157,4 +156,20 @@ func (s *geminiResponsesStreamState) continuityTurns(
 		return "", nil, 0, 0, false
 	}
 	return s.responseID, turns, depth, omitted, true
+}
+
+// advanceContinuation releases the previous segment's completed items and folds
+// its final (including trailing) accounting before the next segment begins.
+func (s *geminiResponsesStreamState) advanceContinuation() []ResponsesSSEEvent {
+	if !s.sawTerm {
+		return nil
+	}
+	held := s.heldTerminal
+	s.heldTerminal = nil
+	s.sawTerm = false
+	s.refused = false
+	s.finishReason = ""
+	s.hopUsage = foldHopUsage(s.hopUsage, s.usage)
+	s.usage = nil
+	return held
 }

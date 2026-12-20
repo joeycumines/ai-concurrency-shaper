@@ -389,7 +389,7 @@ func (s *geminiResponsesStreamState) convertFunctionCall(
 	events := s.closeOpenMessage()
 	events = append(events, s.closeOpenReasoning()...)
 	if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
-		sealed, _, err := s.sealSignature(reasoningGeminiCall, geminiSignature{Signature: *part.ThoughtSignature, CallID: callID})
+		sealed, _, err := s.sealSignature(reasoningGeminiCall, geminiSignature{Signature: *part.ThoughtSignature, CallID: callID, Namespace: namespace, Function: name, ArgsSHA256: canonicalArgsSHA256(json.RawMessage(args))})
 		if err != nil {
 			return nil, err
 		}

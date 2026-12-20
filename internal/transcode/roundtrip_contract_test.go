@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -152,7 +153,7 @@ func TestContinuityMissNeverFabricatesHistory(t *testing.T) {
 	store := NewContinuityStore(ContinuityConfig{Capacity: 8, TTL: time.Hour})
 	// resolveContinuityChain is the production entry point; a miss must return
 	// no turns and a false found flag, never synthesized history.
-	turns, retained, found := resolveContinuityChain(store, "scope", "resp_unknown")
+	turns, retained, found := resolveContinuityChain(context.Background(), nil, store, "scope", "resp_unknown")
 	if found || retained != 0 || len(turns) != 0 {
 		t.Fatalf("continuity miss fabricated history: found=%v retained=%d turns=%d", found, retained, len(turns))
 	}

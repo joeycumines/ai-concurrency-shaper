@@ -33,6 +33,7 @@ import (
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/rcclient"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
 
 // jwksMaxBodyBytes bounds one fetched key set.
@@ -53,7 +54,21 @@ type jwksSource interface {
 // fileJWKSSource reads a key-set file.
 type fileJWKSSource struct{ path string }
 
-func (s fileJWKSSource) load(context.Context) ([]byte, error) { return os.ReadFile(s.path) }
+func (s fileJWKSSource) load(context.Context) ([]byte, error) {
+	file, err := os.Open(s.path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	body, err := io.ReadAll(io.LimitReader(file, jwksMaxBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > jwksMaxBodyBytes {
+		return nil, errors.New("key set exceeds size bound")
+	}
+	return body, nil
+}
 
 // envJWKSSource reads a key-set document from an environment variable.
 type envJWKSSource struct{ name string }
@@ -63,6 +78,9 @@ func (s envJWKSSource) load(context.Context) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("environment variable %s is not set", s.name)
 	}
+	if len(value) > jwksMaxBodyBytes {
+		return nil, errors.New("key set exceeds size bound")
+	}
 	return []byte(value), nil
 }
 
@@ -70,17 +88,20 @@ func (s envJWKSSource) load(context.Context) ([]byte, error) {
 type execJWKSSource struct{ argv []string }
 
 func (s execJWKSSource) load(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, jwksFetchTimeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, s.argv[0], s.argv[1:]...)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	cmd.WaitDelay = time.Second
+	output := &boundedHelperOutput{limit: jwksMaxBodyBytes}
+	cmd.Stdout = output
+	err := cmd.Run()
+	if output.buffer.Len() > jwksMaxBodyBytes {
+		return nil, errors.New("JWKS exec output exceeds size bound")
+	}
 	if err != nil {
-		return nil, fmt.Errorf("exec %q: %w: %s", s.argv[0], err, strings.TrimSpace(stderr.String()))
+		return nil, errors.New("JWKS exec helper failed")
 	}
-	if len(out) > jwksMaxBodyBytes {
-		return nil, fmt.Errorf("exec %q: key set exceeds %d bytes", s.argv[0], jwksMaxBodyBytes)
-	}
-	return out, nil
+	return output.buffer.Bytes(), nil
 }
 
 // httpsJWKSSource fetches a key set over HTTPS.
@@ -98,18 +119,18 @@ func (s httpsJWKSSource) load(ctx context.Context) ([]byte, error) {
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s: %w", s.url, err)
+		return nil, errors.New("JWKS HTTPS request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch %s: status %d", s.url, resp.StatusCode)
+		return nil, fmt.Errorf("JWKS HTTPS status %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, jwksMaxBodyBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s: %w", s.url, err)
+		return nil, errors.New("JWKS HTTPS request failed")
 	}
 	if len(body) > jwksMaxBodyBytes {
-		return nil, fmt.Errorf("fetch %s: key set exceeds %d bytes", s.url, jwksMaxBodyBytes)
+		return nil, fmt.Errorf("JWKS key set exceeds %d bytes", jwksMaxBodyBytes)
 	}
 	return body, nil
 }
@@ -122,6 +143,8 @@ type jwkSet struct {
 	refresh     time.Duration
 	onRefresh   func(result string)
 
+	refreshMu    sync.Mutex
+	closeOnce    sync.Once
 	mu           sync.Mutex
 	keys         []jwk
 	lastLoad     time.Time
@@ -156,7 +179,10 @@ func parseJWKSSource(raw, caRaw string) (jwksSource, bool, error) {
 	case strings.HasPrefix(raw, "https://"):
 		parsed, err := url.Parse(raw)
 		if err != nil || parsed.Host == "" {
-			return nil, false, fmt.Errorf("-transcode-principal-jwks %q: %w", raw, err)
+			return nil, false, errors.New("-transcode-principal-jwks: invalid HTTPS URL")
+		}
+		if parsed.User != nil || parsed.Fragment != "" {
+			return nil, false, errors.New("-transcode-principal-jwks: HTTPS URL must not carry credentials or fragments")
 		}
 		pool, err := jwksCAPool(caRaw)
 		if err != nil {
@@ -237,7 +263,7 @@ func parseJWKS(body []byte) ([]jwk, error) {
 	var doc struct {
 		Keys []jwk `json:"keys"`
 	}
-	if err := json.Unmarshal(body, &doc); err != nil {
+	if err := wire.DecodeTolerant(body, &doc); err != nil {
 		return nil, fmt.Errorf("the key set is not a JWKS document: %w", err)
 	}
 	if len(doc.Keys) == 0 {
@@ -256,14 +282,27 @@ func (s *jwkSet) refreshLoop() {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
+			if !s.refreshMu.TryLock() {
+				continue
+			}
 			s.mu.Lock()
-			err := s.loadLocked(s.ctx)
+			s.lastAttempt = time.Now()
+			s.mu.Unlock()
+			body, err := s.source.load(s.ctx)
+			var keys []jwk
+			if err == nil {
+				keys, err = parseJWKS(body)
+			}
+			s.mu.Lock()
 			if err != nil {
 				s.refreshFails++
 			} else {
 				s.refreshFails = 0
+				s.keys = keys
+				s.lastLoad = time.Now()
 			}
 			s.mu.Unlock()
+			s.refreshMu.Unlock()
 			if err != nil {
 				s.reportRefresh("error")
 			} else {
@@ -278,9 +317,16 @@ func (s *jwkSet) Close() error {
 	if s == nil || s.cancel == nil {
 		return nil
 	}
-	s.cancel()
-	<-s.refreshDone
-	s.cancel = nil
+	s.closeOnce.Do(func() {
+		s.cancel()
+		<-s.refreshDone
+		// Join an on-demand fetch as well. A new one refuses the closed context.
+		s.refreshMu.Lock()
+		defer s.refreshMu.Unlock()
+		s.mu.Lock()
+		s.keys = nil
+		s.mu.Unlock()
+	})
 	return nil
 }
 
@@ -354,6 +400,14 @@ func (k jwk) supports(alg string) bool {
 // reporting the attempt's outcome for the refresh metric. The fetch runs
 // outside the lock: a slow IdP must not stall every verification.
 func (s *jwkSet) maybeRefresh(ctx context.Context) bool {
+	if !s.refreshMu.TryLock() {
+		s.reportRefresh("rate_limited")
+		return false
+	}
+	defer s.refreshMu.Unlock()
+	if s.ctx.Err() != nil || ctx.Err() != nil {
+		return false
+	}
 	s.mu.Lock()
 	if time.Since(s.lastAttempt) < jwksUnknownKidRefresh {
 		s.mu.Unlock()
@@ -363,6 +417,10 @@ func (s *jwkSet) maybeRefresh(ctx context.Context) bool {
 	// Claim the attempt so concurrent unknowns do not each fetch.
 	s.lastAttempt = time.Now()
 	s.mu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer stop()
 	body, err := s.source.load(ctx)
 	if err != nil {
 		s.reportRefresh("error")

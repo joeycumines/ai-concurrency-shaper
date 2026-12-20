@@ -196,7 +196,7 @@ func TestReasoningItemWithoutEncryptedContentIsNotSealed(t *testing.T) {
 		ID: "rs_1", Type: "reasoning", Status: ResponsesItemCompleted,
 		Summary: []ResponsesReasoningSummary{{Type: "summary_text", Text: "shown"}},
 	}
-	if token, ok := context.reasoningItemToken(item); ok || token != "" {
+	if token, ok := context.reasoningItemToken(item, nil); ok || token != "" {
 		t.Fatalf("a summary-only reasoning item was sealed: %q", token)
 	}
 }

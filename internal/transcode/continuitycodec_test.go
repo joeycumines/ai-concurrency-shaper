@@ -4,6 +4,7 @@ package transcode
 // continuity record must be authenticated ciphertext.
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -124,31 +125,43 @@ func TestContinuityRecordSeal(t *testing.T) {
 func TestContinuityRedisBackendAcrossReplicas(t *testing.T) {
 	shared := NewMemoryReferenceStore(MemoryReferenceConfig{})
 	codec := testEnvelopeCodec(t, "0123456789abcdef0123456789abcdef")
-	ring := func() *EnvelopeKeys { return codec.EnvelopeKeys() }
+	ring := codec.EnvelopeKeys()
 	newReplica := func() *ContinuityStore {
 		replica := NewContinuityStore(ContinuityConfig{})
-		replica.EnableRedis(shared, ring, time.Hour)
+		replica.EnableRedis(shared, time.Hour)
 		return replica
 	}
 	replicaA, replicaB := newReplica(), newReplica()
 	// The shared backend must derive the same scope digest on every replica.
 	handlerA := &TranscodeHandler{cfg: HandlerConfig{Continuity: replicaA, ContinuityKey: "route"}, accountDomain: "account"}
 	handlerB := &TranscodeHandler{cfg: HandlerConfig{Continuity: replicaB, ContinuityKey: "route"}, accountDomain: "account"}
-	keyA := handlerA.continuityMappingKey("jwt:iss\x00alice")
-	keyB := handlerB.continuityMappingKey("jwt:iss\x00alice")
+	keyA := handlerA.continuityMappingKey("jwt:iss\x00alice", handlerA.accountDomain, ring)
+	keyB := handlerB.continuityMappingKey("jwt:iss\x00alice", handlerB.accountDomain, ring)
 	if keyA != keyB {
 		t.Fatalf("replicas derived different mapping keys: %q vs %q", keyA, keyB)
 	}
 	turns := []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "secret-history"}}}}
-	replicaA.Record(keyA, "resp_1", turns, 0, false)
+	replicaA.Record(context.Background(), ring, keyA, "resp_1", turns, 0, false)
 
-	resolved, _, ok := replicaB.Resolve(keyB, "resp_1")
+	resolved, _, ok := replicaB.Resolve(context.Background(), ring, keyB, "resp_1")
 	if !ok || len(resolved) != 1 {
 		t.Fatalf("replica B resolved %d turns, %v; want the recorded chain", len(resolved), ok)
 	}
-	foreignKey := handlerB.continuityMappingKey("jwt:iss\x00bob")
-	if _, _, ok := replicaB.Resolve(foreignKey, "resp_1"); ok {
+	foreignKey := handlerB.continuityMappingKey("jwt:iss\x00bob", handlerB.accountDomain, ring)
+	if _, _, ok := replicaB.Resolve(context.Background(), ring, foreignKey, "resp_1"); ok {
 		t.Fatal("another principal resolved the chain")
+	}
+	// Rotation may occur after request decode but before response retention.
+	// The in-flight exchange retains its original ring for both derivation
+	// and sealing, and a replica with that ring can still open the chain.
+	next := testEnvelopeCodec(t, "fedcba9876543210fedcba9876543210").EnvelopeKeys()
+	nextKey := handlerA.continuityMappingKey("jwt:iss\x00alice", handlerA.accountDomain, next)
+	replicaA.Record(context.Background(), ring, keyA, "resp_inflight", turns, 0, false)
+	if _, _, ok := replicaB.Resolve(context.Background(), ring, keyB, "resp_inflight"); !ok {
+		t.Fatal("an in-flight exchange lost continuity across rotation")
+	}
+	if _, _, ok := replicaB.Resolve(context.Background(), next, nextKey, "resp_inflight"); ok {
+		t.Fatal("a different sealing namespace opened the previous chain")
 	}
 	for _, entry := range shared.entries {
 		if string(entry.data) == "" || containsBytes(entry.data, []byte("secret-history")) {

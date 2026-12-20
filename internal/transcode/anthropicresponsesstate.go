@@ -39,6 +39,7 @@ type anthropicResponsesStreamState struct {
 	// messageOrdinal counts completed assistant messages, matching the batch
 	// path's phase-record ordinals.
 	messageOrdinal int
+	pairedItemIDs  []string
 
 	// lastSequence is the sequence number of the last processed event; the
 	// wire requires strictly increasing, unique sequence numbers across the

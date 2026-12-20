@@ -541,7 +541,9 @@ func hasTranscodeRoutes(p *Provider) bool {
 		p.TranscodeMessagesResponses ||
 		p.TranscodeGeminiChat ||
 		p.TranscodeGeminiResponses ||
-		p.TranscodeGeminiMessages
+		p.TranscodeGeminiMessages ||
+		p.TranscodeResponsesGemini ||
+		p.TranscodeMessagesGemini
 }
 
 // hasNativeRoutes reports whether the provider declares any natively

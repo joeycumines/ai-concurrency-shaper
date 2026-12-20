@@ -25,6 +25,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -54,7 +55,7 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("inspect key file %s: %w", path, err)
 	}
-	if data, err := root.ReadFile(name); err == nil {
+	if data, err := readEnvelopeLeaf(root, name); err == nil {
 		warnEnvelopeKeyFileACL(path)
 		return parseEnvelopeKeyset(path, data)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -69,7 +70,7 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	}
 	defer release()
 
-	if data, err := root.ReadFile(name); err == nil {
+	if data, err := readEnvelopeLeaf(root, name); err == nil {
 		warnEnvelopeKeyFileACL(path)
 		return parseEnvelopeKeyset(path, data)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -110,7 +111,7 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	tmpPath, finalPath := filepath.Join(dir, tmpName), filepath.Join(dir, name)
 	if err := linkFn(tmpPath, finalPath); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			if data, readErr := root.ReadFile(name); readErr == nil && envelopeKeyFileUsable(data) {
+			if data, readErr := readEnvelopeLeaf(root, name); readErr == nil && envelopeKeyFileUsable(data) {
 				discard()
 				return parseEnvelopeKeyset(path, data)
 			}
@@ -218,9 +219,40 @@ func warnEnvelopeKeyFileACL(path string) {
 			continue
 		}
 		// Generic read, generic all, or any of the file read bits.
-		if mask == "GR" || mask == "GA" || mask == "FA" {
+		numericMask, _ := strconv.ParseUint(mask, 0, 32)
+		if strings.Contains(mask, "GR") || strings.Contains(mask, "GA") || strings.Contains(mask, "FA") || strings.Contains(mask, "FR") ||
+			numericMask&(uint64(windows.GENERIC_READ)|uint64(windows.GENERIC_ALL)|uint64(windows.FILE_READ_DATA)) != 0 {
 			log.Printf("-transcode-envelope-key init-file:%s: the key file grants %s access; restrict it to the owner", path, sid)
 			return
 		}
 	}
+}
+
+// readEnvelopeLeaf checks the opened handle against the rooted directory entry,
+// refusing symlinks and substitutions before reading key bytes.
+func readEnvelopeLeaf(root *os.Root, name string) ([]byte, error) {
+	before, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fmt.Errorf("key file is not a regular file")
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	after, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !after.Mode().IsRegular() || !os.SameFile(before, opened) || !os.SameFile(after, opened) {
+		return nil, fmt.Errorf("key file changed during open")
+	}
+	return readBoundedEnvelopeKey(file)
 }

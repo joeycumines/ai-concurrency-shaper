@@ -503,6 +503,10 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case isEventStream(resp):
 		if !context.StreamIntent {
+			if context.subscriptionCredential.AccessToken != "" {
+				h.subscriptionJSONResponse(w, r, resp, context)
+				return
+			}
 			// The upstream returned the wrong representation for the
 			// negotiated mode: corrupt upstream wire, an upstream failure
 			// that fails a half-open probe and applies the failure hold.

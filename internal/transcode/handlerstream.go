@@ -47,6 +47,7 @@ func (h *TranscodeHandler) streamResponse(
 	// A Gemini upstream can ask for more hops: the reader switches bodies so the
 	// converter sees one continuous stream.
 	body := io.ReadCloser(resp.Body)
+	hopActive := false
 	if handle := context.streamContinuation; handle != nil {
 		hops := 0
 		if h.cfg.Mapping.AutoContinue {
@@ -65,18 +66,31 @@ func (h *TranscodeHandler) streamResponse(
 			}
 		}
 		body = &continuationReader{current: resp.Body, next: func() (io.ReadCloser, error) {
-			if !handle.hopPending() {
+			if hopActive && handle.ready {
+				context.noteContinuationHop("completed")
+				hopActive = false
+			}
+			if !handle.hopPending() || !handle.ready {
 				return nil, nil
 			}
-			return h.openContinuationHop(r, context, handle.takePending())
+			next, err := h.openContinuationHop(r, context, handle.takePending())
+			hopActive = err == nil
+			return next, err
 		}}
 	}
 
-	reader := newConvertingReaderWithLimits(NewSSEReaderWithLimits(
+	sourceReader := NewSSEReaderWithLimits(
 		body,
 		h.cfg.BodyLimits.SSELineBytes,
 		h.cfg.BodyLimits.SSEFrameBytes,
-	), converter,
+	)
+	if context.subscriptionCredential.AccessToken != "" {
+		sourceReader.subscriptionFrames = &subscriptionFrameState{}
+	}
+	if h.cfg.Mapping.UpstreamProtocol == UpstreamResponses && h.cfg.Mapping.ClientProtocol != ClientGemini && context.sealsReasoning() {
+		sourceReader.pairResponses = true
+	}
+	reader := newConvertingReaderWithLimits(sourceReader, converter,
 		h.cfg.BodyLimits.GeneratedSSEFrameBytes,
 		h.cfg.BodyLimits.GeneratedSSEBatchBytes,
 		h.cfg.BodyLimits.ErrorMessageBytes,
@@ -102,6 +116,16 @@ func (h *TranscodeHandler) streamResponse(
 	// value.
 	var outcome Outcome
 	classification := classifyStreamObservation(observation)
+	if hopActive {
+		switch classification {
+		case streamOutcomeSuccess:
+			context.noteContinuationHop("completed")
+		case streamOutcomeClientAbort, streamOutcomeDownstreamFailure:
+			context.noteContinuationHop("client_canceled")
+		default:
+			context.noteContinuationHop("upstream_error")
+		}
+	}
 	outcome.StreamOutcome = classification
 	switch classification {
 	case streamOutcomeSuccess:
@@ -189,7 +213,7 @@ func (h *TranscodeHandler) streamResponse(
 				}
 				store := context.storagePreference()
 				storeFalse := store != nil && !*store
-				if dropped := h.cfg.Continuity.RecordEvicted(context.continuityMappingKey, id, turns, depth, storeFalse); dropped > 0 {
+				if dropped := h.cfg.Continuity.RecordEvicted(r.Context(), context.ReasoningCodec.EnvelopeKeys(), context.continuityMappingKey, id, turns, depth, storeFalse); dropped > 0 {
 					h.logRequestError(r, fmt.Errorf("[local_response_conversion_error] continuity store evicted %d chain(s) at capacity/TTL bound", dropped))
 				}
 			}
@@ -232,7 +256,6 @@ func (h *TranscodeHandler) openContinuationHop(r *http.Request, context *Exchang
 		}
 		return nil, fmt.Errorf("continuation hop upstream status %d", resp.StatusCode)
 	}
-	context.noteContinuationHop("completed")
 	return resp.Body, nil
 }
 
@@ -263,12 +286,13 @@ func (h *TranscodeHandler) newFrameConverter(
 		}
 		continuation.deliver = func(token string) error {
 			state.continuationToken = token
+			state.continuation = continuation
 			return nil
 		}
 		return state
 	}
 	google := client == ClientGemini || client == ClientInteractions
-	if upstream == UpstreamGemini {
+	if upstream == UpstreamGemini || upstream == UpstreamInteractions {
 		// The same handle feeds the hop reader and the client terminal.
 		context.streamContinuation = continuation
 	}

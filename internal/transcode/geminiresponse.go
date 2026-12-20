@@ -443,7 +443,7 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 				// namespace qualifier, exactly like the streaming decode.
 				name, namespace := names.clientCallName(call.Name)
 				if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
-					if _, err := seal(reasoningGeminiCall, geminiSignature{Signature: *part.ThoughtSignature, CallID: callID}); err != nil {
+					if _, err := seal(reasoningGeminiCall, geminiSignature{Signature: *part.ThoughtSignature, CallID: callID, Namespace: namespace, Function: name, ArgsSHA256: canonicalArgsSHA256(args)}); err != nil {
 						return CanonicalResponse{}, report, err
 					}
 				}
@@ -557,6 +557,13 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 			} else {
 				response.Stop = CanonicalStop{Reason: CanonicalStopEndTurn}
 			}
+		case geminiContinuationReason(reason):
+			if response.ContinuationToken == "" {
+				return CanonicalResponse{}, report, upstreamWireError(UpstreamGemini, 0, errors.New("gemini continuation finish reason without a continuationToken"))
+			}
+			response.Status = CanonicalResponseIncomplete
+			response.Stop = CanonicalStop{Reason: CanonicalStopMaxTokens}
+			response.IncompleteReason = reason
 		case reason == "MAX_TOKENS":
 			response.Status = CanonicalResponseIncomplete
 			response.Stop = CanonicalStop{Reason: CanonicalStopMaxTokens}
@@ -667,4 +674,8 @@ func geminiPartSignature(part geminigeneratecontent.Part, capabilities ChatCapab
 		signed.InlineMimeType = part.InlineData.MimeType
 	}
 	return signed
+}
+
+func geminiContinuationReason(reason string) bool {
+	return reason == "CONTINUATION" || reason == "TOO_MANY_TOOL_CALLS"
 }

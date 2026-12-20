@@ -1,12 +1,15 @@
 package transcode
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 )
 
 // readRequestBody reads and bounds the client request body.
@@ -69,6 +72,16 @@ func (h *TranscodeHandler) convertRequest(
 	if principal == "" && mapping.Auth.ForwardsInbound() {
 		principal = "inbound:" + inbound.Value
 	}
+	accountDomain := h.accountDomain
+	var subscription auth.ChatGPTCredential
+	if source, ok := mapping.Auth.Secret.(*auth.ChatGPTSource); ok {
+		var err error
+		subscription, err = source.Snapshot(r.Context())
+		if err != nil {
+			return nil, nil, fmt.Errorf("subscription authentication: %w", err)
+		}
+		accountDomain = subscriptionAccountDomain(accountDomain, mapping.ReasoningAccountSourceSpec, subscription)
+	}
 
 	context := &ExchangeContext{
 		IDs:          NewExchangeIDs(),
@@ -81,6 +94,7 @@ func (h *TranscodeHandler) convertRequest(
 		// excludes, malformed ranges are ignored). The response media type
 		// must agree with the resolved intent.
 		StreamIntent:                     AcceptIsEventStream(r.Header.Get("Accept")),
+		deferGeminiCarriers:              mapping.ClientProtocol == ClientGemini,
 		GeminiSignatures:                 h.cfg.GeminiSignatures,
 		GeminiSignatureScope:             h.cfg.GeminiSignatureScope,
 		ReasoningCodec:                   h.pinReasoningCodec(),
@@ -90,11 +104,15 @@ func (h *TranscodeHandler) convertRequest(
 		ResponsesReasoningIDPolicy:       mapping.ResponsesReasoningIDPolicy,
 		ExcludeEncryptedReasoningInclude: mapping.ExcludeEncryptedReasoningInclude,
 		inboundCredential:                inbound,
+		subscriptionCredential:           subscription,
 		envelopeObserver:                 h.cfg.EnvelopeObserver,
 		transformationObserved:           h.cfg.TransformationObserver,
 		continuationObserved:             h.cfg.ContinuationObserver,
 	}
-	context.continuityMappingKey = h.continuityMappingKey(principal)
+	context.continuityMappingKey = h.continuityMappingKey(principal, accountDomain, context.ReasoningCodec.EnvelopeKeys())
+	if subscription.AccessToken != "" {
+		context.subscriptionClientSession = firstNonEmpty(r.Header.Get("Session-Id"), r.Header.Get("X-Session-Id"), r.Header.Get("X-Claude-Code-Session-Id"))
+	}
 	// The thinking-run cascade repairs Anthropic linkage gaps only.
 	if mapping.UpstreamProtocol == UpstreamMessages {
 		context.AnthropicThinkingCascade = mapping.AnthropicThinkingCascade
@@ -134,7 +152,7 @@ func (h *TranscodeHandler) convertRequest(
 			context.RequestedClientModel = clientModel
 			context.UpstreamModel = mappingModel.UpstreamModel
 			context.ModelMaxOutputTokens = mappingModel.MaxOutput
-			resolveExchangeScope(context, mapping, h.accountDomain, principal, mappingModel)
+			resolveExchangeScope(context, mapping, accountDomain, principal, mappingModel)
 			return nil
 		}
 		// No profile match. Fall through to ModelMap.Resolve.
@@ -146,7 +164,7 @@ func (h *TranscodeHandler) convertRequest(
 		context.UpstreamModel = mappingModel.UpstreamModel
 		context.ResolvedReasoningTier = mappingModel.ReasoningTier
 		context.ModelMaxOutputTokens = mappingModel.MaxOutput
-		resolveExchangeScope(context, mapping, h.accountDomain, principal, mappingModel)
+		resolveExchangeScope(context, mapping, accountDomain, principal, mappingModel)
 		return nil
 	}
 	// A Gemini upstream carries the model in the URL path, so the resolved
@@ -209,7 +227,7 @@ func (h *TranscodeHandler) convertRequest(
 		// existing loss, never a failure.
 		if h.cfg.Continuity != nil && echo.PreviousResponseID != nil &&
 			*echo.PreviousResponseID != "" {
-			if _, err := h.continueFrom(*echo.PreviousResponseID, &result, context); err != nil {
+			if _, err := h.continueFrom(r.Context(), *echo.PreviousResponseID, &result, context); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -331,7 +349,7 @@ func (h *TranscodeHandler) convertRequest(
 		context.NoStore = facts.NoStore
 		result.Request.ClientModel = context.UpstreamModel
 		if facts.Previous != "" {
-			found, err := h.continueFrom(facts.Previous, &result, context)
+			found, err := h.continueFrom(r.Context(), facts.Previous, &result, context)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -366,11 +384,11 @@ func (h *TranscodeHandler) convertRequest(
 
 // continueFrom prepends the retained conversation a previous reply's id names.
 // It reports whether one was found.
-func (h *TranscodeHandler) continueFrom(previous string, result *DecodeResult, context *ExchangeContext) (bool, error) {
+func (h *TranscodeHandler) continueFrom(ctx context.Context, previous string, result *DecodeResult, context *ExchangeContext) (bool, error) {
 	if h.cfg.Continuity == nil {
 		return false, nil
 	}
-	prior, depth, ok := resolveContinuityChain(h.cfg.Continuity, context.continuityMappingKey, previous)
+	prior, depth, ok := resolveContinuityChain(ctx, context.ReasoningCodec.EnvelopeKeys(), h.cfg.Continuity, context.continuityMappingKey, previous)
 	if !ok {
 		return false, nil
 	}
@@ -481,14 +499,31 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	// otherwise application/json. The client's Accept describes its own
 	// preferences, not the mode of the converted request, and must never
 	// reach the target provider unnormalized.
-	if context.StreamIntent {
+	if context.StreamIntent || context.subscriptionCredential.AccessToken != "" {
 		headers.Set("Accept", "text/event-stream")
 	} else {
 		headers.Set("Accept", "application/json")
 	}
 	headers.Set("Content-Type", "application/json")
 
-	outReq, err := BuildConvertedRequest(r.Context(), r.Method, targetURL.String(), body, headers)
+	requestContext := r.Context()
+	if source, ok := h.cfg.Mapping.Auth.Secret.(*auth.ChatGPTSource); ok {
+		requestContext = auth.WithSubscriptionCredential(requestContext, source, context.subscriptionCredential)
+		requestContext = auth.WithSubscriptionRouting(requestContext, auth.SubscriptionRouting{
+			Scope:     context.ReasoningExchangeScope.AccountDomain,
+			Session:   context.subscriptionSession,
+			Thread:    context.subscriptionSession,
+			Turn:      context.subscriptionTurn,
+			Revision:  context.subscriptionCredential.Revision,
+			WebSocket: h.cfg.Mapping.SubscriptionWebSocket,
+		})
+		if context.subscriptionSession != "" {
+			headers.Set("Session-Id", context.subscriptionSession)
+			headers.Set("Thread-Id", context.subscriptionSession)
+			headers.Set("X-Client-Request-Id", context.subscriptionSession)
+		}
+	}
+	outReq, err := BuildConvertedRequest(requestContext, r.Method, targetURL.String(), body, headers)
 	if err != nil {
 		return nil, err
 	}
@@ -497,7 +532,7 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	// reasoning scope binding and the target request authenticate the same
 	// bytes. ApplyTargetAuthentication strips and re-applies per policy.
 	if err := ApplyTargetAuthentication(
-		r.Context(),
+		requestContext,
 		outReq,
 		h.cfg.Mapping.UpstreamProtocol,
 		h.cfg.Mapping.Auth,
@@ -528,11 +563,11 @@ func (h *TranscodeHandler) pinReasoningCodec() *ReasoningCodec {
 
 // continuityMappingKey is the previous_response_id store key prefix for one
 // caller: the provider mapping key plus the principal/account digest.
-func (h *TranscodeHandler) continuityMappingKey(principal string) string {
+func (h *TranscodeHandler) continuityMappingKey(principal, accountDomain string, ring *EnvelopeKeys) string {
 	if h.cfg.Continuity == nil {
 		return h.cfg.ContinuityKey
 	}
-	return h.cfg.ContinuityKey + "\x00" + h.cfg.Continuity.ScopeDigest(principal, h.accountDomain)
+	return h.cfg.ContinuityKey + "\x00" + h.cfg.Continuity.ScopeDigest(principal, accountDomain, ring)
 }
 
 // renderUpstream renders the canonical request for the configured upstream
@@ -543,6 +578,13 @@ func (h *TranscodeHandler) renderUpstream(request CanonicalRequest, context *Exc
 		// A continuation hop re-renders this request with the next token.
 		context.CanonicalRequest = &request
 		context.ContinuationDialect = string(h.cfg.Mapping.UpstreamProtocol)
+		if context.subscriptionCredential.AccessToken != "" {
+			var err error
+			context.subscriptionSession, context.subscriptionTurn, err = subscriptionSession(request, context)
+			if err != nil {
+				return nil, ConversionReport{}, err
+			}
+		}
 	}
 	switch h.cfg.Mapping.UpstreamProtocol {
 	case UpstreamChatCompletions:

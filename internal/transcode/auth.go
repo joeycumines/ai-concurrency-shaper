@@ -329,6 +329,9 @@ func ApplyTargetAuthentication(
 		*req = *req.WithContext(WithRequestSigner(req.Context(), policy.Signer))
 		return nil
 	}
+	if source, ok := policy.Secret.(*auth.ChatGPTSource); ok {
+		return auth.ApplySubscriptionAuthentication(ctx, req, source)
+	}
 
 	secret, err := resolveSecret(ctx, policy, inbound)
 	if err != nil {

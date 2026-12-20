@@ -55,6 +55,12 @@ func (c *Config) UnprotectedProviderCount() int {
 // Empty source and empty mode together mean authentication is disabled: the
 // provider forwards requests verbatim with no stripping or injection.
 func (p *Provider) validateAuth() error {
+	if err := p.validateChatGPT(); err != nil {
+		return err
+	}
+	if p.ChatGPTProfile != "" {
+		return nil
+	}
 	sourceKind, sourceArg, err := parseAuthSource(p.AuthSource)
 	if err != nil {
 		return err
@@ -152,6 +158,9 @@ func (p *Provider) newExecSecretSource(rawArgv string) (*auth.ExecSecretSource, 
 // Callers prefix returned errors with the section context.
 func (p *Provider) buildAuthPolicy() error {
 	p.authPolicy = nil
+	if p.ChatGPTProfile != "" {
+		return p.buildChatGPTAuth()
+	}
 
 	if p.AuthSource == "" && p.AuthMode == "" {
 		return nil

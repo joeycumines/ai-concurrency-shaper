@@ -24,6 +24,8 @@ type geminiStreamClientState struct {
 	// continuationToken is the upstream continuation handle, emitted on the
 	// terminal chunk (or the Interactions terminal).
 	continuationToken string
+	continuation      *continuationHandle
+	carriers          geminiCarrierBatch
 	responseID        string
 	model             string
 
@@ -42,6 +44,8 @@ type geminiStreamClientState struct {
 	// of the output metadata a Gemini stream cannot carry, matching the
 	// non-streaming render.
 	phaseLossNoted     bool
+	messageOrdinal     int
+	pairedItemIDs      []string
 	reasoningLossNoted bool
 	// outputItemBoundariesLossNoted and logprobsLossNoted keep the
 	// once-per-stream records of conversation-state output items and text
@@ -140,6 +144,26 @@ func (s *geminiStreamClientState) Convert(event ResponsesSSEEvent) ([]geminiResp
 	if err != nil {
 		s.streamError = err
 		return nil, err
+	}
+	if s.ctx.deferGeminiCarriers {
+		for i := range chunks {
+			candidate := &chunks[i].Candidates[0]
+			candidate.Content.Parts = s.carriers.collect(candidate.Content.Parts, s.ctx)
+			if candidate.FinishReason != "" {
+				s.carriers.pairResponsesReasoning(s.output)
+				bundle, err := s.carriers.finish(s.ctx, &s.report)
+				if err != nil {
+					s.streamError = err
+					return nil, err
+				}
+				for _, part := range bundle {
+					if err := s.budget.addSemanticBytes(int64(len(*part.ThoughtSignature))); err != nil {
+						return nil, s.wireError(err)
+					}
+				}
+				candidate.Content.Parts = append(candidate.Content.Parts, bundle...)
+			}
+		}
 	}
 	return chunks, nil
 }
@@ -279,6 +303,9 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 		// is announced, before any of its content reaches the client.
 		switch item := value.Item.(type) {
 		case *ResponsesOutputMessage:
+			if s.ctx.sealsReasoning() {
+				return nil, nil
+			}
 			return nil, s.losePhase(item)
 		case *ResponsesFunctionCallOutputResultItem:
 			return nil, s.loseFunctionCallOutput()
@@ -299,9 +326,24 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 		case *ResponsesFunctionCallOutputItem:
 			return s.functionCallChunk(item)
 		case *ResponsesOutputMessage:
+			ordinal := s.messageOrdinal
+			s.messageOrdinal++
+			if item.Phase != "" && s.ctx.sealsReasoning() {
+				artifact, err := json.Marshal(map[string]any{"ordinal": ordinal, "phase": item.Phase})
+				if err != nil {
+					return nil, err
+				}
+				if token, ok := s.ctx.sealReasoning(reasoningResponsesMessagePhase, artifact); ok {
+					if err := s.budget.addSemanticBytes(int64(len(token))); err != nil {
+						return nil, s.wireError(err)
+					}
+					s.sentPart = true
+					return []geminiResponse{s.chunk([]geminiPart{geminiEnvelopePart(token)}, "", nil)}, nil
+				}
+			}
 			return nil, s.losePhase(item)
 		case *ResponsesReasoningOutputItem:
-			if token, ok := s.ctx.reasoningItemToken(item); ok {
+			if token, ok := s.ctx.reasoningItemToken(item, s.pairedItemIDs); ok {
 				if err := s.budget.addSemanticBytes(int64(len(token))); err != nil {
 					return nil, s.wireError(err)
 				}
@@ -522,6 +564,9 @@ func (s *geminiStreamClientState) terminalChunk(response ResponseEnvelope, statu
 	}
 	s.sawTerminal = true
 	s.output = response.Output
+	if s.continuationToken != "" && s.continuation != nil && geminiContinuationReason(s.continuation.reason) {
+		finish = s.continuation.reason
+	}
 	chunk := s.chunk(parts, finish, usage)
 	if s.continuationToken != "" && len(chunk.Candidates) > 0 {
 		token := s.continuationToken

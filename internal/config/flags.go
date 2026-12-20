@@ -412,6 +412,18 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	// Upstream authentication.
 	r.stringVar(&p.AuthMode, "auth-mode", "", "upstream auth mode: auto | none | bearer | x-api-key | api-key | goog-api-key | header:NAME (default: auto-derived from the upstream host when -auth-source is set)")
 	r.stringVar(&p.AuthSource, "auth-source", "", `upstream credential source: env:VAR | file:PATH | exec:["/abs/cmd","arg",...] | none (empty disables upstream auth entirely; requests are forwarded verbatim)`)
+	r.stringVar(&p.ChatGPTProfile, "chatgpt-profile", "", "subscription authentication and inference profile: codex | codex-fedramp | siwc")
+	r.stringVar(&p.ChatGPTCredentialFile, "chatgpt-credentials", "", "explicit subscription credential JSON file")
+	r.boolVar(&p.ChatGPTSharedCodex, "chatgpt-shared-codex", false, "coordinate access to an explicitly configured Codex auth.json")
+	r.stringVar(&p.ChatGPTIssuer, "chatgpt-issuer", "", "explicit HTTPS OAuth issuer override")
+	r.stringVar(&p.ChatGPTClientID, "chatgpt-client-id", "", "Codex OAuth client ID override")
+	r.stringVar(&p.ChatGPTHostIDFile, "chatgpt-host-id-file", "", "explicit stable SIWC host identity file")
+	r.stringVar(&p.ChatGPTAccountID, "chatgpt-account-id", "", "required subscription account identity, when set")
+	r.stringVar(&p.ChatGPTUserID, "chatgpt-user-id", "", "required subscription user identity, when set")
+	r.stringVar(&p.ChatGPTOAuthCA, "chatgpt-oauth-ca", "", "OAuth issuer CA material (file:PATH or base64:DATA)")
+	r.stringVar(&p.ChatGPTLogin, "chatgpt-login", "", "perform subscription login then exit: pkce | device")
+	r.stringVar(&p.ChatGPTCallback, "chatgpt-callback", "", "explicit PKCE loopback callback address (default selected by profile)")
+	r.stringVar(&p.ChatGPTTransport, "chatgpt-transport", "", "subscription inference transport: sse (default) | websocket (Codex v2, with SSE fallback)")
 	r.durationVar(&p.AuthSourceTTL, "auth-source-ttl", 0, "how long an exec: credential is used before the command is run again (required with exec:; e.g. 50m)")
 	r.durationVar(&p.AuthSourceTimeout, "auth-source-timeout", defaultAuthSourceTimeout, "max run time of the exec: credential command before it is killed (exec: only)")
 	r.stringVar(&p.AuthHeader, "auth-header", "", "custom upstream auth header name (required by -auth-mode header:<NAME>)")
@@ -460,7 +472,7 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	// inherits it; sectioned provider sections bind their own.
 	if r.fs.Lookup("transcode-envelope-key") == nil {
 		r.stringListVar(&p.TranscodeEnvelopeKeys, "transcode-envelope-key", transcodeEnvelopeKeyUsage)
-		r.meta["transcode-envelope-key"] = flagMeta{scope: scopeProvider, dual: true}
+		r.meta["transcode-envelope-key"] = flagMeta{scope: scopeServer, dual: true}
 	}
 	r.registerPrincipalFlags(&p.Principal, false)
 	r.registerEnvelopeFlags(&p.Envelope, false)
@@ -470,7 +482,7 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.stringVar(&p.TranscodeGeminiSignaturePlaceholder, "transcode-gemini-signature-placeholder", "", "thought-signature placeholder for a Gemini call with no stored signature: skip_thought_signature_validator (default) | context_engineering_is_the_way_to_go | raw:<literal> | base64:<value>")
 	r.stringVar(&p.TranscodeChatReasoningReplay, "transcode-chat-reasoning-replay", "", "replay provider reasoning to a chat upstream: off (default) | reasoning_content | reasoning | reasoning_details | google_extra_content")
 	r.boolVar(&p.TranscodeGeminiAutoContinue, "transcode-gemini-auto-continue", false, "follow a Gemini/Interactions upstream's continuation hops automatically, merging the hops into one client response")
-	r.intVar(&p.TranscodeGeminiMaxContinuations, "transcode-gemini-max-continuations", 8, "maximum continuation hops per exchange (with -transcode-gemini-auto-continue)")
+	r.intVar(&p.TranscodeGeminiMaxContinuations, "transcode-gemini-max-continuations", 8, "maximum continuation hops per exchange (with -transcode-gemini-auto-continue; 0 selects default 8)")
 	r.stringVar(&p.TranscodeAnthropicBlockBinding, "transcode-anthropic-thinking-block-binding", "", "Anthropic thinking block_binding prefix-mismatch behavior for a Messages upstream: off | error | drop_block (default off); the thinking-binding beta is merged into any existing Anthropic-Beta header")
 	r.stringVar(&p.TranscodeAnthropicThinkingCascade, "transcode-anthropic-thinking-cascade", "", "Anthropic thinking-run gap policy for a Messages upstream: prune-prefix (default) | drop-all | none")
 	r.stringVar(&p.TranscodeResponsesReasoningIDPolicy, "transcode-responses-reasoning-id-policy", "", "replayed Responses reasoning id policy: preserve (default) | omit (keeps encrypted_content)")

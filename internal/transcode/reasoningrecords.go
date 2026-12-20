@@ -49,10 +49,13 @@ const (
 
 // geminiSignature is the artifact of a signed Gemini part or call.
 type geminiSignature struct {
-	Signature string  `json:"sig"`
-	Text      *string `json:"text,omitempty"`
-	Thought   bool    `json:"thought,omitempty"`
-	CallID    string  `json:"call,omitempty"`
+	Signature  string  `json:"sig"`
+	Text       *string `json:"text,omitempty"`
+	Thought    bool    `json:"thought,omitempty"`
+	CallID     string  `json:"call,omitempty"`
+	Namespace  string  `json:"namespace,omitempty"`
+	Function   string  `json:"function,omitempty"`
+	ArgsSHA256 string  `json:"args_sha256,omitempty"`
 
 	// TextInContent marks text already emitted as ordinary client content.
 	// Replay consumes that copy before restoring this signed part, so its
@@ -69,9 +72,10 @@ type geminiSignature struct {
 // decoder sets Token; resolveReasoning replaces it with the artifact, for the
 // renderer of the dialect that issued it.
 type CanonicalReasoning struct {
-	Token string
-	Kind  reasoningFamily
-	Data  []byte
+	Token          string
+	Kind           reasoningFamily
+	Data           []byte
+	GeminiPosition *geminiCarrierPosition
 }
 
 func (CanonicalReasoning) isCanonicalPart() {}
@@ -79,7 +83,7 @@ func (CanonicalReasoning) isCanonicalPart() {}
 // geminiCallSignature is a restored function-call signature, applied to the
 // call with the matching id.
 type geminiCallSignature struct {
-	CallID    string
+	Key       GeminiSignatureKey
 	Signature string
 }
 
@@ -156,6 +160,13 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			return unit, err
 		}
 		unit.Kind = ReplayResponsesReasoning
+		var identity struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(meta, &identity); err != nil {
+			return unit, err
+		}
+		unit.Anchor.ItemID = identity.ID
 		unit.setField(1, EnvelopeEncodingUTF8, meta)
 		tag, raw := UnpackOpaqueString(encrypted)
 		unit.setField(2, tag, raw)
@@ -169,6 +180,9 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 		if family == reasoningGeminiCall {
 			unit.Kind = ReplayGeminiCallSignature
 			unit.Anchor.CallID = signed.CallID
+			unit.Anchor.Namespace = signed.Namespace
+			unit.Anchor.FnName = signed.Function
+			unit.Anchor.ArgsSHA256 = signed.ArgsSHA256
 		} else {
 			unit.Kind = ReplayGeminiSignedPart
 			unit.Anchor.Thought = signed.Thought
@@ -356,11 +370,11 @@ func splitResponsesReasoningItem(data []byte) (meta []byte, encrypted string, er
 }
 
 // restoreReasoningUnits expands one opened bundle into canonical parts.
-// Function-call signatures are returned separately, keyed by call id, so the
+// Function-call signatures are returned separately, keyed by call identity, so the
 // caller can attach each to its call; no unit is ever discarded.
-func restoreReasoningUnits(units []ReplayUnit) ([]CanonicalPart, map[string]string, error) {
+func restoreReasoningUnits(units []ReplayUnit) ([]CanonicalPart, map[GeminiSignatureKey]string, error) {
 	parts := make([]CanonicalPart, 0, len(units))
-	var signatures map[string]string
+	var signatures map[GeminiSignatureKey]string
 	for _, unit := range units {
 		artifact, family, call, err := artifactFromReplayUnit(unit)
 		if err != nil {
@@ -368,12 +382,16 @@ func restoreReasoningUnits(units []ReplayUnit) ([]CanonicalPart, map[string]stri
 		}
 		if call != nil {
 			if signatures == nil {
-				signatures = make(map[string]string)
+				signatures = make(map[GeminiSignatureKey]string)
 			}
-			signatures[call.CallID] = call.Signature
+			mergeGeminiSignature(signatures, call.Key, call.Signature)
 			continue
 		}
-		parts = append(parts, CanonicalReasoning{Kind: family, Data: artifact})
+		restored := CanonicalReasoning{Kind: family, Data: artifact}
+		if unit.Anchor.GeminiTextBytes != nil {
+			restored.GeminiPosition = &geminiCarrierPosition{TextBytes: *unit.Anchor.GeminiTextBytes, Calls: *unit.Anchor.GeminiCalls}
+		}
+		parts = append(parts, restored)
 	}
 	return parts, signatures, nil
 }
@@ -461,7 +479,7 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 		if packErr != nil {
 			return nil, "", nil, packErr
 		}
-		return nil, "", &geminiCallSignature{CallID: unit.Anchor.CallID, Signature: packed}, nil
+		return nil, "", &geminiCallSignature{Key: GeminiSignatureKey{CallID: unit.Anchor.CallID, Namespace: unit.Anchor.Namespace, Function: unit.Anchor.FnName, ArgsSHA256: unit.Anchor.ArgsSHA256}, Signature: packed}, nil
 
 	case ReplayChatExtraContentSignature:
 		signature, tag := unit.field(1)
@@ -472,6 +490,7 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 		}
 		encoded, err := json.Marshal(map[string]string{
 			"level": string(level), "call_id": unit.Anchor.CallID, "signature": packed,
+			"namespace": unit.Anchor.Namespace, "fn_name": unit.Anchor.FnName, "args_sha256": unit.Anchor.ArgsSHA256,
 		})
 		return encoded, reasoningChatExtraContentSignature, nil, err
 
@@ -665,22 +684,8 @@ func sealCompactionItems(items []CanonicalResponseItem, context *ExchangeContext
 // reasoningItemToken returns the envelope for a Responses reasoning item. An
 // item built from another dialect already holds it; an item from a Responses
 // upstream is sealed whole, because the upstream takes back the item it sent.
-func (c *ExchangeContext) reasoningItemToken(item *ResponsesReasoningOutputItem) (string, bool) {
-	if encrypted := string(item.EncryptedContent); isReasoningEnvelope(encrypted) {
-		return encrypted, true
-	} else if encrypted == "" {
-		return "", false
-	}
-	raw, err := json.Marshal(item)
-	if err != nil {
-		return "", false
-	}
-	return c.sealReasoning(reasoningResponsesItem, raw)
-}
-
-// reasoningItemTokenPaired seals a reasoning item with its recorded sibling ids.
-func (c *ExchangeContext) reasoningItemTokenPaired(item *ResponsesReasoningOutputItem, pairedItemIDs []string) (string, bool) {
-	if encrypted := string(item.EncryptedContent); isReasoningEnvelope(encrypted) {
+func (c *ExchangeContext) reasoningItemToken(item *ResponsesReasoningOutputItem, pairedItemIDs []string) (string, bool) {
+	if encrypted := string(item.EncryptedContent); isReasoningEnvelope(encrypted) || c.hasDeferredGeminiCarrier(encrypted) {
 		return encrypted, true
 	} else if encrypted == "" {
 		return "", false
@@ -705,4 +710,14 @@ func sealedReasoningItem(id, token string) *ResponsesReasoningOutputItem {
 // claims to be.
 func isReasoningEnvelope(s string) bool {
 	return ClassifyEnvelope(s, 0) != EnvelopeOutside
+}
+
+// mergeGeminiSignature marks conflicting authenticated signatures ambiguous.
+// An empty value is a permanent miss for that identity within this turn.
+func mergeGeminiSignature(signatures map[GeminiSignatureKey]string, key GeminiSignatureKey, sig string) {
+	if existing, ok := signatures[key]; ok && existing != sig {
+		signatures[key] = ""
+		return
+	}
+	signatures[key] = sig
 }

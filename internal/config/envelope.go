@@ -103,6 +103,16 @@ func (e envelopeSettings) validate() error {
 	case e.MaxRequestBytes < 0:
 		return fmt.Errorf("-transcode-envelope-max-request-bytes must not be negative (got %d)", e.MaxRequestBytes)
 	}
+	artifactBytes, requestBytes := e.MaxArtifactBytes, e.MaxRequestBytes
+	if artifactBytes == 0 {
+		artifactBytes = transcode.DefaultMaxEnvelopeArtifactBytes
+	}
+	if requestBytes == 0 {
+		requestBytes = 8 << 20
+	}
+	if artifactBytes > requestBytes {
+		return errors.New("-transcode-envelope-max-artifact-bytes cannot exceed -transcode-envelope-max-request-bytes")
+	}
 	return nil
 }
 
@@ -253,7 +263,7 @@ func (c *Config) loadEnvelopeCodecs(ctx context.Context) (codecs []*transcode.Re
 				}
 				slots[j] = keys
 			case envelopeSourceExec:
-				keys, err := loadExecEnvelopeKey(src.raw, src.arg, c.Server.TranscodeEnvelopeKeyExecTimeout)
+				keys, err := loadExecEnvelopeKey(ctx, src.arg, c.Server.TranscodeEnvelopeKeyExecTimeout)
 				if err != nil {
 					return err
 				}
@@ -407,18 +417,45 @@ func (c *Config) resolveReasoningEnvelopes() error {
 	if c.keyring == nil {
 		c.keyring = transcode.NewEnvelopeKeyring()
 	}
+	if c.Server.TranscodeEnvelopeKeyExecTimeout < 0 {
+		return errors.New("-transcode-envelope-key-exec-timeout must not be negative")
+	}
+	if interval := c.Server.TranscodeEnvelopeKeyReloadInterval; interval != 0 && interval < time.Second {
+		return errors.New("-transcode-envelope-key-reload-interval must be zero or at least one second")
+	}
+	if err := c.Server.Envelope.validate(); err != nil {
+		return err
+	}
+	if len(c.Providers) == 0 {
+		if err := c.Server.Envelope.validateStore(); err != nil {
+			return err
+		}
+	}
 	// Validate every scope's transport and store configuration before any key
 	// source is read or created, so a bad flag never leaves a key file behind.
 	for _, p := range c.Providers {
-		if len(p.transcodeMappings) == 0 {
-			continue
-		}
 		settings := p.effectiveEnvelopeSettings(c.Server.Envelope)
 		if err := settings.validate(); err != nil {
 			return fmt.Errorf("provider %q: %w", effectiveName(p), err)
 		}
 		if err := settings.validateStore(); err != nil {
 			return fmt.Errorf("provider %q: %w", effectiveName(p), err)
+		}
+		if len(p.transcodeMappings) == 0 {
+			continue
+		}
+		keySources := p.TranscodeEnvelopeKeys
+		if len(keySources) == 0 {
+			keySources = c.Server.TranscodeEnvelopeKeys
+		}
+		disabled := len(keySources) == 1 && keySources[0] == "none"
+		if disabled && (settings.needsStore() || settings.Pad || settings.MaxAge != 0 || settings.BindPrefix) {
+			return fmt.Errorf("provider %q: envelope transport and tuning cannot be used with -transcode-envelope-key none", effectiveName(p))
+		}
+		if strings.HasPrefix(settings.Store, "redis://") || strings.HasPrefix(settings.Store, "rediss://") {
+			if len(keySources) == 0 || disabled {
+				return fmt.Errorf("provider %q: Redis -transcode-envelope-store requires an explicit shared -transcode-envelope-key", effectiveName(p))
+			}
 		}
 	}
 	codecs, ephemeral, err := c.loadEnvelopeCodecs(context.Background())
@@ -483,12 +520,7 @@ func (c *Config) resolveReasoningEnvelopes() error {
 			rawStore = nil
 		}
 		if rawStore != nil && p.continuityStore != nil {
-			providerName := effectiveName(p)
-			// The closure follows the live keyring so a rotation's current
-			// sealing key addresses new continuity records.
-			p.continuityStore.EnableRedis(rawStore, func() *transcode.EnvelopeKeys {
-				return c.keyring.Codec(providerName).EnvelopeKeys()
-			}, p.continuityStore.TTL())
+			p.continuityStore.EnableRedis(store, p.continuityStore.TTL())
 		}
 		logReasoningEnvelopeMode(p, codec)
 	}
@@ -654,34 +686,45 @@ const envelopeExecOutputLimit = 64 << 10
 
 // loadExecEnvelopeKey runs a no-shell key helper: stdin is /dev/null, stderr is
 // discarded, stdout is bounded, and the error never carries the output.
-func loadExecEnvelopeKey(raw, argument string, timeout time.Duration) ([][]byte, error) {
+func loadExecEnvelopeKey(parent context.Context, argument string, timeout time.Duration) ([][]byte, error) {
 	var argv []string
 	if err := json.Unmarshal([]byte(argument), &argv); err != nil || len(argv) == 0 || argv[0] == "" {
-		return nil, fmt.Errorf(`-transcode-envelope-key %s: exec: requires a JSON array of strings, e.g. exec:["/abs/cmd","arg"]`, raw)
+		return nil, errors.New(`-transcode-envelope-key: exec: requires a JSON array of strings, e.g. exec:["/abs/cmd","arg"]`)
 	}
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	command.Stderr = nil
-	stdout, err := command.StdoutPipe()
+	command.WaitDelay = time.Second
+	output := &boundedHelperOutput{limit: envelopeExecOutputLimit}
+	command.Stdout = output
+	err := command.Run()
+	if output.buffer.Len() > envelopeExecOutputLimit {
+		return nil, fmt.Errorf("-transcode-envelope-key: exec output exceeds %d bytes", envelopeExecOutputLimit)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("-transcode-envelope-key %s: exec: %w", raw, err)
+		return nil, errors.New("-transcode-envelope-key: exec helper failed")
 	}
-	if err := command.Start(); err != nil {
-		return nil, fmt.Errorf("-transcode-envelope-key %s: exec: %w", raw, err)
+	return parseEnvelopeKeyset("exec: key helper", output.buffer.Bytes())
+}
+
+// boundedHelperOutput retains at most one byte beyond the allowed output.
+// Returning an error makes the command's stdout copier stop rather than
+// retaining attacker-controlled output or waiting forever on a full pipe.
+type boundedHelperOutput struct {
+	buffer bytes.Buffer
+	limit  int
+}
+
+func (b *boundedHelperOutput) Write(value []byte) (int, error) {
+	remaining := b.limit + 1 - b.buffer.Len()
+	n, _ := b.buffer.Write(value[:min(len(value), remaining)])
+	if n != len(value) {
+		return n, errors.New("key helper output limit")
 	}
-	output, readErr := io.ReadAll(io.LimitReader(stdout, envelopeExecOutputLimit+1))
-	waitErr := command.Wait()
-	if waitErr != nil || readErr != nil {
-		return nil, fmt.Errorf("-transcode-envelope-key %s: exec %q failed", raw, argv[0])
-	}
-	if len(output) > envelopeExecOutputLimit {
-		return nil, fmt.Errorf("-transcode-envelope-key %s: exec output exceeds %d bytes", raw, envelopeExecOutputLimit)
-	}
-	return parseEnvelopeKeyset(raw, output)
+	return n, nil
 }
 
 func loadEnvEnvelopeKey(raw, name string) ([][]byte, error) {
@@ -700,14 +743,22 @@ func readEnvelopeKeyFile(path string) ([][]byte, error) {
 		return nil, fmt.Errorf("read key file: %w", err)
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxSecretFileBytes+1))
+	raw, err := readBoundedEnvelopeKey(f)
 	if err != nil {
-		return nil, fmt.Errorf("read key file: %w", err)
-	}
-	if len(raw) > maxSecretFileBytes {
-		return nil, fmt.Errorf("key file %s exceeds the %d byte bound", path, maxSecretFileBytes)
+		return nil, fmt.Errorf("read key file %s: %w", path, err)
 	}
 	return parseEnvelopeKeyset(path, raw)
+}
+
+func readBoundedEnvelopeKey(file io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(file, maxSecretFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSecretFileBytes {
+		return nil, fmt.Errorf("key file exceeds the %d byte bound", maxSecretFileBytes)
+	}
+	return data, nil
 }
 
 // warnEnvelopeKeyFileMode warns when a Unix key file is readable by another

@@ -36,6 +36,12 @@ type continuationHandle struct {
 	auto func(token string) bool
 	// pending is the token the next hop will be opened with.
 	pending string
+	// ready becomes true only after an upstream terminal, so a truncated
+	// hop cannot be mistaken for a continuation boundary.
+	ready    bool
+	advanced bool
+	reason   string
+	offered  string
 }
 
 // hopPending reports whether another upstream hop is queued.
@@ -43,9 +49,15 @@ func (h *continuationHandle) hopPending() bool { return h != nil && h.pending !=
 
 // offer delivers the token when a sink is wired, and refuses it otherwise.
 func (h *continuationHandle) offer(token string) error {
-	if h != nil && h.pending == token {
+	if h != nil && h.offered == token {
 		// A chunk may carry the same token twice; it is still one hop.
 		return nil
+	}
+	if h != nil && h.offered != "" {
+		return upstreamWireError(UpstreamGemini, http.StatusOK, errors.New("conflicting continuation tokens in one hop"))
+	}
+	if h != nil {
+		h.offered = token
 	}
 	if h != nil && h.auto != nil && h.auto(token) {
 		h.pending = token
@@ -256,12 +268,17 @@ func (s *geminiResponsesStreamState) Convert(chunk geminigeneratecontent.Generat
 	if s.streamError != nil {
 		return nil, s.streamError
 	}
+	var boundary []ResponsesSSEEvent
+	if handle := s.continuation; handle != nil && handle.advanced {
+		handle.advanced = false
+		boundary = s.advanceContinuation()
+	}
 	events, err := s.convertChunk(chunk)
 	if err != nil {
 		s.streamError = err
 		return nil, err
 	}
-	return events, nil
+	return append(boundary, events...), nil
 }
 
 // convertChunk converts one chunk, leaving failure latching to Convert.
@@ -371,7 +388,7 @@ func (s *geminiResponsesStreamState) convertChunk(chunk geminigeneratecontent.Ge
 	if candidate.FinishReason != nil && *candidate.FinishReason != "" &&
 		*candidate.FinishReason != "FINISH_REASON_UNSPECIFIED" {
 		reason = *candidate.FinishReason
-		if reason != "STOP" && reason != "MAX_TOKENS" && !refusalFinishReasons[reason] {
+		if reason != "STOP" && reason != "MAX_TOKENS" && !geminiContinuationReason(reason) && !refusalFinishReasons[reason] {
 			return nil, &UnrepresentableError{
 				Protocol: string(UpstreamGemini),
 				Path:     "candidates[].finishReason",
@@ -417,14 +434,9 @@ func (s *geminiResponsesStreamState) convertChunk(chunk geminigeneratecontent.Ge
 	// A chunk carrying finishReason is terminal: hold the item-closing events
 	// and the terminal envelope for release at EOF (or a late [DONE]).
 	if reason != "" {
-		if s.continuation.hopPending() {
-			// Another hop follows: close this hop's items, keep the final
-			// terminal for the last hop, and fold this hop's usage (first
-			// prompt kept, generated tokens summed).
-			s.hopUsage = foldHopUsage(s.hopUsage, s.usage)
-			s.usage = nil
-			events = append(events, s.closeAllAndHold()...)
-			return events, nil
+		if s.continuation != nil {
+			s.continuation.ready = true
+			s.continuation.reason = reason
 		}
 		s.sawTerm = true
 		s.finishReason = reason

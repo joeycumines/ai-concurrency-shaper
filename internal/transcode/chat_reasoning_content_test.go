@@ -1155,8 +1155,17 @@ func TestChatExtraContentSignatureReplay(t *testing.T) {
 		t.Fatalf("seal: %v", err)
 	}
 
-	// The call-level signature is in the store at logical completion.
+	// The call signature is deferred until the exchange succeeds, then
+	// committed at logical completion.
 	storedKey := store.Key(context.GeminiSignatureScope, "call_1", "", "lookup", json.RawMessage(`{}`))
+	if _, ok := store.Get(storedKey); ok {
+		t.Fatal("the call signature was stored before the exchange completed")
+	}
+	if calls := response.Source.GeminiCallSignatures; len(calls) != 1 || calls[0].CallID != "call_1" || calls[0].Signature != "opaque-sig" {
+		t.Fatalf("deferred signatures = %v; want the call signature", calls)
+	}
+	handler := &TranscodeHandler{cfg: HandlerConfig{GeminiSignatures: store}}
+	handler.storeGeminiCallSignatures(context, response)
 	if got, ok := store.Get(storedKey); !ok || got != "opaque-sig" {
 		t.Fatalf("store = %q, %v; want the call signature", got, ok)
 	}

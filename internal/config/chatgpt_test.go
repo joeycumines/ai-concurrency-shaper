@@ -1,0 +1,61 @@
+package config
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestChatGPTOptionsRequireValidProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"option without profile", []string{"-chatgpt-transport", "sse"}, "-chatgpt-profile"},
+		{"unknown profile", []string{"-chatgpt-profile", "other"}, "-chatgpt-profile"},
+		{"profile with auth source", []string{"-chatgpt-profile", "codex", "-auth-source", "env:TOKEN"}, "-auth-"},
+		{"siwc websocket", []string{"-chatgpt-profile", "siwc", "-chatgpt-transport", "websocket"}, "Codex"},
+		{"callback without pkce", []string{"-chatgpt-profile", "codex", "-chatgpt-callback", "127.0.0.1:0"}, "pkce"},
+		{"host id outside siwc", []string{"-chatgpt-profile", "codex", "-chatgpt-host-id-file", "/tmp/host"}, "siwc"},
+		{"unknown transport", []string{"-chatgpt-profile", "codex", "-chatgpt-transport", "quic"}, "-chatgpt-transport"},
+		{"plaintext upstream", []string{"-upstream", "http://api.example.com", "-chatgpt-profile", "codex", "-chatgpt-credentials", "/tmp/credentials.json"}, "HTTPS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"-upstream", "https://api.example.com"}, tc.args...)
+			cfg, err := Parse(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cfg.Close()
+			if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ResolveAndValidate=%v, want a refusal naming %s", err, tc.want)
+			}
+		})
+	}
+}
+
+// A rejected route configuration must be reported before the subscription
+// credential is read: loading it can refresh and persist tokens.
+func TestChatGPTRouteValidationPrecedesCredentialRead(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	cfg, err := Parse([]string{"-upstream", "https://api.example.com", "-chatgpt-profile", "codex",
+		"-chatgpt-credentials", missing, "-transcode-messages-chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "Responses upstream mapping") {
+		t.Fatalf("ResolveAndValidate=%v, want the route refusal first", err)
+	}
+
+	cfg, err = Parse([]string{"-upstream", "https://api.example.com", "-chatgpt-profile", "codex",
+		"-chatgpt-credentials", missing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "credentials") {
+		t.Fatalf("ResolveAndValidate=%v, want the credential error once routing is valid", err)
+	}
+}

@@ -28,6 +28,7 @@ import (
 // any socket binds: material without -bind-tls is almost certainly a mistake,
 // and -bind-tls without a certificate and key cannot handshake.
 func (s *Server) validateInboundTLS() error {
+	s.inboundTLS = nil
 	if !s.BindTLS {
 		switch {
 		case s.BindCert != "":
@@ -42,6 +43,11 @@ func (s *Server) validateInboundTLS() error {
 	if s.BindCert == "" || s.BindKey == "" {
 		return errors.New("-bind-tls requires both -bind-cert and -bind-key")
 	}
+	config, err := s.buildInboundTLSConfig()
+	if err != nil {
+		return err
+	}
+	s.inboundTLS = config
 	return nil
 }
 
@@ -52,6 +58,13 @@ func (s *Server) InboundTLSConfig() (*tls.Config, error) {
 	if !s.BindTLS {
 		return nil, nil
 	}
+	if s.inboundTLS == nil {
+		return nil, errors.New("inbound TLS has not been resolved")
+	}
+	return s.inboundTLS.Clone(), nil
+}
+
+func (s *Server) buildInboundTLSConfig() (*tls.Config, error) {
 	certPEM, err := rcclient.DecodeMaterial(s.BindCert)
 	if err != nil {
 		return nil, fmt.Errorf("-bind-cert: %w", err)

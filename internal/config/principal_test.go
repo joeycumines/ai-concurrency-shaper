@@ -270,7 +270,7 @@ func TestJWTPrincipalVerifiesAlgorithms(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolve: %v", err)
 			}
-			want := "jwt:https://issuer.example\x00user-1"
+			want := "jwt:" + string(lenPrefixedJoin([]string{"https://issuer.example", "user-1", ""}))
 			if principal != want {
 				t.Fatalf("principal = %q, want %q", principal, want)
 			}
@@ -591,6 +591,30 @@ func TestPrincipalDualFlagScopes(t *testing.T) {
 	}
 }
 
+func TestPrincipalRejectsSettingsWithoutSuitableMode(t *testing.T) {
+	for _, tc := range []struct {
+		flag, value string
+	}{
+		{"-transcode-principal-jwks", "file:missing"},
+		{"-transcode-principal-jwt-header", "X-Token"},
+		{"-transcode-principal-clock-skew", "-1s"},
+		{"-transcode-principal-jwks-refresh", "-1s"},
+		{"-transcode-principal-header", "X-User"},
+		{"-transcode-principal-mtls-source", "cn"},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			cfg, err := Parse([]string{"-upstream", "https://example.com", tc.flag, tc.value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cfg.Close()
+			if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "-transcode-principal-") {
+				t.Fatalf("expected principal configuration error, got %v", err)
+			}
+		})
+	}
+}
+
 // TestDecodeJWTMembersRejectsDuplicatesAndTrailing proves the strict JWT
 // member decoder refuses duplicate names, trailing data, and non-objects.
 func TestDecodeJWTMembersRejectsDuplicatesAndTrailing(t *testing.T) {
@@ -623,5 +647,23 @@ func TestJWTPrincipalRefusesKeyOps(t *testing.T) {
 	token := signJWT(t, "RS256", rsaKey, map[string]any{"alg": "RS256", "kid": "rsa-1"}, validClaims())
 	if _, err := resolveHeader(t, resolver, token); err == nil {
 		t.Fatal("a key restricted to encrypt verified a signature")
+	}
+}
+
+func TestJWTPrincipalCustomHeaderValidationPrecedesCredentialRead(t *testing.T) {
+	for _, header := range []string{"X Invalid", "Content-Length", "X-Api-Key", "X-Provider-Secret"} {
+		t.Run(header, func(t *testing.T) {
+			cfg, err := Parse([]string{"-upstream", "https://api.example.com", "-auth-mode", "header:X-Provider-Secret",
+				"-auth-source", "file:/missing", "-transcode-principal-mode", "jwt", "-transcode-principal-jwks", "file:/missing",
+				"-transcode-principal-issuer", "issuer", "-transcode-principal-audience", "audience",
+				"-transcode-principal-jwt-header", header})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cfg.Close()
+			if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "-transcode-principal-jwt-header") {
+				t.Fatalf("ResolveAndValidate=%v, want header refusal before secret read", err)
+			}
+		})
 	}
 }

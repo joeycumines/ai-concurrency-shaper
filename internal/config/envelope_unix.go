@@ -54,7 +54,7 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("inspect key file %s: %w", path, err)
 	}
-	if data, err := root.ReadFile(name); err == nil {
+	if data, err := readEnvelopeLeaf(root, name); err == nil {
 		warnEnvelopeKeyFileMode(path)
 		return parseEnvelopeKeyset(path, data)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -74,7 +74,7 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	defer release()
 
 	// Re-check under the lock: another process may have won.
-	if data, err := root.ReadFile(name); err == nil {
+	if data, err := readEnvelopeLeaf(root, name); err == nil {
 		warnEnvelopeKeyFileMode(path)
 		return parseEnvelopeKeyset(path, data)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -111,7 +111,7 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	if err := linkFn(tmpPath, finalPath); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			// A concurrent winner published first: load its complete key.
-			if data, readErr := root.ReadFile(name); readErr == nil && envelopeKeyFileUsable(data) {
+			if data, readErr := readEnvelopeLeaf(root, name); readErr == nil && envelopeKeyFileUsable(data) {
 				discard()
 				return parseEnvelopeKeyset(path, data)
 			}
@@ -119,7 +119,9 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 		if linkUnsupported(err) {
 			// No hard links on this filesystem: the lock makes a rename safe.
 			if renameErr := root.Rename(tmpName, name); renameErr == nil {
-				syncEnvelopeDir(root)
+				if err := syncEnvelopeDir(root); err != nil {
+					return nil, err
+				}
 				warnEnvelopeKeyFileMode(path)
 				return [][]byte{key}, nil
 			}
@@ -128,7 +130,9 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 		return nil, fmt.Errorf("publish key file %s: %w", path, err)
 	}
 	discard()
-	syncEnvelopeDir(root)
+	if err := syncEnvelopeDir(root); err != nil {
+		return nil, err
+	}
 	warnEnvelopeKeyFileMode(path)
 	return [][]byte{key}, nil
 }
@@ -161,11 +165,30 @@ func lockEnvelopeKeyFile(path string) (func(), error) {
 }
 
 // syncEnvelopeDir fsyncs the directory so a published name survives a crash.
-func syncEnvelopeDir(root *os.Root) {
+func syncEnvelopeDir(root *os.Root) error {
 	dir, err := root.Open(".")
 	if err != nil {
-		return
+		return fmt.Errorf("open key directory for sync: %w", err)
 	}
 	defer dir.Close()
-	_ = dir.Sync()
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("sync key directory: %w", err)
+	}
+	return nil
+}
+
+func readEnvelopeLeaf(root *os.Root, name string) ([]byte, error) {
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("key file is not a regular file")
+	}
+	return readBoundedEnvelopeKey(file)
 }

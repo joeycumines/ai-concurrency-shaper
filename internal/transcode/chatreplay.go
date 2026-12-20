@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"maps"
 
-	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 	"sort"
 	"strings"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
 
 // Chat reasoning replay: the mode in force decides which provider reasoning
@@ -155,7 +156,7 @@ func sealExtraContentSignatures(
 	context *ExchangeContext,
 	report *ConversionReport,
 ) error {
-	seal := func(signature, level, callID string) error {
+	seal := func(signature, level, callID, namespace, fnName string, args json.RawMessage) error {
 		record, err := json.Marshal(map[string]string{"signature": signature, "level": level})
 		if err != nil {
 			return err
@@ -165,6 +166,9 @@ func sealExtraContentSignatures(
 			return err
 		}
 		unit.Anchor.CallID = callID
+		if callID != "" {
+			unit.Anchor.Namespace, unit.Anchor.FnName, unit.Anchor.ArgsSHA256 = namespace, fnName, canonicalArgsSHA256(args)
+		}
 		token, ok := context.sealReasoningUnits(nil, unit)
 		if !ok {
 			return report.Lose(context.lossPolicy(), FeatureAuthenticatedThinking, "choices[].message.extra_content",
@@ -178,7 +182,7 @@ func sealExtraContentSignatures(
 		return nil
 	}
 	if facts.ExtraContentMessage != "" {
-		if err := seal(facts.ExtraContentMessage, "message", ""); err != nil {
+		if err := seal(facts.ExtraContentMessage, "message", "", "", "", nil); err != nil {
 			return err
 		}
 	}
@@ -194,13 +198,12 @@ func sealExtraContentSignatures(
 		if signature == "" {
 			continue
 		}
-		if err := seal(signature, "tool_call", call.CallID); err != nil {
+		if err := seal(signature, "tool_call", call.CallID, call.Namespace, call.Name, call.Arguments.Object); err != nil {
 			return err
 		}
-		if context.GeminiSignatures != nil {
-			key := context.GeminiSignatures.Key(context.GeminiSignatureScope, call.CallID, call.Namespace, call.Name, call.Arguments.Object)
-			context.GeminiSignatures.Put(key, signature)
-		}
+		response.Source.GeminiCallSignatures = append(response.Source.GeminiCallSignatures, GeminiCallSignature{
+			CallID: call.CallID, Namespace: call.Namespace, Function: call.Name, Arguments: call.Arguments.Object, Signature: signature,
+		})
 	}
 	return nil
 }
@@ -410,7 +413,7 @@ func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent
 		return nil, err
 	}
 	events := append(closures, reasoningClosures...)
-	seal := func(signature, level, callID, fnName, args string) error {
+	seal := func(signature, level, callID, namespace, fnName, args string) error {
 		record, err := json.Marshal(map[string]string{"signature": signature, "level": level})
 		if err != nil {
 			return err
@@ -420,6 +423,9 @@ func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent
 			return err
 		}
 		unit.Anchor.CallID = callID
+		if callID != "" {
+			unit.Anchor.Namespace, unit.Anchor.FnName, unit.Anchor.ArgsSHA256 = namespace, fnName, canonicalArgsSHA256(json.RawMessage(args))
+		}
 		token, ok := s.ctx.sealReasoningUnits(nil, unit)
 		if !ok {
 			return s.report.Lose(s.policy, FeatureAuthenticatedThinking, "choices[].delta.extra_content",
@@ -439,7 +445,7 @@ func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent
 		return nil
 	}
 	if s.extraMessage != "" {
-		if err := seal(s.extraMessage, "message", "", "", ""); err != nil {
+		if err := seal(s.extraMessage, "message", "", "", "", ""); err != nil {
 			return nil, err
 		}
 	}
@@ -449,7 +455,11 @@ func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		if err := seal(s.extraCalls[id], "tool_call", id, "", ""); err != nil {
+		call := s.streamCall(id)
+		if call == nil {
+			return nil, s.wireError(fmt.Errorf("thought signature references unknown call %q", id))
+		}
+		if err := seal(s.extraCalls[id], "tool_call", id, call.Namespace, call.Name, call.Arguments); err != nil {
 			return nil, err
 		}
 		// The store write is deferred to stream success like every other
@@ -457,10 +467,8 @@ func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent
 		if s.ctx.GeminiSignatures == nil {
 			continue
 		}
-		if call := s.streamCall(id); call != nil {
-			key := s.ctx.GeminiSignatures.Key(s.ctx.GeminiSignatureScope, id, call.Namespace, call.Name, json.RawMessage(call.Arguments))
-			s.ctx.pendingSignatures = append(s.ctx.pendingSignatures, pendingSignature{key: key, signature: s.extraCalls[id]})
-		}
+		key := s.ctx.GeminiSignatures.Key(s.ctx.GeminiSignatureScope, id, call.Namespace, call.Name, json.RawMessage(call.Arguments))
+		s.ctx.pendingSignatures = append(s.ctx.pendingSignatures, pendingSignature{key: key, signature: s.extraCalls[id]})
 	}
 	return events, nil
 }

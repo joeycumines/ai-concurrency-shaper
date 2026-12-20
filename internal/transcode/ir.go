@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 )
 
 // Canonical IR contains only semantics genuinely shared by the supported
@@ -108,6 +110,8 @@ type CanonicalFunctionCall struct {
 
 	// ThoughtSignature is the signature a Gemini upstream put on the call.
 	ThoughtSignature string
+	// BlockSignatureStore prevents a rejected carrier's signature from being recovered by a secondary store.
+	BlockSignatureStore bool
 }
 
 func (CanonicalFunctionCall) isCanonicalPart() {}
@@ -392,13 +396,20 @@ type ExchangeContext struct {
 	// when inbound authentication is configured. It binds the envelope to
 	// that client and is never serialized or logged.
 	inboundCredential Credential
+	// Subscription credential is pinned before resolving or opening replay state.
+	subscriptionCredential    auth.ChatGPTCredential
+	subscriptionClientSession string
+	subscriptionSession       string
+	subscriptionTurn          string
 	// envelopeObserver, when set, receives one event per reasoning-envelope
 	// operation (seal/open, ok/miss/reject) for metrics.
 	envelopeObserver EnvelopeObserver
 	// sealPrefixDigest is the prefix digest a sealed artifact is bound to when
 	// prefix binding is enabled: the request history preceding the position
 	// the artifact will occupy on replay.
-	sealPrefixDigest []byte
+	sealPrefixDigest       []byte
+	deferGeminiCarriers    bool
+	deferredGeminiCarriers map[string][]ReplayUnit
 	// transformationObserved, when set, receives one event per upstream
 	// reasoning transformation.
 	transformationObserved func(dialect, reason string)

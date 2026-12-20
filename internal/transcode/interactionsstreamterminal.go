@@ -70,7 +70,24 @@ func (s *interactionsUpstreamState) complete(v geminiinteractions.Interaction) (
 	if status == CanonicalResponseIncomplete {
 		s.items.finishReason = "MAX_TOKENS"
 	}
+	if v.Status == "requires_continuation" || len(v.ContinuationToken) > 0 {
+		var token string
+		if err := json.Unmarshal(v.ContinuationToken, &token); err != nil || token == "" {
+			return nil, interactionsWireError(fmt.Errorf("continuation status %q lacks a continuation token", v.Status))
+		}
+		if err := s.items.continuation.offer(token); err != nil {
+			return nil, err
+		}
+		s.items.continuation.reason = "CONTINUATION"
+		s.items.finishReason = "CONTINUATION"
+	}
+	if s.items.continuation != nil {
+		s.items.continuation.ready = true
+	}
 	s.items.heldTerminal = s.items.closeAllAndHold()
+	if s.items.continuation.hopPending() {
+		return events, nil
+	}
 	terminal, _ := s.items.releaseTerminal()
 	return append(events, terminal...), nil
 }

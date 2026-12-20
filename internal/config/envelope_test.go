@@ -1076,3 +1076,32 @@ func TestServerCollectorSeesReferenceStoreOps(t *testing.T) {
 		t.Fatalf("the server collector saw no store operations: %+v", ops)
 	}
 }
+
+func TestEnvelopeInvalidStoreConfigurationRefusedBeforeDial(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		flag string
+	}{
+		{"redis ephemeral", []string{"-transcode-envelope-store", "redis://127.0.0.1:1"}, "-transcode-envelope-key"},
+		{"redis none", []string{"-transcode-envelope-store", "redis://127.0.0.1:1", "-transcode-envelope-key", "none"}, "-transcode-envelope-key"},
+		{"plaintext ca", []string{"-transcode-envelope-store", "redis://127.0.0.1:1", "-transcode-envelope-store-ca", "file:/missing"}, "rediss://"},
+		{"memory auth", []string{"-transcode-envelope-store", "memory", "-transcode-envelope-store-auth", "env:UNSET"}, "-transcode-envelope-store-auth"},
+		{"unused spill", []string{"-transcode-envelope-spill-bytes", "100"}, "-transcode-envelope-spill-bytes"},
+		{"unused single use", []string{"-transcode-envelope-reference-single-use"}, "-transcode-envelope-reference-single-use"},
+		{"disabled padding", []string{"-transcode-envelope-key", "none", "-transcode-envelope-pad"}, "-transcode-envelope-key"},
+		{"inverted bounds", []string{"-transcode-envelope-max-artifact-bytes", "100", "-transcode-envelope-max-request-bytes", "99"}, "-transcode-envelope-max-artifact-bytes"},
+		{"fast reload", []string{"-transcode-envelope-key-reload-interval", "500ms"}, "-transcode-envelope-key-reload-interval"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Parse(append([]string{"-upstream", "https://api.example.com", "-transcode-responses-messages"}, tc.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cfg.Close()
+			if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), tc.flag) {
+				t.Fatalf("got %v, want refusal naming %s", err, tc.flag)
+			}
+		})
+	}
+}

@@ -505,6 +505,9 @@ func (c *ExchangeContext) sealReasoningUnits(prefixDigest []byte, units ...Repla
 	if c == nil || c.ReasoningCodec == nil || len(units) == 0 {
 		return "", false
 	}
+	if c.deferGeminiCarriers {
+		return c.deferGeminiUnits(units)
+	}
 	if prefixDigest == nil {
 		prefixDigest = c.sealPrefixDigest
 	}
@@ -614,7 +617,8 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 		}
 		parts := make([]CanonicalPart, 0, len(turn.Parts))
 		run := thinkingRun{outputIndex: -1}
-		signatures := map[string]string{}
+		signatures := map[GeminiSignatureKey]string{}
+		blockStore := false
 		for j, part := range turn.Parts {
 			reasoning, ok := part.(CanonicalReasoning)
 			if !ok || reasoning.Token == "" {
@@ -636,6 +640,11 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			case resolvableReasoningError(err):
 				run.dropped = true
 				reason := reasoningEnvelopeMissReason(err)
+				switch reason {
+				case ReasoningEnvelopeMissKeyless, ReasoningEnvelopeMissEphemeralKeyMismatch, "sibling_key_hint", EnvelopeReasonReferenceMissing, EnvelopeReasonReferenceStore:
+				default:
+					blockStore = true
+				}
 				context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeMiss, Reason: reason, Bytes: len(reasoning.Token)})
 				feature := FeatureAuthenticatedThinking
 				switch {
@@ -657,7 +666,9 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			if err != nil {
 				return fmt.Errorf("%s: %w", path, err)
 			}
-			maps.Copy(signatures, callSignatures)
+			for key, sig := range callSignatures {
+				mergeGeminiSignature(signatures, key, sig)
+			}
 			for _, restoredPart := range restored {
 				// Only a thinking artifact makes this turn a retained run.
 				if restoredReasoning, ok := restoredPart.(CanonicalReasoning); ok && restoredReasoning.Kind == reasoningAnthropicBlock {
@@ -666,10 +677,38 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			}
 			parts = append(parts, restored...)
 		}
+		var err error
+		parts, err = restoreGeminiCarrierPositions(parts, context.lossPolicy(), report, fmt.Sprintf("turns[%d].parts", i))
+		if err != nil {
+			return err
+		}
 		for j, part := range parts {
-			if call, ok := part.(CanonicalFunctionCall); ok && signatures[call.CallID] != "" {
-				call.ThoughtSignature = signatures[call.CallID]
-				parts[j] = call
+			call, ok := part.(CanonicalFunctionCall)
+			if !ok {
+				continue
+			}
+			key := GeminiSignatureKey{CallID: call.CallID, Namespace: call.Namespace, Function: call.Name, ArgsSHA256: canonicalArgsSHA256(call.Arguments)}
+			call.BlockSignatureStore = blockStore
+			if signature, exists := signatures[key]; exists {
+				if signature != "" {
+					call.ThoughtSignature = signature
+					delete(signatures, key)
+				} else {
+					call.BlockSignatureStore = true
+				}
+			}
+			parts[j] = call
+		}
+		if len(signatures) > 0 {
+			for j, part := range parts {
+				if call, ok := part.(CanonicalFunctionCall); ok && call.ThoughtSignature == "" {
+					call.BlockSignatureStore = true
+					parts[j] = call
+				}
+			}
+			if err := report.loseWithCause(context.lossPolicy(), FeatureAuthenticatedThinking, fmt.Sprintf("turns[%d].parts", i),
+				"a signed function call is ambiguous or no longer matches its replayed identity", "anchor_mismatch"); err != nil {
+				return err
 			}
 		}
 		// A turn that held only reasoning this upstream does not take is not a

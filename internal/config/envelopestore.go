@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os/exec"
 	"strconv"
@@ -56,38 +57,45 @@ func (e envelopeSettings) validateStore() error {
 			return err
 		}
 	default:
-		return fmt.Errorf("-transcode-envelope-store: want memory, redis://host:port[/db], or rediss://host:port[/db], got %q", redactStoreURL(e.Store))
+		return errors.New("-transcode-envelope-store: want memory, redis://host:port[/db], or rediss://host:port[/db]")
+	}
+	redis := strings.HasPrefix(e.Store, "redis://") || strings.HasPrefix(e.Store, "rediss://")
+	if !redis && (e.StoreAuth != "" || e.StoreUser != "") {
+		return errors.New("-transcode-envelope-store-auth and -transcode-envelope-store-user require a Redis store")
+	}
+	if !strings.HasPrefix(e.Store, "rediss://") && (e.StoreCA != "" || e.StoreCert != "" || e.StoreKey != "") {
+		return errors.New("-transcode-envelope-store-ca, -transcode-envelope-store-cert and -transcode-envelope-store-key require rediss://")
+	}
+	if (e.StoreCert == "") != (e.StoreKey == "") {
+		return errors.New("-transcode-envelope-store-cert and -transcode-envelope-store-key must be configured together")
+	}
+	if e.StoreUser != "" && e.StoreAuth == "" {
+		return errors.New("-transcode-envelope-store-user requires -transcode-envelope-store-auth")
+	}
+	if e.SpillBytes != 0 && e.Mode != transcode.EnvelopeModeHybrid {
+		return errors.New("-transcode-envelope-spill-bytes requires hybrid mode")
+	}
+	if e.SingleUse && !e.needsStore() {
+		return errors.New("-transcode-envelope-reference-single-use requires reference or hybrid mode")
 	}
 	if e.StoreAuth != "" {
 		kind, arg, ok := strings.Cut(e.StoreAuth, ":")
 		if !ok || arg == "" || (kind != "env" && kind != "file" && kind != "exec") {
-			return fmt.Errorf("-transcode-envelope-store-auth: want env:VAR, file:PATH, or exec:[\"/abs/cmd\",...], got %q", e.StoreAuth)
+			return errors.New("-transcode-envelope-store-auth: want env:VAR, file:PATH, or exec:[JSON argv]")
 		}
 	}
 	for name, value := range map[string]int64{
-		"-transcode-envelope-store-capacity":   int64(e.StoreCapacity),
-		"-transcode-envelope-store-max-bytes":  e.StoreMaxBytes,
-		"-transcode-envelope-store-timeout-ms": e.StoreTimeout.Milliseconds(),
-		"-transcode-envelope-store-ttl-ms":     e.StoreTTL.Milliseconds(),
-		"-transcode-envelope-spill-bytes":      int64(e.SpillBytes),
+		"-transcode-envelope-store-capacity":  int64(e.StoreCapacity),
+		"-transcode-envelope-store-max-bytes": e.StoreMaxBytes,
+		"-transcode-envelope-store-timeout":   int64(e.StoreTimeout),
+		"-transcode-envelope-store-ttl":       int64(e.StoreTTL),
+		"-transcode-envelope-spill-bytes":     int64(e.SpillBytes),
 	} {
 		if value < 0 {
 			return fmt.Errorf("%s must not be negative", name)
 		}
 	}
 	return nil
-}
-
-// redactStoreURL hides any userinfo before a URL is echoed.
-func redactStoreURL(raw string) string {
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return "<unparseable>"
-	}
-	if parsed.User != nil {
-		parsed.User = url.User("redacted")
-	}
-	return parsed.String()
 }
 
 // parseRedisStoreURL splits a Redis URL into address, database, and TLS flag.
@@ -100,18 +108,28 @@ func parseRedisStoreURL(raw string) (addr string, db int, secure bool, err error
 	if parsed.Scheme != "redis" && parsed.Scheme != "rediss" {
 		return "", 0, false, fmt.Errorf("-transcode-envelope-store: unsupported scheme %q", parsed.Scheme)
 	}
+	if parsed.User != nil || parsed.RawQuery != "" || strings.Contains(raw, "#") || parsed.ForceQuery {
+		return "", 0, false, errors.New("-transcode-envelope-store: URL credentials, query and fragment are not supported; use explicit store authentication flags")
+	}
 	if parsed.Hostname() == "" {
 		return "", 0, false, errors.New("-transcode-envelope-store: missing host")
 	}
-	addr = parsed.Host
-	if parsed.Port() == "" {
-		addr = parsed.Hostname() + ":6379"
+	port := parsed.Port()
+	if strings.HasSuffix(parsed.Host, ":") || (strings.Contains(parsed.Hostname(), ":") && !strings.HasPrefix(parsed.Host, "[")) {
+		return "", 0, false, errors.New("-transcode-envelope-store: invalid host or port")
 	}
-	if path := strings.Trim(parsed.Path, "/"); path != "" {
-		db, err = strconv.Atoi(path)
-		if err != nil || db < 0 {
-			return "", 0, false, fmt.Errorf("-transcode-envelope-store: invalid database %q", path)
+	if port == "" {
+		port = "6379"
+	} else if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return "", 0, false, errors.New("-transcode-envelope-store: invalid port")
+	}
+	addr = net.JoinHostPort(parsed.Hostname(), port)
+	if path := strings.TrimPrefix(parsed.Path, "/"); path != "" {
+		index, err := strconv.ParseUint(path, 10, 31)
+		if err != nil {
+			return "", 0, false, errors.New("-transcode-envelope-store: invalid database")
 		}
+		db = int(index)
 	}
 	return addr, db, parsed.Scheme == "rediss", nil
 }
@@ -179,11 +197,6 @@ func newReferenceStore(ctx context.Context, settings envelopeSettings) (transcod
 		}
 		cfg.TLS = tlsConfig
 	}
-	// URL userinfo, when present, is the credential the operator embedded.
-	if parsed, err := url.Parse(settings.Store); err == nil && parsed.User != nil {
-		cfg.User = parsed.User.Username()
-		cfg.Password, _ = parsed.User.Password()
-	}
 	if settings.StoreUser != "" {
 		cfg.User = settings.StoreUser
 	}
@@ -197,6 +210,9 @@ func newReferenceStore(ctx context.Context, settings envelopeSettings) (transcod
 		cancel()
 		if err != nil {
 			return nil, err
+		}
+		if credential == "" {
+			return nil, errors.New("-transcode-envelope-store-auth: credential source returned an empty value")
 		}
 		cfg.Password = credential
 	}
@@ -224,13 +240,20 @@ func resolveStoreCredential(ctx context.Context, source string) (string, error) 
 		if err := json.Unmarshal([]byte(arg), &argv); err != nil || len(argv) == 0 || argv[0] == "" {
 			return "", fmt.Errorf(`-transcode-envelope-store-auth: exec: requires a JSON array of strings`)
 		}
-		out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
-		if err != nil {
-			return "", fmt.Errorf("-transcode-envelope-store-auth exec: %w", err)
+		command := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		command.WaitDelay = time.Second
+		output := &boundedHelperOutput{limit: envelopeExecOutputLimit}
+		command.Stdout = output
+		err := command.Run()
+		if output.buffer.Len() > envelopeExecOutputLimit {
+			return "", errors.New("-transcode-envelope-store-auth: exec helper output exceeds size bound")
 		}
-		return strings.TrimSpace(string(out)), nil
+		if err != nil {
+			return "", errors.New("-transcode-envelope-store-auth: exec helper failed")
+		}
+		return strings.TrimSpace(output.buffer.String()), nil
 	default:
-		return "", fmt.Errorf("-transcode-envelope-store-auth: want env:VAR, file:PATH, or exec:[...], got %q", source)
+		return "", errors.New("-transcode-envelope-store-auth: want env:VAR, file:PATH, or exec:[JSON argv]")
 	}
 }
 
