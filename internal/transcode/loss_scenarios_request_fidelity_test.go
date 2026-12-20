@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 )
 
 func lossScenariosRequestFidelity(t *testing.T) []lossScenario {
@@ -237,6 +239,22 @@ func lossScenariosRequestFidelity(t *testing.T) []lossScenario {
 				result, _, err := DecodeResponsesRequest(
 					[]byte(`{"model":"m","input":[{"type":"configuration_update","reasoning":{"effort":"high"}}],"stream":false}`), policy)
 				return result.Report, err
+			},
+		},
+		{
+			key:  FeatureSubscriptionRequestControls,
+			perm: []Feature{FeatureSubscriptionRequestControls},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				maxTokens := 16
+				request := CanonicalRequest{
+					Turns:           []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}}},
+					MaxOutputTokens: &maxTokens,
+				}
+				context := testExchangeContext()
+				context.LossPolicy = policy
+				context.subscriptionCredential = auth.ChatGPTCredential{AccessToken: "token"}
+				_, report, err := RenderResponsesRequest(request, context)
+				return report, err
 			},
 		},
 		{

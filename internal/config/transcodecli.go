@@ -541,11 +541,16 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	transcode.FeatureReasoningPrincipalMismatch:   {},
 	transcode.FeatureResponsesCompactionTrigger:   {},
 	transcode.FeatureResponsesConfigurationUpdate: {},
-	transcode.FeatureMidConversationSystem:        {},
-	transcode.FeatureMultipleSystemTurns:          {},
-	transcode.FeatureResponsesControls:            {},
-	transcode.FeatureAnthropicControls:            {},
-	transcode.FeatureRequestCitations:             {},
+	// The subscription backend rejects sampling and limit controls on its
+	// stateless streaming surface; dropping them observably keeps every
+	// converted dialect working. Deny with
+	// -transcode-allow-loss '!subscription_request_controls'.
+	transcode.FeatureSubscriptionRequestControls: {},
+	transcode.FeatureMidConversationSystem:       {},
+	transcode.FeatureMultipleSystemTurns:         {},
+	transcode.FeatureResponsesControls:           {},
+	transcode.FeatureAnthropicControls:           {},
+	transcode.FeatureRequestCitations:            {},
 	// Mid-conversation tool changes are ordinary claude-cli 2.x agentic
 	// traffic (tool_addition / tool_removal inside a role:"system" message
 	// under the inline-tools beta). A chat target cannot reproduce availability

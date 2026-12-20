@@ -713,6 +713,34 @@ func RenderResponsesRequest(
 		}
 	}
 
+	if context != nil && context.subscriptionCredential.AccessToken != "" {
+		// The subscription backend serves only its stateless streaming
+		// surface. Every control it rejects is dropped observably under the
+		// subscription loss key; the model's own limits and defaults apply.
+		for _, control := range []struct {
+			path string
+			set  bool
+			drop func()
+		}{
+			{"max_output_tokens", out.MaxOutputTokens != nil, func() { out.MaxOutputTokens = nil }},
+			{"temperature", out.Temperature != nil, func() { out.Temperature = nil }},
+			{"top_p", out.TopP != nil, func() { out.TopP = nil }},
+			{"top_logprobs", out.TopLogprobs != nil, func() { out.TopLogprobs = nil }},
+			{"truncation", out.Truncation != nil, func() { out.Truncation = nil }},
+			{"metadata", len(out.Metadata) > 0, func() { out.Metadata = nil }},
+			{"previous_response_id", out.PreviousResponseID != nil, func() { out.PreviousResponseID = nil }},
+		} {
+			if !control.set {
+				continue
+			}
+			control.drop()
+			if err := report.Lose(context.lossPolicy(), FeatureSubscriptionRequestControls, control.path,
+				"the ChatGPT subscription backend does not accept this control on its stateless streaming surface"); err != nil {
+				return nil, report, err
+			}
+		}
+	}
+
 	// Anthropic Messages thinking configuration (Messages source only): the
 	// client's thinking request maps to Responses reasoning.effort when the
 	// exchange grants the ReasoningEffort capability (mapping
