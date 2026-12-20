@@ -202,9 +202,10 @@ func TestSubscriptionGenerateWriteFailureIsNotRetryable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	req, err := http.NewRequestWithContext(ctx, "POST", server.URL, nil)
+	// A connection that is already gone makes the generation write fail
+	// deterministically, the way an ambiguous upstream write does.
+	conn.CloseNow()
+	req, err := http.NewRequestWithContext(t.Context(), "POST", server.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,6 +217,39 @@ func TestSubscriptionGenerateWriteFailureIsNotRetryable(t *testing.T) {
 	defer pingCancel()
 	if err := conn.Ping(pingCtx); err == nil {
 		t.Error("failed generation left the connection owned and open")
+	}
+}
+
+func TestSubscriptionTransportDiscardsTurnStateAfterFailure(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch attempts.Add(1) {
+		case 1:
+			w.Header().Set("X-Codex-Turn-State", "stale")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 2:
+			if got := r.Header.Get("X-Codex-Turn-State"); got != "" {
+				t.Errorf("a failed attempt's turn state was replayed: %q", got)
+			}
+			w.Header().Set("X-Codex-Turn-State", "fresh")
+			w.WriteHeader(http.StatusOK)
+		default:
+			if got := r.Header.Get("X-Codex-Turn-State"); got != "fresh" {
+				t.Errorf("turn state = %q, want fresh", got)
+			}
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
+	transport := &subscriptionTransport{inner: server.Client().Transport}
+	key := auth.SubscriptionRouting{Scope: "owner", Session: "session", Turn: "turn", Revision: "revision"}
+	for range 3 {
+		if _, err := sendSubscription(t, transport, server.URL, socketRequest, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Errorf("%d attempts", got)
 	}
 }
 

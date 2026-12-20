@@ -126,6 +126,12 @@ func (t *subscriptionTransport) evictRevision(key auth.SubscriptionRouting) {
 			stale = append(stale, idle.conn)
 		}
 	}
+	for k := range t.turns {
+		// A rotated credential owns a fresh affinity cell.
+		if k.Scope == key.Scope && key.Revision != "" && k.Revision != key.Revision {
+			delete(t.turns, k)
+		}
+	}
 	t.mu.Unlock()
 	for _, conn := range stale {
 		_ = conn.CloseNow()

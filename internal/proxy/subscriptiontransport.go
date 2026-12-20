@@ -122,10 +122,21 @@ func (t *subscriptionTransport) RoundTrip(req *http.Request) (*http.Response, er
 	if resp != nil {
 		t.observeQuota(resp.Header)
 	}
-	if err == nil && resp.StatusCode == http.StatusOK {
-		t.affinity(key, resp.Header.Get("X-Codex-Turn-State"))
+	if err != nil || resp.StatusCode >= http.StatusBadRequest {
+		// A failed attempt may be pinned to an unhealthy or invalid worker:
+		// the next attempt starts a fresh affinity.
+		t.discardAffinity(key)
+		return resp, err
 	}
+	t.affinity(key, resp.Header.Get("X-Codex-Turn-State"))
 	return resp, err
+}
+
+// discardAffinity forgets one turn's sticky routing state.
+func (t *subscriptionTransport) discardAffinity(key auth.SubscriptionRouting) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.turns, key)
 }
 
 // A nil response and nil error allow fallback while generation is still impossible.
