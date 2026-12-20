@@ -332,6 +332,9 @@ type UsageOutputTokensDetails struct {
 type Reasoning struct {
 	Effort  *string `json:"effort,omitempty"`
 	Summary *string `json:"summary,omitempty"`
+	// Context is the reasoning-context selector ("all_turns" on the
+	// Responses-Lite surface).
+	Context *string `json:"context,omitempty"`
 }
 
 // Text echoes the request text configuration.

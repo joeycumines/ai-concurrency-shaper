@@ -95,6 +95,7 @@ func (h *TranscodeHandler) convertRequest(
 		// must agree with the resolved intent.
 		StreamIntent:                     AcceptIsEventStream(r.Header.Get("Accept")),
 		deferGeminiCarriers:              mapping.ClientProtocol == ClientGemini,
+		subscriptionLite:                 mapping.SubscriptionLite,
 		GeminiSignatures:                 h.cfg.GeminiSignatures,
 		GeminiSignatureScope:             h.cfg.GeminiSignatureScope,
 		ReasoningCodec:                   h.pinReasoningCodec(),
@@ -544,6 +545,11 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	// combines the exchange-required members with any a later stage set --
 	// it never forwards the client's own betas, which the auth policy removed.
 	mergeAnthropicBetas(outReq.Header, context.UpstreamAnthropicBetas)
+	if h.cfg.Mapping.SubscriptionLite {
+		// Set after authentication: the policy consumes any inbound value,
+		// so only this explicit configuration can enable Lite.
+		outReq.Header.Set("X-OpenAI-Internal-Codex-Responses-Lite", "true")
+	}
 
 	return outReq, nil
 }

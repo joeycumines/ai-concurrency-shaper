@@ -71,6 +71,32 @@ func TestChatGPTGatewayModeConfiguration(t *testing.T) {
 	}
 }
 
+func TestChatGPTResponsesLiteWiring(t *testing.T) {
+	// Gateway mode keeps this test free of credential files.
+	base := []string{"-upstream", "https://api.example.com", "-chatgpt-profile", "codex", "-chatgpt-gateway-inference-header", "X-Inference-Authorization"}
+
+	cfg, err := Parse(append(append([]string{}, base...), "-chatgpt-responses-lite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "-chatgpt-responses-lite requires a Responses upstream mapping") {
+		t.Fatalf("ResolveAndValidate=%v, want a mapping requirement", err)
+	}
+
+	cfg, err = Parse(append(append([]string{}, base...), "-chatgpt-responses-lite", "-transcode-messages-responses"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Providers) != 1 || len(cfg.Providers[0].transcodeMappings) == 0 || !cfg.Providers[0].transcodeMappings[0].Mapping.SubscriptionLite {
+		t.Fatalf("the Lite shape was not wired into the mapping")
+	}
+}
+
 // A rejected route configuration must be reported before the subscription
 // credential is read: loading it can refresh and persist tokens.
 func TestChatGPTRouteValidationPrecedesCredentialRead(t *testing.T) {

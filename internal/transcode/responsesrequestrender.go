@@ -881,11 +881,65 @@ func RenderResponsesRequest(
 		}
 	}
 
+	if context != nil && context.subscriptionLite {
+		if err := applyResponsesLite(&out, request, context, &report); err != nil {
+			return nil, report, err
+		}
+	}
+
 	body, err := json.Marshal(out)
 	if err != nil {
 		return nil, report, err
 	}
 	return body, report, nil
+}
+
+// applyResponsesLite moves the base instructions and tool definitions into the
+// input items that the ChatGPT Responses-Lite surface requires, and pins the
+// reasoning context. Only an explicitly configured Lite mount reaches it.
+func applyResponsesLite(
+	out *openairesponses.Request,
+	request CanonicalRequest,
+	context *ExchangeContext,
+	report *ConversionReport,
+) error {
+	var prefix openairesponses.InputItems
+	if len(out.Tools) > 0 {
+		prefix = append(prefix, &openairesponses.AdditionalToolsInput{
+			Type:  "additional_tools",
+			Role:  "developer",
+			Tools: out.Tools,
+		})
+		out.Tools = nil
+	}
+	if out.Instructions != nil && *out.Instructions != "" {
+		prefix = append(prefix, &openairesponses.EasyInputMessage{
+			Type: "message",
+			Role: openairesponses.InputRoleDeveloper,
+			Content: openairesponses.InputMessageContent{Parts: openairesponses.InputContentParts{
+				openairesponses.InputText{Type: "input_text", Text: *out.Instructions},
+			}},
+		})
+	}
+	out.Instructions = nil
+	if out.Input == nil {
+		out.Input = &openairesponses.Input{}
+	}
+	out.Input.Items = append(prefix, out.Input.Items...)
+	if request.ParallelTools != nil && *request.ParallelTools {
+		if err := report.Lose(context.lossPolicy(), FeatureParallelToolCalls, "parallel_tool_calls",
+			"Responses-Lite upstreams run tool calls serially"); err != nil {
+			return err
+		}
+	}
+	disabled := false
+	out.ParallelToolCalls = &disabled
+	if out.Reasoning == nil {
+		out.Reasoning = &openairesponses.Reasoning{}
+	}
+	allTurns := "all_turns"
+	out.Reasoning.Context = &allTurns
+	return nil
 }
 
 // responsesToolStrictField renders the strict field of a Responses function

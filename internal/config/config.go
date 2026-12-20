@@ -269,6 +269,8 @@ type Provider struct {
 	// delivers the caller's inference credential in. It replaces the mount's
 	// stored credential for every exchange and is consumed before forwarding.
 	ChatGPTGatewayHeader string
+	// ChatGPTResponsesLite selects the Responses-Lite request shape.
+	ChatGPTResponsesLite bool
 
 	// ---- Transcoding (provider scope) ----
 

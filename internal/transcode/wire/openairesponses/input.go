@@ -709,6 +709,38 @@ func (r *ItemReferenceInput) Validate() error {
 }
 
 // InputItems is the item-list arm of the request input union.
+// AdditionalToolsInput carries tool definitions inside the input list, the
+// shape the Responses-Lite surface requires instead of top-level tools. The
+// proxy only renders it: inbound clients cannot send it (there is no decoder
+// case), because the canonical IR has no place for tools that are not the
+// request's tool list.
+type AdditionalToolsInput struct {
+	Type  string `json:"type"`
+	Role  string `json:"role"`
+	ID    string `json:"id,omitempty"`
+	Tools []Tool `json:"tools"`
+}
+
+func (*AdditionalToolsInput) isInputItem() {}
+
+func (i *AdditionalToolsInput) Validate() error {
+	if i.Type != "additional_tools" {
+		return fmt.Errorf("additional tools type = %q", i.Type)
+	}
+	if i.Role != "developer" {
+		return fmt.Errorf("additional tools role = %q", i.Role)
+	}
+	if len(i.Tools) == 0 {
+		return errors.New("additional tools carries no tools")
+	}
+	for index := range i.Tools {
+		if err := i.Tools[index].Validate(); err != nil {
+			return fmt.Errorf("additional tools[%d]: %w", index, err)
+		}
+	}
+	return nil
+}
+
 type InputItems []InputItem
 
 // UnmarshalJSON decodes each item through its tagged variant.

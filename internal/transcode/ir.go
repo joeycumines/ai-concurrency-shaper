@@ -410,6 +410,9 @@ type ExchangeContext struct {
 	sealPrefixDigest       []byte
 	deferGeminiCarriers    bool
 	deferredGeminiCarriers map[string][]ReplayUnit
+	// subscriptionLite selects the ChatGPT Responses-Lite request shape
+	// (tools and base instructions inside input, serial tool calls).
+	subscriptionLite bool
 	// transformationObserved, when set, receives one event per upstream
 	// reasoning transformation.
 	transformationObserved func(dialect, reason string)

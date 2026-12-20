@@ -74,6 +74,7 @@ Run `ai-concurrency-shaper -h` (also inside a provider section, e.g. `--provider
 | `-chatgpt-callback` | provider | _(unset)_ | Explicit PKCE loopback callback address (default selected by profile) |
 | `-chatgpt-transport` | provider | `sse` | Subscription inference transport: `sse` or `websocket` (Codex v2, with HTTP/2 SSE fallback) |
 | `-chatgpt-gateway-inference-header` | provider | _(unset)_ | Inbound header carrying the caller's inference credential from an enterprise gateway; replaces the stored credential and is stripped before forwarding |
+| `-chatgpt-responses-lite` | provider | `false` | Shape converted requests for the ChatGPT Responses-Lite surface: tools and base instructions inside `input`, serial tool calls, `reasoning.context: all_turns`, and the Lite upstream header |
 | `-anthropic-version` | provider | `2023-06-01` | `Anthropic-Version` header value applied when the resolved mode is `x-api-key` |
 | `-tui` | server | `false` | Enable terminal dashboard |
 | `-version` | server | | Print version and exit |
@@ -1425,6 +1426,15 @@ model or host name.
   affinity identity, and drop controls the backend rejects under the
   `subscription_request_controls` loss key (see [Loss policy](#loss-policy)).
   A non-streaming client is still served one complete JSON answer.
+- **Classic vs Responses-Lite:** the default Classic shape keeps
+  `instructions` and `tools` at the top level. `-chatgpt-responses-lite`
+  (explicit, never inferred from a model name) instead moves the tool
+  definitions to a leading `additional_tools` input item and the base
+  instructions to the following `developer` message, forces serial tool calls
+  (recorded as the `parallel_tool_calls` loss when the client asked for
+  parallel ones), sets `reasoning.context: all_turns`, and sends
+  `X-OpenAI-Internal-Codex-Responses-Lite: true`. It applies to converted
+  mappings; a native Responses route forwards the client's own shape.
 
 ### Operational limits
 

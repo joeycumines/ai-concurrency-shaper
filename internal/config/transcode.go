@@ -17,6 +17,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -448,6 +449,9 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		Client:    p.OpencodeClient,
 		Provider:  effectiveName(p),
 	}
+	if p.ChatGPTResponsesLite && len(mappings) == 0 {
+		return errors.New("-chatgpt-responses-lite requires a Responses upstream mapping")
+	}
 	for i := range mappings {
 		if p.ChatGPTProfile != "" {
 			if mappings[i].UpstreamProtocol != transcode.UpstreamResponses {
@@ -532,6 +536,7 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		mappings[i].Mapping.ReasoningAccountDomain = p.TranscodeEnvelopeAccountDomain
 		mappings[i].Mapping.ReasoningAccountSourceSpec = reasoningAccountSource
 		mappings[i].Mapping.SubscriptionWebSocket = p.ChatGPTTransport == "websocket"
+		mappings[i].Mapping.SubscriptionLite = p.ChatGPTResponsesLite
 		if mappings[i].ClientProtocol == transcode.ClientMessages {
 			mappings[i].Mapping.AnthropicPingInterval = p.TranscodeAnthropicPing
 		}

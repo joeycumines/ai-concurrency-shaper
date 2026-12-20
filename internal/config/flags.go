@@ -425,6 +425,7 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.stringVar(&p.ChatGPTCallback, "chatgpt-callback", "", "explicit PKCE loopback callback address (default selected by profile)")
 	r.stringVar(&p.ChatGPTTransport, "chatgpt-transport", "", "subscription inference transport: sse (default) | websocket (Codex v2, with SSE fallback)")
 	r.stringVar(&p.ChatGPTGatewayHeader, "chatgpt-gateway-inference-header", "", "inbound header carrying the caller's inference credential from an enterprise gateway; replaces the stored credential and is stripped before forwarding")
+	r.boolVar(&p.ChatGPTResponsesLite, "chatgpt-responses-lite", false, "shape converted requests for the ChatGPT Responses-Lite surface (tools and base instructions inside input, serial tool calls)")
 	r.durationVar(&p.AuthSourceTTL, "auth-source-ttl", 0, "how long an exec: credential is used before the command is run again (required with exec:; e.g. 50m)")
 	r.durationVar(&p.AuthSourceTimeout, "auth-source-timeout", defaultAuthSourceTimeout, "max run time of the exec: credential command before it is killed (exec: only)")
 	r.stringVar(&p.AuthHeader, "auth-header", "", "custom upstream auth header name (required by -auth-mode header:<NAME>)")

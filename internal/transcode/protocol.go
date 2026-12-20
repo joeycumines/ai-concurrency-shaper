@@ -324,6 +324,8 @@ type Mapping struct {
 	// axis for a dynamic source so the axis tracks the source, not a value.
 	ReasoningAccountSourceSpec string
 	SubscriptionWebSocket      bool
+	// SubscriptionLite selects the ChatGPT Responses-Lite request shape.
+	SubscriptionLite bool
 
 	// ChatReasoningReplay selects the provider reasoning member captured and
 	// restored on chat exchanges (empty or off means none).
