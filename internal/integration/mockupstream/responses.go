@@ -376,7 +376,7 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 				return
 			}
 			if item.EncryptedContent != nil && *item.EncryptedContent != "" {
-				bind := binding([]byte(item.ID), []byte(convDigest))
+				bind := binding([]byte(convDigest))
 				if !ex.sim.verifySignature(ex.profile, *item.EncryptedContent, bind) {
 					ex.reject(http.StatusBadRequest, "invalid replayed encrypted_content", responsesError(
 						"The encrypted reasoning content is invalid or was produced for a different conversation.",
@@ -408,7 +408,7 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 			}
 		case "compaction":
 			if item.EncryptedContent != nil && *item.EncryptedContent != "" {
-				bind := binding([]byte(item.ID), []byte(convDigest))
+				bind := binding([]byte(convDigest))
 				if !ex.sim.verifySignature(ex.profile, *item.EncryptedContent, bind) {
 					ex.reject(http.StatusBadRequest, "invalid replayed compaction content", responsesError(
 						"The encrypted compaction content is invalid or was produced for a different conversation.",
@@ -501,7 +501,7 @@ func (ex *exchange) responsesOutput(t *responsesTurnRequest) ([]any, responsesUs
 				}
 			}
 			if include {
-				bind := binding([]byte(itemID), []byte(t.conversationKey))
+				bind := binding([]byte(t.conversationKey))
 				sig := ex.sim.issueSignature(ex.profile, bind)
 				encrypted = &sig
 			}
@@ -593,13 +593,13 @@ func (ex *exchange) responsesOutput(t *responsesTurnRequest) ([]any, responsesUs
 	switch ex.turn.Compaction {
 	case "threshold", "on_demand":
 		cmpID := ex.simID("cmp")
-		bind := binding([]byte(cmpID), []byte(t.conversationKey))
+		bind := binding([]byte(t.conversationKey))
 		sig := ex.sim.issueSignature(ex.profile, bind)
 		output = append(output, responsesCompactionItem{ID: cmpID, Type: "compaction", EncryptedContent: sig})
 	}
 	if t.hasCompaction && ex.turn.Compaction == "" {
 		cmpID := ex.simID("cmp")
-		bind := binding([]byte(cmpID), []byte(t.conversationKey))
+		bind := binding([]byte(t.conversationKey))
 		sig := ex.sim.issueSignature(ex.profile, bind)
 		output = append(output, responsesCompactionItem{ID: cmpID, Type: "compaction", EncryptedContent: sig})
 	}
