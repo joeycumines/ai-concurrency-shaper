@@ -779,9 +779,6 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 	ex.finishStream()
 }
 
-//go:fix inline
-func floatPtr(f float64) *float64 { return new(f) }
-
 // turnRejected reports whether the turn was already rejected while building output.
 func (t *responsesTurnRequest) turnRejected(ex *exchange) bool {
 	return ex.profile.requestRejected(ex.index)

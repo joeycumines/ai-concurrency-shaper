@@ -529,6 +529,3 @@ func (ex *exchange) emitGemini(resp geminiResponse, stream, _ bool) {
 	ex.emitGeminiChunk(resp)
 	ex.finishStream()
 }
-
-//go:fix inline
-func int64Ptr(v int64) *int64 { return new(v) }
