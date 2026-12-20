@@ -265,6 +265,10 @@ type Provider struct {
 	ChatGPTLogin          string
 	ChatGPTCallback       string
 	ChatGPTTransport      string
+	// ChatGPTGatewayHeader names the inbound header an enterprise gateway
+	// delivers the caller's inference credential in. It replaces the mount's
+	// stored credential for every exchange and is consumed before forwarding.
+	ChatGPTGatewayHeader string
 
 	// ---- Transcoding (provider scope) ----
 

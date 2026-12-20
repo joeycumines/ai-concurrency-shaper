@@ -76,7 +76,7 @@ func (h *TranscodeHandler) convertRequest(
 	var subscription auth.ChatGPTCredential
 	if source, ok := mapping.Auth.Secret.(*auth.ChatGPTSource); ok {
 		var err error
-		subscription, err = source.Snapshot(r.Context())
+		subscription, err = source.ExchangeCredential(r.Context(), r)
 		if err != nil {
 			return nil, nil, fmt.Errorf("subscription authentication: %w", err)
 		}

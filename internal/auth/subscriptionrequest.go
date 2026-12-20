@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
 )
 
 type subscriptionCredentialKey struct{}
@@ -27,13 +29,48 @@ func SubscriptionCredential(ctx context.Context, source *ChatGPTSource) (ChatGPT
 	return v.value, ok && v.source == source
 }
 
+// GatewayManaged reports whether this mount takes its credential from an
+// enterprise gateway per request instead of a stored grant.
+func (s *ChatGPTSource) GatewayManaged() bool { return s.cfg.GatewayInferenceHeader != "" }
+
+// GatewayInbound derives the caller credential an enterprise gateway delivered
+// in the configured inference header. The second result reports whether gateway
+// mode is configured at all. The gateway is the trust boundary: the token's
+// claims are read for account scoping, never as authorization.
+func (s *ChatGPTSource) GatewayInbound(req *http.Request) (ChatGPTCredential, bool, error) {
+	name := s.cfg.GatewayInferenceHeader
+	if name == "" {
+		return ChatGPTCredential{}, false, nil
+	}
+	value := strings.TrimSpace(req.Header.Get(name))
+	token, ok := strings.CutPrefix(value, "Bearer ")
+	if !ok || strings.TrimSpace(token) == "" {
+		return ChatGPTCredential{}, true, fmt.Errorf("missing %s inference credential", name)
+	}
+	credential, err := s.identity(chatGPTTokens{AccessToken: strings.TrimSpace(token)})
+	if err != nil {
+		return ChatGPTCredential{}, true, err
+	}
+	return credential, true, nil
+}
+
+// ExchangeCredential is the one subscription identity an exchange uses: the
+// caller's gateway-delivered credential when gateway mode is configured,
+// otherwise the mount's stored snapshot.
+func (s *ChatGPTSource) ExchangeCredential(ctx context.Context, req *http.Request) (ChatGPTCredential, error) {
+	if credential, gateway, err := s.GatewayInbound(req); gateway {
+		return credential, err
+	}
+	return s.Snapshot(ctx)
+}
+
 // ApplySubscriptionAuthentication installs the exact credential associated with
 // the exchange, or acquires a snapshot for an unconverted request.
 func ApplySubscriptionAuthentication(ctx context.Context, req *http.Request, source *ChatGPTSource) error {
 	credential, ok := SubscriptionCredential(ctx, source)
 	if !ok {
 		var err error
-		credential, err = source.Snapshot(ctx)
+		credential, err = source.ExchangeCredential(ctx, req)
 		if err != nil {
 			return err
 		}
@@ -41,9 +78,14 @@ func ApplySubscriptionAuthentication(ctx context.Context, req *http.Request, sou
 	for _, name := range []string{"ChatGPT-Account-Id", "X-Inference-Authorization", "Cookie", "OpenAI-Organization", "OpenAI-Project", "X-OpenAI-Fedramp", "X-OpenAI-Internal-Codex-Residency", "X-OpenAI-Account-Routing-Override", "X-OpenAI-Internal-Codex-Responses-Lite"} {
 		req.Header.Del(name)
 	}
+	if gateway := source.cfg.GatewayInferenceHeader; gateway != "" {
+		req.Header.Del(gateway)
+	}
 	req.Header.Set("Authorization", "Bearer "+credential.AccessToken)
 	if source.cfg.Profile == ChatGPTCodex {
-		req.Header.Set("ChatGPT-Account-Id", credential.AccountID)
+		if credential.AccountID != "" {
+			req.Header.Set("ChatGPT-Account-Id", credential.AccountID)
+		}
 		if credential.FedRAMP {
 			req.Header.Set("X-OpenAI-Fedramp", "true")
 		}

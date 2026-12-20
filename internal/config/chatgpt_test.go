@@ -35,6 +35,42 @@ func TestChatGPTOptionsRequireValidProfile(t *testing.T) {
 	}
 }
 
+func TestChatGPTGatewayModeConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"without profile", []string{"-chatgpt-gateway-inference-header", "X-Inference-Authorization"}, "-chatgpt-profile"},
+		{"with stored credential", []string{"-chatgpt-profile", "codex", "-chatgpt-gateway-inference-header", "X-Inference-Authorization", "-chatgpt-credentials", "/tmp/auth.json"}, "cannot be combined"},
+		{"with shared codex", []string{"-chatgpt-profile", "codex", "-chatgpt-gateway-inference-header", "X-Inference-Authorization", "-chatgpt-shared-codex"}, "cannot be combined"},
+		{"with siwc", []string{"-chatgpt-profile", "siwc", "-chatgpt-gateway-inference-header", "X-Inference-Authorization", "-chatgpt-host-id-file", "/tmp/host"}, "Codex profile"},
+		{"invalid header", []string{"-chatgpt-profile", "codex", "-chatgpt-gateway-inference-header", "Bad Header"}, "header name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"-upstream", "https://api.example.com"}, tc.args...)
+			cfg, err := Parse(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cfg.Close()
+			if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ResolveAndValidate=%v, want a refusal naming %s", err, tc.want)
+			}
+		})
+	}
+
+	// Gateway mode needs no stored credential at all.
+	cfg, err := Parse([]string{"-upstream", "https://api.example.com", "-chatgpt-profile", "codex", "-chatgpt-gateway-inference-header", "X-Inference-Authorization"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatalf("gateway-only mount refused: %v", err)
+	}
+}
+
 // A rejected route configuration must be reported before the subscription
 // credential is read: loading it can refresh and persist tokens.
 func TestChatGPTRouteValidationPrecedesCredentialRead(t *testing.T) {

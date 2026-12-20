@@ -19,14 +19,15 @@ func (p *Provider) chatGPTConfig() auth.ChatGPTConfig {
 		profile = auth.ChatGPTCodex
 	}
 	return auth.ChatGPTConfig{
-		Profile:        profile,
-		CredentialFile: p.ChatGPTCredentialFile,
-		SharedCodex:    p.ChatGPTSharedCodex,
-		Issuer:         p.ChatGPTIssuer,
-		ClientID:       p.ChatGPTClientID,
-		HostIDFile:     p.ChatGPTHostIDFile,
-		AccountID:      p.ChatGPTAccountID,
-		UserID:         p.ChatGPTUserID,
+		Profile:                profile,
+		CredentialFile:         p.ChatGPTCredentialFile,
+		SharedCodex:            p.ChatGPTSharedCodex,
+		Issuer:                 p.ChatGPTIssuer,
+		ClientID:               p.ChatGPTClientID,
+		HostIDFile:             p.ChatGPTHostIDFile,
+		AccountID:              p.ChatGPTAccountID,
+		UserID:                 p.ChatGPTUserID,
+		GatewayInferenceHeader: p.ChatGPTGatewayHeader,
 	}
 }
 
@@ -34,7 +35,8 @@ func (p *Provider) validateChatGPT() error {
 	if p.ChatGPTProfile == "" {
 		if p.ChatGPTCredentialFile != "" || p.ChatGPTSharedCodex || p.ChatGPTIssuer != "" ||
 			p.ChatGPTClientID != "" || p.ChatGPTHostIDFile != "" || p.ChatGPTAccountID != "" ||
-			p.ChatGPTUserID != "" || p.ChatGPTOAuthCA != "" || p.ChatGPTLogin != "" || p.ChatGPTCallback != "" || p.ChatGPTTransport != "" {
+			p.ChatGPTUserID != "" || p.ChatGPTOAuthCA != "" || p.ChatGPTLogin != "" || p.ChatGPTCallback != "" || p.ChatGPTTransport != "" ||
+			p.ChatGPTGatewayHeader != "" {
 			return errors.New("-chatgpt-* options require -chatgpt-profile")
 		}
 		return nil
@@ -63,6 +65,14 @@ func (p *Provider) validateChatGPT() error {
 	}
 	if p.ChatGPTProfile == "siwc" && p.ChatGPTTransport == "websocket" {
 		return errors.New("-chatgpt-transport websocket requires a Codex profile")
+	}
+	if p.ChatGPTGatewayHeader != "" {
+		if p.ChatGPTProfile == "siwc" {
+			return errors.New("-chatgpt-gateway-inference-header requires a Codex profile")
+		}
+		if p.ChatGPTCredentialFile != "" || p.ChatGPTSharedCodex {
+			return errors.New("-chatgpt-gateway-inference-header cannot be combined with -chatgpt-credentials or -chatgpt-shared-codex")
+		}
 	}
 	if p.ChatGPTProfile != "siwc" && p.ChatGPTHostIDFile != "" {
 		return errors.New("-chatgpt-host-id-file requires -chatgpt-profile siwc")
@@ -112,7 +122,8 @@ func (p *Provider) buildChatGPTAuth() error {
 // only after every route and flag has been validated, so a rejected
 // configuration never rotates or writes credentials as a side effect.
 func (p *Provider) validateChatGPTCredential() error {
-	if p.ChatGPTProfile == "" {
+	if p.ChatGPTProfile == "" || p.ChatGPTGatewayHeader != "" {
+		// Gateway mode carries one caller credential per request.
 		return nil
 	}
 	source, ok := p.authPolicy.Secret.(*auth.ChatGPTSource)

@@ -120,10 +120,16 @@ func (t *reauthTransport) roundTripSubscription(req *http.Request, source *auth.
 		return t.inner.RoundTrip(req)
 	}
 	// A retry after another exchange refreshed the grant must not resend the
-	// old token. The source validates that the owner is unchanged.
-	current, err := source.Snapshot(req.Context())
-	if err != nil {
-		return nil, err
+	// old token. The source validates that the owner is unchanged. A
+	// gateway-managed mount has no stored grant: its credential is the one
+	// already pinned for this exchange.
+	current := credential
+	if !source.GatewayManaged() {
+		var err error
+		current, err = source.Snapshot(req.Context())
+		if err != nil {
+			return nil, err
+		}
 	}
 	send := req.Clone(auth.WithSubscriptionCredential(req.Context(), source, current))
 	reauth.Apply(send.Header, current.AccessToken)

@@ -32,8 +32,13 @@ type ChatGPTConfig struct {
 	SharedCodex                  bool
 	AccountID, UserID            string
 	Issuer, ClientID, HostIDFile string
-	HTTPClient                   *http.Client
-	RefreshTimeout, RefreshSkew  time.Duration
+	// GatewayInferenceHeader names the inbound header an enterprise gateway
+	// uses to deliver the caller's inference credential. When set, every
+	// request authenticates with that caller credential instead of a stored
+	// one, and the header is consumed before forwarding.
+	GatewayInferenceHeader      string
+	HTTPClient                  *http.Client
+	RefreshTimeout, RefreshSkew time.Duration
 }
 
 // ChatGPTCredential is an immutable exchange snapshot. Revision changes upon token rotation.
@@ -71,7 +76,17 @@ func NewChatGPTSource(cfg ChatGPTConfig) (*ChatGPTSource, error) {
 	if cfg.Profile != ChatGPTCodex && cfg.Profile != ChatGPTSIWC {
 		return nil, errors.New("ChatGPT requires codex or siwc profile")
 	}
-	if cfg.CredentialFile == "" {
+	if cfg.GatewayInferenceHeader != "" {
+		if cfg.Profile != ChatGPTCodex {
+			return nil, errors.New("ChatGPT gateway inference credentials require the codex profile")
+		}
+		if !ValidHeaderName(cfg.GatewayInferenceHeader) {
+			return nil, fmt.Errorf("ChatGPT gateway inference header %q is not a valid HTTP header name", cfg.GatewayInferenceHeader)
+		}
+		if cfg.CredentialFile != "" || cfg.SharedCodex {
+			return nil, errors.New("ChatGPT gateway inference credentials cannot be combined with a stored credential")
+		}
+	} else if cfg.CredentialFile == "" {
 		return nil, errors.New("ChatGPT requires explicit credential file")
 	}
 	if cfg.SharedCodex && (cfg.Profile != ChatGPTCodex || filepath.Base(cfg.CredentialFile) != "auth.json") {
@@ -148,6 +163,9 @@ func (s *ChatGPTSource) Reacquire(ctx context.Context, expected string) (string,
 }
 
 func (s *ChatGPTSource) credential(ctx context.Context, expected string) (ChatGPTCredential, error) {
+	if s.cfg.CredentialFile == "" {
+		return ChatGPTCredential{}, errors.New("ChatGPT gateway credentials are supplied per request")
+	}
 	path, unlock, err := s.acquireGrant(ctx)
 	if err != nil {
 		return ChatGPTCredential{}, err
