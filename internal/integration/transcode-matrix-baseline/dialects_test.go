@@ -149,12 +149,16 @@ func (c *conversation) renderRequest(prompt string, opts requestOptions) []byte 
 			body["generationConfig"] = map[string]any{"maxOutputTokens": 256, "thinkingConfig": map[string]any{"includeThoughts": true}}
 		}
 	case dialectInteractions:
+		generation := map[string]any{
+			"max_output_tokens": 256,
+		}
+		if opts.thinking {
+			generation["thinking_summaries"] = "auto"
+		}
 		body = map[string]any{
-			"model": c.model,
-			"input": rawSlice(c.history),
-			"generation_config": map[string]any{
-				"max_output_tokens": 256,
-			},
+			"model":             c.model,
+			"input":             rawSlice(c.history),
+			"generation_config": generation,
 		}
 		if opts.tools {
 			body["tools"] = []any{map[string]any{

@@ -115,23 +115,10 @@ var expectationOverrides = map[expectationKey]outcome{
 	// restoring the 200s.
 	{scenario: S2, cell: "gemini->chat", profile: "chat-deepseek-kimi-strict@t1", stream: false}:                     {status: 400},
 	{scenario: S2, cell: "gemini->chat", profile: "chat-deepseek-kimi-strict@t1", stream: true}:                      {status: 400},
-	{scenario: S3, cell: "interactions->messages", profile: "anthropic-fable-strict@t1", stream: false}:              {status: 502},
-	{scenario: S3, cell: "interactions->messages", profile: "anthropic-fable-strict@t1", stream: true}:               {status: 200, errorEvent: true},
-	{scenario: S3, cell: "interactions->responses", profile: "responses-openai-gpt62-strict@t1", stream: false}:      {status: 502},
-	{scenario: S3, cell: "interactions->responses", profile: "responses-openai-gpt62-strict@t1", stream: true}:       {status: 200, errorEvent: true},
-	{scenario: S3, cell: "interactions->gemini", profile: "gemini-gc-strict-v4@t1", stream: false}:                   {status: 502},
 	{scenario: S5, cell: "interactions->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                  {status: 400},
 	{scenario: S3, cell: "interactions->interactions", profile: "gemini-interactions-cloud@t2", stream: true}:        {status: 200},
 	{scenario: S5, cell: "interactions->interactions", profile: "gemini-interactions-cloud@main", stream: true}:      {status: 400},
-	{scenario: S3, cell: "interactions->chat", profile: "chat-deepseek-kimi-strict@t1", stream: false}:               {status: 502},
-	{scenario: S3, cell: "interactions->chat", profile: "chat-deepseek-kimi-strict@t1", stream: true}:                {status: 200, errorEvent: true},
-	{scenario: S3, cell: "interactions->chat", profile: "chat-vllm-modern@t1", stream: false}:                        {status: 502},
-	{scenario: S3, cell: "interactions->chat", profile: "chat-vllm-modern@t1", stream: true}:                         {status: 200, errorEvent: true},
-	{scenario: S3, cell: "interactions->chat", profile: "chat-llamacpp-quirks@t1", stream: false}:                    {status: 502},
-	{scenario: S3, cell: "interactions->chat", profile: "chat-llamacpp-quirks@t1", stream: true}:                     {status: 200, errorEvent: true},
 	{scenario: S2, cell: "interactions->chat", profile: "chat-gemini-openai-compat@t2", stream: true}:                {status: 400},
-	{scenario: S3, cell: "interactions->chat", profile: "chat-openrouter-details@t1", stream: false}:                 {status: 502},
-	{scenario: S3, cell: "interactions->chat", profile: "chat-openrouter-details@t1", stream: true}:                  {status: 200, errorEvent: true},
 	{scenario: S5, cell: "messages->interactions", profile: "gemini-interactions-cloud@carrier", stream: true}:       {carrierStatus: 200, carrierErrorEvent: true},
 	{scenario: S5, cell: "messages->interactions", profile: "gemini-interactions-developer@carrier", stream: true}:   {carrierStatus: 200, carrierErrorEvent: true},
 	{scenario: S5, cell: "responses->messages", profile: "anthropic-fable-strict@carrier", stream: true}:             {carrierStatus: 200, carrierErrorEvent: true},
@@ -183,6 +170,11 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S5, cell: "responses->chat", profile: "chat-gemini-openai-compat@main", stream: true}:    {status: 400},
 	{scenario: S5, cell: "gemini->chat", profile: "chat-gemini-openai-compat@main", stream: true}:       {status: 400},
 	{scenario: S5, cell: "interactions->chat", profile: "chat-gemini-openai-compat@main", stream: true}: {status: 400},
+	// With the Interactions client now receiving thought carriers, the
+	// tampered envelope is verified at request conversion and refused
+	// before the commit.
+	{scenario: S5, cell: "interactions->messages", profile: "anthropic-fable-strict@main", stream: true}:         {status: 400},
+	{scenario: S5, cell: "interactions->responses", profile: "responses-openai-gpt62-strict@main", stream: true}: {status: 400},
 }
 
 // scenarioDefaults is each scenario's default expected outcome.
