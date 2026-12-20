@@ -408,6 +408,53 @@ func TestSubscriptionSelective401(t *testing.T) {
 	}
 }
 
+// TestSubscriptionResponsesLite proves the explicit Lite shape reaches the
+// backend: tools and base instructions inside input, serial tool calls, the
+// all-turns reasoning context, and the Lite header.
+func TestSubscriptionResponsesLite(t *testing.T) {
+	resetSuite(t)
+	tool := `{"type":"function","name":"lookup","description":"Look up a value.","input_schema":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}}`
+	status, body := post(t, "/codex-lite/v1/messages", `{"model":"model-codex-lite","max_tokens":64,"tools":[`+tool+`],"messages":[{"role":"user","content":"hello"}]}`, nil)
+	if status != http.StatusOK {
+		t.Fatalf("status %d body %s", status, body)
+	}
+	requests := codexRequests(t)
+	if len(requests) != 1 {
+		t.Fatalf("%d upstream requests, want 1", len(requests))
+	}
+	if got := requests[0].Headers["X-Openai-Internal-Codex-Responses-Lite"]; got != "true" {
+		t.Errorf("Lite header = %q, want true", got)
+	}
+	var sent struct {
+		Instructions json.RawMessage `json:"instructions"`
+		Tools        json.RawMessage `json:"tools"`
+		Parallel     *bool           `json:"parallel_tool_calls"`
+		Reasoning    struct {
+			Context string `json:"context"`
+		} `json:"reasoning"`
+		Input []struct {
+			Type  string `json:"type"`
+			Role  string `json:"role"`
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(requests[0].body(t), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Instructions != nil || sent.Tools != nil {
+		t.Errorf("top-level instructions/tools reached a Lite upstream: %s", requests[0].body(t))
+	}
+	if sent.Parallel == nil || *sent.Parallel || sent.Reasoning.Context != "all_turns" {
+		t.Errorf("parallel/context = %v/%q", sent.Parallel, sent.Reasoning.Context)
+	}
+	if len(sent.Input) == 0 || sent.Input[0].Type != "additional_tools" || sent.Input[0].Role != "developer" ||
+		len(sent.Input[0].Tools) != 1 || sent.Input[0].Tools[0].Name != "lookup" {
+		t.Errorf("input does not lead with the additional_tools definitions: %s", requests[0].body(t))
+	}
+}
+
 // TestSubscriptionWebSocketToolLoop proves one authenticated socket serves a
 // tool loop: prewarm, then incremental frames carrying only new input.
 func TestSubscriptionWebSocketToolLoop(t *testing.T) {

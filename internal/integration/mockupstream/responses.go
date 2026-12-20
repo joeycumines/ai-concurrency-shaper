@@ -263,6 +263,9 @@ var knownResponsesInputTypes = map[string]bool{
 	"function_call_output": true,
 	"item_reference":       true,
 	"compaction":           true,
+	// The Codex subscription surface carries tool definitions as an input
+	// item (Responses-Lite) instead of the top-level tools field.
+	"additional_tools": true,
 }
 
 func handleResponses(ex *exchange, b responsesBehavior) {
