@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Fixed
 
+- A chat upstream reply whose reasoning extension the strict decoder accepts but the replay facts reader cannot parse is one observable `provider_reasoning_text` loss in mode `off` instead of a failed exchange; a replay mode still fails loudly because it cannot work without the extension.
 - The Gemini signature store reports `evict/evicted` when a capacity, byte or TTL bound removes an entry, so a working bound is visible instead of silent.
 - Native `/alpha/search` requests on a ChatGPT subscription mount have the Responses-only `prompt_cache_key` and `prompt_cache_retention` members removed before forwarding (the search backend rejects them with a 400); every other byte is preserved.
 - A ChatGPT subscription stream's in-band `error` frame status now reaches the exchange outcome (never the committed `200`, which stays the status the client received and the status metrics count), and a JSON client receives that status translated into its dialect - a `429` frame becomes a `429` rather than a generic `502`.

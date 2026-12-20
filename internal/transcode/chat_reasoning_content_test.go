@@ -1125,6 +1125,36 @@ func TestChatReasoningDetailsReplay(t *testing.T) {
 	}
 }
 
+// TestChatReplayFactsLossInModeOff proves a reasoning extension the strict
+// decoder accepted but the facts reader cannot parse is one observable loss in
+// mode off, and fatal in a replay mode that needs it.
+func TestChatReplayFactsLossInModeOff(t *testing.T) {
+	body := []byte(`{"choices":[{"message":{"role":"assistant","content":"hi","reasoning_details":["\ud800"]}}]}`)
+	for _, tc := range []struct {
+		mode    string
+		wantErr bool
+	}{
+		{mode: ""},
+		{mode: "reasoning_details", wantErr: true},
+	} {
+		context := &ExchangeContext{ChatReasoningReplay: tc.mode, LossPolicy: allLossesPolicy()}
+		var report ConversionReport
+		_, ok, err := chatReplayFactsOrLoss(body, context, &report)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("mode %q accepted a malformed extension", tc.mode)
+			}
+			continue
+		}
+		if err != nil || ok {
+			t.Fatalf("mode %q: ok=%v err=%v", tc.mode, ok, err)
+		}
+		if !reportHasAt(report, FeatureProviderReasoningText, "choices[].message") {
+			t.Fatalf("mode %q recorded no loss: %+v", tc.mode, report.Losses)
+		}
+	}
+}
+
 // TestChatExtraContentSignatureReplay proves a Gemini-compat thought signature
 // is sealed, restored onto the outbound call, and written into the signature
 // store at logical completion.

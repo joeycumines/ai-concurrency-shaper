@@ -83,6 +83,25 @@ func chatReplayFacts(body []byte) (ChatReplayFacts, error) {
 	return facts, nil
 }
 
+// chatReplayFactsOrLoss reads the replay facts. In a replay mode a malformed
+// extension is fatal (the mode cannot work without it); in mode off the
+// extension is inert, so a body the strict decoder accepted but the facts
+// reader cannot is one observable loss instead of a failed exchange.
+func chatReplayFactsOrLoss(body []byte, context *ExchangeContext, report *ConversionReport) (ChatReplayFacts, bool, error) {
+	facts, err := chatReplayFacts(body)
+	if err == nil {
+		return facts, true, nil
+	}
+	if context.chatReplayMode() != "" {
+		return ChatReplayFacts{}, false, err
+	}
+	if loseErr := report.Lose(context.lossPolicy(), FeatureProviderReasoningText, "choices[].message",
+		"the provider reasoning extension could not be read"); loseErr != nil {
+		return ChatReplayFacts{}, false, loseErr
+	}
+	return ChatReplayFacts{}, false, nil
+}
+
 // sealChatReasoning captures the active mode's reasoning text as a
 // chat_reasoning_text record and appends its carrier to the response.
 func sealChatReasoning(

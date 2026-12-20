@@ -344,9 +344,12 @@ func (h *TranscodeHandler) decodeUpstreamResponse(body []byte, context *Exchange
 		// The replay facts decode the message members the strict decoder maps
 		// for display; they are only needed when a mode or an extension is in
 		// play.
-		facts, factsErr := chatReplayFacts(body)
+		facts, haveFacts, factsErr := chatReplayFactsOrLoss(body, context, &report)
 		if factsErr != nil {
 			return CanonicalResponse{}, ConversionReport{}, factsErr
+		}
+		if !haveFacts {
+			return response, report, nil
 		}
 		if context.chatReplayMode() != "" {
 			if err := sealChatReasoning(&response, facts, context, &report); err != nil {
