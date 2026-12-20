@@ -75,6 +75,7 @@ Run `ai-concurrency-shaper -h` (also inside a provider section, e.g. `--provider
 | `-chatgpt-transport` | provider | `sse` | Subscription inference transport: `sse` or `websocket` (Codex v2, with HTTP/2 SSE fallback) |
 | `-chatgpt-gateway-inference-header` | provider | _(unset)_ | Inbound header carrying the caller's inference credential from an enterprise gateway; replaces the stored credential and is stripped before forwarding |
 | `-chatgpt-responses-lite` | provider | `false` | Shape converted requests for the ChatGPT Responses-Lite surface: tools and base instructions inside `input`, serial tool calls, `reasoning.context: all_turns`, and the Lite upstream header |
+| `-chatgpt-catalog-client-version` | provider | _(unset)_ | Fetch the Codex model catalog as this client version at startup and apply its per-model capabilities (requires `-chatgpt-profile`) |
 | `-anthropic-version` | provider | `2023-06-01` | `Anthropic-Version` header value applied when the resolved mode is `x-api-key` |
 | `-tui` | server | `false` | Enable terminal dashboard |
 | `-version` | server | | Print version and exit |
@@ -1435,6 +1436,13 @@ model or host name.
   parallel ones), sets `reasoning.context: all_turns`, and sends
   `X-OpenAI-Internal-Codex-Responses-Lite: true`. It applies to converted
   mappings; a native Responses route forwards the client's own shape.
+- **Model catalog:** `-chatgpt-catalog-client-version VERSION` fetches
+  `GET <upstream>/models?client_version=VERSION` once at startup with the
+  mount credential (after every configuration check) and applies the
+  advertised capabilities per upstream model. Today that selects the
+  Responses-Lite shape for models the catalog marks `use_responses_lite`,
+  never by their names. A catalog entry the proxy does not know is ignored;
+  the fetch is refused in gateway mode, where no stored credential exists.
 
 ### Operational limits
 

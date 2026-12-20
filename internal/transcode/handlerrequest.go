@@ -545,7 +545,7 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	// combines the exchange-required members with any a later stage set --
 	// it never forwards the client's own betas, which the auth policy removed.
 	mergeAnthropicBetas(outReq.Header, context.UpstreamAnthropicBetas)
-	if h.cfg.Mapping.SubscriptionLite {
+	if context.subscriptionLite {
 		// Set after authentication: the policy consumes any inbound value,
 		// so only this explicit configuration can enable Lite.
 		outReq.Header.Set("X-OpenAI-Internal-Codex-Responses-Lite", "true")
@@ -584,6 +584,7 @@ func (h *TranscodeHandler) renderUpstream(request CanonicalRequest, context *Exc
 		// A continuation hop re-renders this request with the next token.
 		context.CanonicalRequest = &request
 		context.ContinuationDialect = string(h.cfg.Mapping.UpstreamProtocol)
+		context.subscriptionLite = h.cfg.Mapping.SubscriptionLiteFor(context.UpstreamModel)
 		if context.subscriptionCredential.AccessToken != "" {
 			var err error
 			context.subscriptionSession, context.subscriptionTurn, err = subscriptionSession(request, context)

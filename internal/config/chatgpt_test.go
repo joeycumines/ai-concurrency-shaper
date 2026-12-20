@@ -1,6 +1,11 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -94,6 +99,52 @@ func TestChatGPTResponsesLiteWiring(t *testing.T) {
 	}
 	if len(cfg.Providers) != 1 || len(cfg.Providers[0].transcodeMappings) == 0 || !cfg.Providers[0].transcodeMappings[0].Mapping.SubscriptionLite {
 		t.Fatalf("the Lite shape was not wired into the mapping")
+	}
+}
+
+func TestChatGPTCatalogDrivesResponsesLite(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/codex/models" || r.URL.Query().Get("client_version") != "0.177.0" {
+			t.Errorf("unexpected catalog request %s", r.URL)
+		}
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || r.Header.Get("ChatGPT-Account-Id") != "acct" {
+			t.Errorf("catalog request lacks the mount credential: %v", r.Header)
+		}
+		_, _ = w.Write([]byte(`{"models":[{"slug":"opaque-lite","use_responses_lite":true},{"slug":"opaque-classic","use_responses_lite":false}]}`))
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	credentialPath := filepath.Join(dir, "auth.json")
+	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user-1","https://api.openai.com/auth":{"chatgpt_account_id":"acct","chatgpt_user_id":"user-1"}}`))
+	credential := `{"auth_mode":"chatgpt","tokens":{"access_token":"e30.` + claims + `.test","refresh_token":"rt"}}`
+	if err := os.WriteFile(credentialPath, []byte(credential), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse([]string{
+		"-upstream", server.URL + "/codex",
+		"-upstream-ca", "file:" + caPath,
+		"-chatgpt-profile", "codex",
+		"-chatgpt-credentials", credentialPath,
+		"-chatgpt-catalog-client-version", "0.177.0",
+		"-transcode-messages-responses",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	mapping := cfg.Providers[0].transcodeMappings[0].Mapping
+	if !mapping.SubscriptionLiteFor("opaque-lite") {
+		t.Error("a catalog Lite model did not select the Lite shape")
+	}
+	if mapping.SubscriptionLiteFor("opaque-classic") {
+		t.Error("a catalog Classic model selected the Lite shape")
 	}
 }
 

@@ -28,6 +28,7 @@
 package config
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -271,6 +272,13 @@ type Provider struct {
 	ChatGPTGatewayHeader string
 	// ChatGPTResponsesLite selects the Responses-Lite request shape.
 	ChatGPTResponsesLite bool
+	// ChatGPTCatalogClientVersion enables the startup model-catalog fetch,
+	// sent as client_version. Empty disables it.
+	ChatGPTCatalogClientVersion string
+
+	// chatGPTLiteModels are the upstream models the fetched catalog marks as
+	// Responses-Lite.
+	chatGPTLiteModels map[string]struct{}
 
 	// ---- Transcoding (provider scope) ----
 
@@ -931,6 +939,13 @@ func (p *Provider) resolve(index int, multi bool, modelTable []modelTableEntry) 
 	// happens only after every configuration check above has passed.
 	if err := p.validateChatGPTCredential(); err != nil {
 		return fmt.Errorf("%s%w", ctx(), err)
+	}
+	// The catalog fetch is network I/O and runs only after every check.
+	if err := p.fetchChatGPTCatalog(context.Background()); err != nil {
+		return fmt.Errorf("%s%w", ctx(), err)
+	}
+	for i := range p.transcodeMappings {
+		p.transcodeMappings[i].Mapping.SubscriptionLiteModels = p.chatGPTLiteModels
 	}
 
 	if err := p.resolveRC(); err != nil {

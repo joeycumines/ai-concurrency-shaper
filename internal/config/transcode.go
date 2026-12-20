@@ -537,6 +537,7 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		mappings[i].Mapping.ReasoningAccountSourceSpec = reasoningAccountSource
 		mappings[i].Mapping.SubscriptionWebSocket = p.ChatGPTTransport == "websocket"
 		mappings[i].Mapping.SubscriptionLite = p.ChatGPTResponsesLite
+		mappings[i].Mapping.SubscriptionLiteModels = p.chatGPTLiteModels
 		if mappings[i].ClientProtocol == transcode.ClientMessages {
 			mappings[i].Mapping.AnthropicPingInterval = p.TranscodeAnthropicPing
 		}

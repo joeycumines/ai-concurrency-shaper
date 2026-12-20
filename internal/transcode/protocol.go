@@ -326,6 +326,9 @@ type Mapping struct {
 	SubscriptionWebSocket      bool
 	// SubscriptionLite selects the ChatGPT Responses-Lite request shape.
 	SubscriptionLite bool
+	// SubscriptionLiteModels are the resolved upstream models the Codex
+	// catalog marks Responses-Lite.
+	SubscriptionLiteModels map[string]struct{}
 
 	// ChatReasoningReplay selects the provider reasoning member captured and
 	// restored on chat exchanges (empty or off means none).
@@ -368,6 +371,17 @@ type Mapping struct {
 // mapping fails at startup, never on the first request:
 // the route shape, the direction, the authentication policy, and the model
 // map.
+// SubscriptionLiteFor reports whether one resolved upstream model uses the
+// ChatGPT Responses-Lite shape: the explicit mount setting or the fetched
+// catalog fact for that model. Never inferred from a model name.
+func (m Mapping) SubscriptionLiteFor(model string) bool {
+	if m.SubscriptionLite {
+		return true
+	}
+	_, ok := m.SubscriptionLiteModels[model]
+	return ok
+}
+
 func (m Mapping) Validate() error {
 	if m.ReasoningAccountDomain != "" && !ValidAccountDomain(m.ReasoningAccountDomain) {
 		return fmt.Errorf(

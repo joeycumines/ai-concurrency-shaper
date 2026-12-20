@@ -36,7 +36,7 @@ func (p *Provider) validateChatGPT() error {
 		if p.ChatGPTCredentialFile != "" || p.ChatGPTSharedCodex || p.ChatGPTIssuer != "" ||
 			p.ChatGPTClientID != "" || p.ChatGPTHostIDFile != "" || p.ChatGPTAccountID != "" ||
 			p.ChatGPTUserID != "" || p.ChatGPTOAuthCA != "" || p.ChatGPTLogin != "" || p.ChatGPTCallback != "" || p.ChatGPTTransport != "" ||
-			p.ChatGPTGatewayHeader != "" || p.ChatGPTResponsesLite {
+			p.ChatGPTGatewayHeader != "" || p.ChatGPTResponsesLite || p.ChatGPTCatalogClientVersion != "" {
 			return errors.New("-chatgpt-* options require -chatgpt-profile")
 		}
 		return nil
