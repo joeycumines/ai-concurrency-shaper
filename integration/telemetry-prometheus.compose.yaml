@@ -64,7 +64,6 @@ services:
       - "messages@/v1/messages=chat-completions@/v1/chat/completions"
       - "-native-route"
       - "chat@/v1/chat/completions"
-      - "-transcode-gemini-auto-continue"
       # A second mount keeps the reference-store families live over the
       # in-process store (no external service needed).
       - "--provider=ref"
