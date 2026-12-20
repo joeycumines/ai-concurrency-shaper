@@ -13,17 +13,27 @@ import (
 // exchange before rendering one downstream JSON response. The same strict
 // lifecycle validator used by streaming converters checks every model event.
 func (h *TranscodeHandler) subscriptionJSONResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, exchange *ExchangeContext) {
-	body, err := readSubscriptionTerminal(resp.Body, h.cfg.BodyLimits)
+	body, err := readSubscriptionTerminal(resp.Body, h.cfg.BodyLimits, func(status int) {
+		exchange.inBandStatus = Optional[int]{Value: status, Set: true}
+	})
 	_ = resp.Body.Close() // The upstream segment has ended, or is being abandoned.
 	if err != nil {
 		if r.Context().Err() != nil && isContextCancellationError(err) {
 			h.recordOutcome(r, Outcome{Provenance: ProvenanceClientAbort, ClientAborted: true})
 			return
 		}
-		h.writeDialectHTTPError(r, w, CanonicalAPIError{
+		apiErr := CanonicalAPIError{
 			Status: http.StatusBadGateway, Type: "api_error", Code: "upstream_body_error",
 			Message: h.boundErrorMessage(err.Error()),
-		}, ProvenanceUpstreamBodyError)
+		}
+		if exchange.inBandStatus.Set {
+			// The stream's own error frame named the upstream status; it is
+			// what this exchange observed even though the HTTP status was 200.
+			apiErr = normalizeCanonicalError(CanonicalAPIError{Status: exchange.inBandStatus.Value, Message: apiErr.Message})
+			h.writeUpstreamSemanticFailure(r, w, apiErr, exchange.inBandStatus.Value)
+			return
+		}
+		h.writeDialectHTTPError(r, w, apiErr, ProvenanceUpstreamBodyError)
 		return
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
@@ -31,14 +41,14 @@ func (h *TranscodeHandler) subscriptionJSONResponse(w http.ResponseWriter, r *ht
 	h.jsonResponse(w, r, resp, exchange)
 }
 
-func readSubscriptionTerminal(body io.Reader, limits BodyLimits) ([]byte, error) {
+func readSubscriptionTerminal(body io.Reader, limits BodyLimits, onErrorStatus func(int)) ([]byte, error) {
 	limit := limits.SuccessfulResponseBytes
 	if limit <= 0 {
 		limit = 32 << 20
 	}
 	bounded := &io.LimitedReader{R: body, N: limit + 1}
 	reader := NewSSEReaderWithLimits(bounded, limits.SSELineBytes, limits.SSEFrameBytes)
-	reader.subscriptionFrames = &subscriptionFrameState{}
+	reader.subscriptionFrames = &subscriptionFrameState{onErrorStatus: onErrorStatus}
 	fsm := newResponsesStreamFSM()
 	for {
 		frame, err := reader.Next()

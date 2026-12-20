@@ -413,6 +413,9 @@ type ExchangeContext struct {
 	// subscriptionLite selects the ChatGPT Responses-Lite request shape
 	// (tools and base instructions inside input, serial tool calls).
 	subscriptionLite bool
+	// inBandStatus is the status an in-band stream error frame reported after
+	// the upstream response committed.
+	inBandStatus Optional[int]
 	// transformationObserved, when set, receives one event per upstream
 	// reasoning transformation.
 	transformationObserved func(dialect, reason string)

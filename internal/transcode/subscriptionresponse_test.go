@@ -51,6 +51,9 @@ func TestSubscriptionJSONClientUsesUpstreamSSE(t *testing.T) {
 	}{
 		{"complete", fixture, http.StatusOK},
 		{"truncated", before, http.StatusBadGateway},
+		// An in-band error frame names the upstream status; the exchange
+		// reports it even though the HTTP response was 200.
+		{"in-band error", []byte("event: error\ndata: {\"type\":\"error\",\"status\":429,\"error\":{\"message\":\"usage limit reached\"}}\n\n"), http.StatusTooManyRequests},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mapping := messagesMapping(t, UpstreamResponses)

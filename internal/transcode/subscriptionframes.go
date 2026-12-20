@@ -12,6 +12,8 @@ import (
 type subscriptionFrameState struct {
 	items map[int]json.RawMessage
 	bytes int
+	// onErrorStatus receives the status an in-band error frame carries.
+	onErrorStatus func(int)
 }
 
 func (s *subscriptionFrameState) process(frame SSEEvent) (SSEEvent, error) {
@@ -20,6 +22,7 @@ func (s *subscriptionFrameState) process(frame SSEEvent) (SSEEvent, error) {
 	}
 	var probe struct {
 		Type     string          `json:"type"`
+		Status   *int            `json:"status"`
 		Index    *int            `json:"output_index"`
 		Item     json.RawMessage `json:"item"`
 		Response json.RawMessage `json:"response"`
@@ -31,6 +34,9 @@ func (s *subscriptionFrameState) process(frame SSEEvent) (SSEEvent, error) {
 		if err := validateEventNameMatchesJSONType(frame); err != nil {
 			return frame, err
 		}
+	}
+	if probe.Type == "error" && s.onErrorStatus != nil && probe.Status != nil && *probe.Status >= 400 && *probe.Status <= 599 {
+		s.onErrorStatus(*probe.Status)
 	}
 	switch probe.Type {
 	case "codex.rate_limits", "codex.response.metadata":

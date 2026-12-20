@@ -85,7 +85,9 @@ func (h *TranscodeHandler) streamResponse(
 		h.cfg.BodyLimits.SSEFrameBytes,
 	)
 	if context.subscriptionCredential.AccessToken != "" {
-		sourceReader.subscriptionFrames = &subscriptionFrameState{}
+		sourceReader.subscriptionFrames = &subscriptionFrameState{onErrorStatus: func(status int) {
+			context.inBandStatus = Optional[int]{Value: status, Set: true}
+		}}
 	}
 	if h.cfg.Mapping.UpstreamProtocol == UpstreamResponses && h.cfg.Mapping.ClientProtocol != ClientGemini && context.sealsReasoning() {
 		sourceReader.pairResponses = true
@@ -170,6 +172,14 @@ func (h *TranscodeHandler) streamResponse(
 		outcome.UpstreamStatus = Optional[int]{Value: resp.StatusCode, Set: true}
 		outcome.Provenance = ProvenanceUpstreamHTTP
 		outcome.DownstreamComplete = downstreamComplete
+	}
+	if context.inBandStatus.Set {
+		// The upstream's own in-band error status is what this exchange
+		// observed after the commit. The committed 200 stays the status the
+		// client received (and the status metrics count).
+		outcome.UpstreamAttempted = true
+		outcome.UpstreamStatus = context.inBandStatus
+		outcome.UpstreamFailure = true
 	}
 	if context.LaterHopStatus.Set {
 		// A later hop's own failure classifies the exchange.
