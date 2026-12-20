@@ -32,4 +32,5 @@ var profiles = []profileDef{
 	{name: "chat-strict-openai-groq", protocol: protoChat, handle: handleChatStrictOpenAIGroq},
 	{name: "codex-oauth", protocol: protoOAuth, handle: handleOAuth, control: handleOAuthControl},
 	{name: "codex-subscription", protocol: protoCodex, handle: handleCodexSubscription},
+	{name: "codex-subscription-nows", protocol: protoCodex, handle: handleCodexSubscriptionNoWebSocket},
 }

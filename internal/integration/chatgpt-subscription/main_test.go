@@ -528,6 +528,48 @@ func TestSubscriptionSearchScrubbing(t *testing.T) {
 	}
 }
 
+// TestSubscriptionWebSocketFallback proves a refused upgrade falls back to
+// HTTP SSE with the full context replayed, and the cooldown keeps the next
+// request from retrying the upgrade.
+func TestSubscriptionWebSocketFallback(t *testing.T) {
+	resetSuite(t)
+	const request = `{"model":"model-codex-fallback","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`
+	for i := range 2 {
+		status, body := post(t, "/codex-fallback/v1/messages", request, nil)
+		if status != http.StatusOK || !strings.Contains(body, "default upstream reply") {
+			t.Fatalf("request %d: %d %s", i+1, status, body)
+		}
+	}
+	var upgrades, generations int
+	for _, recorded := range simRequests(t, "codex-subscription-nows") {
+		switch recorded.Method {
+		case "GET":
+			upgrades++
+		case "POST":
+			generations++
+			var sent struct {
+				PreviousResponseID string            `json:"previous_response_id"`
+				Input              []json.RawMessage `json:"input"`
+			}
+			if err := json.Unmarshal(recorded.body(t), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if sent.PreviousResponseID != "" {
+				t.Errorf("the fallback replayed previous_response_id %q", sent.PreviousResponseID)
+			}
+			if len(sent.Input) == 0 {
+				t.Error("the fallback did not replay the full context")
+			}
+		}
+	}
+	if upgrades != 1 {
+		t.Errorf("%d websocket upgrade attempts, want exactly one (the cooldown must cover the second request)", upgrades)
+	}
+	if generations != 2 {
+		t.Errorf("%d HTTP generations, want 2", generations)
+	}
+}
+
 // TestSubscriptionWebSocketToolLoop proves one authenticated socket serves a
 // tool loop: prewarm, then incremental frames carrying only new input.
 func TestSubscriptionWebSocketToolLoop(t *testing.T) {

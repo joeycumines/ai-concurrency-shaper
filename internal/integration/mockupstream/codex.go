@@ -97,6 +97,17 @@ func (ex *exchange) requireCodexHeaders() (reason, detail string) {
 	return "", ""
 }
 
+// handleCodexSubscriptionNoWebSocket refuses the WebSocket upgrade while
+// serving the HTTP SSE surface, so a suite can prove the fallback and its
+// cooldown.
+func handleCodexSubscriptionNoWebSocket(ex *exchange) {
+	if ex.path == "/responses" && ex.r.Method == http.MethodGet {
+		ex.reject(http.StatusServiceUnavailable, "websocket refused", map[string]string{"detail": "WebSocket temporarily unavailable"})
+		return
+	}
+	handleCodexSubscription(ex)
+}
+
 // handleCodexSubscription serves the Codex backend mount.
 func handleCodexSubscription(ex *exchange) {
 	switch {
