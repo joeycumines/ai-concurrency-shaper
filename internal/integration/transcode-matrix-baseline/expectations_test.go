@@ -62,7 +62,6 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S5, cell: "messages->responses", profile: "responses-meta-include-required@main", stream: true}:   {status: 400, errorEvent: false, identityLost: false},
 	{scenario: S5, cell: "messages->gemini", profile: "gemini-gc-strict-v4@main", stream: false}:                 {status: 400, errorEvent: false, identityLost: false},
 	{scenario: S5, cell: "messages->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                  {status: 400},
-	{scenario: S2, cell: "messages->interactions", profile: "gemini-interactions-cloud@t1", stream: false}:       {status: 502},
 	{scenario: S5, cell: "messages->interactions", profile: "gemini-interactions-cloud@main", stream: false}:     {status: 400, errorEvent: false, identityLost: false},
 	{scenario: S2, cell: "messages->interactions", profile: "gemini-interactions-cloud@t1", stream: true}:        {status: 200, errorEvent: true},
 	{scenario: S3, cell: "messages->interactions", profile: "gemini-interactions-cloud@t1", stream: true}:        {status: 200, errorEvent: true},
@@ -84,14 +83,9 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: true}:              {status: 200, errorEvent: false, identityLost: false},
 	{scenario: S5, cell: "responses->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:    {status: 400},
 	{scenario: S5, cell: "responses->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                 {status: 400},
-	{scenario: S2, cell: "responses->interactions", profile: "gemini-interactions-cloud@t1", stream: false}:      {status: 502},
 	{scenario: S2, cell: "responses->interactions", profile: "gemini-interactions-cloud@t1", stream: true}:       {status: 200, errorEvent: true},
 	{scenario: S3, cell: "responses->interactions", profile: "gemini-interactions-cloud@t1", stream: true}:       {status: 200, errorEvent: true},
-	{scenario: S2, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: false}:                {status: 400},
-	{scenario: S2, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: true}:                 {status: 400},
 	{scenario: S3, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: true}:                 {status: 200, errorEvent: false, identityLost: false},
-	{scenario: S2, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t1", stream: false}:        {status: 400},
-	{scenario: S2, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@t1", stream: true}:         {status: 400},
 	{scenario: S5, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:       {status: 400},
 	{scenario: S5, cell: "gemini->gemini", profile: "gemini-gc-strict-v4@main", stream: false}:                   {status: 200},
 	{scenario: S5, cell: "gemini->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                    {status: 200},
@@ -99,26 +93,16 @@ var expectationOverrides = map[expectationKey]outcome{
 	// strict response decode, so the shaper reports an upstream wire error
 	// instead of a local 400. The Gemini/Interactions deep-replay milestone
 	// owns restoring the old pin.
-	{scenario: S2, cell: "gemini->interactions", profile: "gemini-interactions-cloud@t1", stream: false}:     {status: 502},
-	{scenario: S2, cell: "gemini->interactions", profile: "gemini-interactions-cloud@t1", stream: true}:      {status: 200, errorEvent: true},
-	{scenario: S3, cell: "gemini->interactions", profile: "gemini-interactions-cloud@t1", stream: true}:      {status: 200, errorEvent: true},
-	{scenario: S2, cell: "gemini->interactions", profile: "gemini-interactions-developer@t1", stream: false}: {status: 400},
-	{scenario: S2, cell: "gemini->interactions", profile: "gemini-interactions-developer@t1", stream: true}:  {status: 400},
-	{scenario: S3, cell: "gemini->interactions", profile: "gemini-interactions-developer@t1", stream: true}:  {status: 200, errorEvent: true},
-	{scenario: S2, cell: "gemini->chat", profile: "chat-gemini-openai-compat@t1", stream: false}:             {status: 400},
-	{scenario: S2, cell: "gemini->chat", profile: "chat-gemini-openai-compat@t1", stream: true}:              {status: 400},
-	{scenario: S2, cell: "gemini->chat", profile: "chat-openrouter-details@t1", stream: false}:               {status: 400},
-	{scenario: S2, cell: "gemini->chat", profile: "chat-openrouter-details@t1", stream: true}:                {status: 400},
+	{scenario: S2, cell: "gemini->interactions", profile: "gemini-interactions-cloud@t1", stream: true}:     {status: 200, errorEvent: true},
+	{scenario: S3, cell: "gemini->interactions", profile: "gemini-interactions-cloud@t1", stream: true}:     {status: 200, errorEvent: true},
+	{scenario: S3, cell: "gemini->interactions", profile: "gemini-interactions-developer@t1", stream: true}: {status: 200, errorEvent: true},
 	// Tool-loop replays of Gemini signatures and chat reasoning are not yet
 	// rendered into the chat request, so the strict chat upstreams refuse the
 	// second turn. The UpstreamChat first-class replay milestone owns
 	// restoring the 200s.
-	{scenario: S2, cell: "gemini->chat", profile: "chat-deepseek-kimi-strict@t1", stream: false}:                     {status: 400},
-	{scenario: S2, cell: "gemini->chat", profile: "chat-deepseek-kimi-strict@t1", stream: true}:                      {status: 400},
 	{scenario: S5, cell: "interactions->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                  {status: 400},
 	{scenario: S3, cell: "interactions->interactions", profile: "gemini-interactions-cloud@t2", stream: true}:        {status: 200},
 	{scenario: S5, cell: "interactions->interactions", profile: "gemini-interactions-cloud@main", stream: true}:      {status: 400},
-	{scenario: S2, cell: "interactions->chat", profile: "chat-gemini-openai-compat@t2", stream: true}:                {status: 400},
 	{scenario: S5, cell: "messages->interactions", profile: "gemini-interactions-cloud@carrier", stream: true}:       {carrierStatus: 200, carrierErrorEvent: true},
 	{scenario: S5, cell: "messages->interactions", profile: "gemini-interactions-developer@carrier", stream: true}:   {carrierStatus: 200, carrierErrorEvent: true},
 	{scenario: S5, cell: "responses->messages", profile: "anthropic-fable-strict@carrier", stream: true}:             {carrierStatus: 200, carrierErrorEvent: true},
@@ -175,6 +159,9 @@ var expectationOverrides = map[expectationKey]outcome{
 	// before the commit.
 	{scenario: S5, cell: "interactions->messages", profile: "anthropic-fable-strict@main", stream: true}:         {status: 400},
 	{scenario: S5, cell: "interactions->responses", profile: "responses-openai-gpt62-strict@main", stream: true}: {status: 400},
+	// The Gemini-compat upstream binds its call signature to the call identity,
+	// and this client direction re-renders it differently on replay.
+	{scenario: S2, cell: "interactions->chat", profile: "chat-gemini-openai-compat@t2", stream: true}: {status: 400},
 }
 
 // scenarioDefaults is each scenario's default expected outcome.
