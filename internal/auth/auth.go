@@ -91,7 +91,7 @@ func (p *AuthPolicy) Validate() error {
 		if p.CustomHeader == "" {
 			return errors.New("custom auth header is empty")
 		}
-		if !validHeaderName(p.CustomHeader) {
+		if !ValidHeaderName(p.CustomHeader) {
 			return fmt.Errorf("custom auth header %q is not a valid HTTP header name", p.CustomHeader)
 		}
 	case AuthAuto:
@@ -142,12 +142,12 @@ func DeriveMode(host string) AuthMode {
 	return AuthBearer
 }
 
-// validHeaderName reports whether name is a non-empty HTTP/1.1 header field
+// ValidHeaderName reports whether name is a non-empty HTTP/1.1 header field
 // name: every byte must be an RFC 7230 tchar. The strictness is a security
 // requirement, not style: the name is injected into upstream requests, so
 // spaces, colons, or control characters would smuggle extra headers or
 // response-splitting payloads past this process.
-func validHeaderName(name string) bool {
+func ValidHeaderName(name string) bool {
 	if name == "" {
 		return false
 	}
@@ -186,6 +186,9 @@ func ApplyUpstreamAuthentication(ctx context.Context, req *http.Request, policy 
 
 	if policy.Mode == AuthNone {
 		return nil
+	}
+	if source, ok := policy.Secret.(*ChatGPTSource); ok {
+		return ApplySubscriptionAuthentication(ctx, req, source)
 	}
 
 	secret, err := resolveSecret(ctx, policy.Secret)
