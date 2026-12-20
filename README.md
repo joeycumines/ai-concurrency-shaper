@@ -1781,6 +1781,11 @@ Every truncation is logged as one `native:` request loss line. With the flag
 off (the default), native serving remains byte-identical and the upstream's
 own rejection is relayed unchanged.
 
+On a ChatGPT subscription mount, a natively served `/alpha/search` request
+has the Responses-only `prompt_cache_key` and `prompt_cache_retention`
+members removed before forwarding (the search backend rejects them with a
+400); every other byte is preserved.
+
 Some strict Responses upstreams require `call_id` on every
 `function_call_output`. Codex's untrusted agent context (such as a `/goal`
 objective) arrives as a named `function_call_output` with no `call_id`.

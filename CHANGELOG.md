@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Fixed
 
+- Native `/alpha/search` requests on a ChatGPT subscription mount have the Responses-only `prompt_cache_key` and `prompt_cache_retention` members removed before forwarding (the search backend rejects them with a 400); every other byte is preserved.
 - A ChatGPT subscription stream's in-band `error` frame status now reaches the exchange outcome (never the committed `200`, which stays the status the client received and the status metrics count), and a JSON client receives that status translated into its dialect - a `429` frame becomes a `429` rather than a generic `502`.
 - `init-file:PATH` no longer falls back to writing an exposed destination when hard-link publication fails, preventing interrupted initialization from leaving an empty key file that blocks later starts. Existing files remain readable without hard-link support.
 - Reasoning-envelope diagnostics describe unverifiable input without asserting an authenticated origin or a restart; the existing drop/refusal policy and metric reason labels are unchanged.

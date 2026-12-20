@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
 
@@ -263,6 +264,17 @@ const (
 // verbatim. That is deliberate and matches how a transcoded route behaves —
 // these are requests the native engine cannot represent at all — but it does
 // mean transparency is not unconditional for those three shapes.
+// subscriptionSearchPath reports whether a native exchange targets the ChatGPT
+// subscription search endpoint, whose backend rejects the Responses-only cache
+// controls a Codex client attaches to its shared request builder.
+func subscriptionSearchPath(policy *auth.AuthPolicy, path string) bool {
+	if policy == nil || !strings.HasSuffix(path, "/alpha/search") {
+		return false
+	}
+	_, ok := policy.Secret.(*auth.ChatGPTSource)
+	return ok
+}
+
 func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *NativeRoute) (*http.Request, nativeAction) {
 	if isNativeUpgrade(r) {
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest,
@@ -428,6 +440,11 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 	if !ok {
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
 		return r, nativeError
+	}
+	if subscriptionSearchPath(p.authPolicy, nr.RouteKey.Path) {
+		// The subscription search backend rejects the Responses-only cache
+		// controls a Codex client attaches to its shared request builder.
+		out = transcode.DropNativeMembers(out, "prompt_cache_key", "prompt_cache_retention")
 	}
 	var nativeReport transcode.ConversionReport
 	if nr.NormalizeAgentContext && nr.Protocol == transcode.NativeResponses {

@@ -169,6 +169,16 @@ func editNested(element []byte, key string, each func([]byte) ([]byte, bool)) ([
 	return member.splice(element, out), !empty
 }
 
+// DropNativeMembers removes every top-level member with one of the names,
+// preserving all other bytes. It is the documented subscription-request scrub
+// applied to native paths the upstream serves directly.
+func DropNativeMembers(body []byte, names ...string) []byte {
+	for _, name := range names {
+		body = dropMember(body, name)
+	}
+	return body
+}
+
 // dropMember removes EVERY member of an object with the given name,
 // with one separator each. Every occurrence goes: jsonMember resolves
 // last-wins, so dropping only the first duplicate would leave the
