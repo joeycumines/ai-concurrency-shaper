@@ -523,6 +523,8 @@ services:
       - "-transcode-route"
       - "interactions@/v1beta/interactions=chat-completions@/v1/chat/completions"
       - "--provider=chat-gemini-openai-compat"
+      - "-transcode-chat-reasoning-replay"
+      - "google_extra_content"
       - "-upstream"
       - "http://upstream:18080/p/chat-gemini-openai-compat"
       - "-prefix"

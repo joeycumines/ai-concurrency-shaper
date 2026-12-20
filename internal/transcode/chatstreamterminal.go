@@ -189,6 +189,17 @@ func (s *chatResponsesStreamState) finish(
 		}
 	}
 
+	// Carriers sealed at finish_reason close their items immediately, so they
+	// follow every open item's closure and precede the terminal envelope. Their
+	// events are built here so sequence numbers stay strictly increasing.
+	for _, held := range s.heldCarriers {
+		events = append(events,
+			s.builder.OutputItemAdded(held.outputIndex, held.item),
+			s.builder.OutputItemDone(held.outputIndex, held.item),
+		)
+	}
+	s.heldCarriers = nil
+
 	return events, nil
 }
 

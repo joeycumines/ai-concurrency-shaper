@@ -74,6 +74,14 @@ func streamHasErrorEvent(dialect clientDialect, body []byte) bool {
 	return false
 }
 
+// dumpUpstreamRequests logs every recorded upstream request, for triage.
+func dumpUpstreamRequests(t *testing.T, profile string) {
+	t.Helper()
+	for i, request := range simRequests(t, profile) {
+		t.Logf("upstream request %d (verdict %s %s): %s", i+1, request.Verdict, request.Rejection, truncate(request.body(t), 3000))
+	}
+}
+
 // testS2ToolLoop drives a two-step tool loop: the simulator emits a tool call,
 // the client returns the result, and the call/result identity must survive to
 // the upstream.
@@ -90,7 +98,9 @@ func testS2ToolLoop(t *testing.T, cell matrixCell, profile string, stream bool) 
 
 	res, turn, err := runTurn(t, cell, profile, conv, "What is the weather in Tokyo?", opts)
 	if res.Status != 200 || err != nil {
-		checkOutcome(t, stepKey(key, "t1"), expectStep(S2, cell, profile, "t1", stream), res, turn, err)
+		if !checkOutcome(t, stepKey(key, "t1"), expectStep(S2, cell, profile, "t1", stream), res, turn, err) {
+			dumpUpstreamRequests(t, profile)
+		}
 		assertNoEnvelopeLeak(t, profile)
 		return
 	}
@@ -120,9 +130,13 @@ func testS2ToolLoop(t *testing.T, cell matrixCell, profile string, stream bool) 
 				identitySurvived = strings.Contains(second, weatherToolName)
 			}
 		}
-		checkOutcome(t, stepKey(key, "t2"), expectStep(S2, cell, profile, "t2", stream), res, turn, err, identitySurvived)
+		if !checkOutcome(t, stepKey(key, "t2"), expectStep(S2, cell, profile, "t2", stream), res, turn, err, identitySurvived) {
+			dumpUpstreamRequests(t, profile)
+		}
 	} else {
-		checkOutcome(t, stepKey(key, "t2"), expectStep(S2, cell, profile, "t2", stream), res, turn, err)
+		if !checkOutcome(t, stepKey(key, "t2"), expectStep(S2, cell, profile, "t2", stream), res, turn, err) {
+			dumpUpstreamRequests(t, profile)
+		}
 	}
 	assertNoEnvelopeLeak(t, profile)
 }
@@ -186,9 +200,7 @@ func testS3ReasoningReplay(t *testing.T, cell matrixCell, profile string, stream
 	for turnIndex := 2; turnIndex <= 3; turnIndex++ {
 		res, turn, err = runTurn(t, cell, profile, conv, fmt.Sprintf("Reason about step %d.", turnIndex), opts)
 		if !checkOutcome(t, stepKey(key, fmt.Sprintf("t%d", turnIndex)), expectStep(S3, cell, profile, fmt.Sprintf("t%d", turnIndex), stream), res, turn, err) {
-			for i, request := range simRequests(t, profile) {
-				t.Logf("upstream request %d (verdict %s %s): %s", i+1, request.Verdict, request.Rejection, truncate(request.body(t), 3000))
-			}
+			dumpUpstreamRequests(t, profile)
 		}
 		if res.Status != 200 || err != nil {
 			break

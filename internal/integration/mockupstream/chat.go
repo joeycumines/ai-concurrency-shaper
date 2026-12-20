@@ -212,7 +212,10 @@ func handleChat(ex *exchange, b chatBehavior) {
 				}
 			}
 		case "deepseek":
-			if message.Role == "assistant" && len(message.ToolCalls) > 0 {
+			// A thinking-mode upstream requires the reasoning it issued back on
+			// the next turn; a scripted turn that issued none has nothing to
+			// return, so the requirement applies only once reasoning existed.
+			if message.Role == "assistant" && len(message.ToolCalls) > 0 && ex.profile.hasIssuedReasoning() {
 				if message.ReasoningContent == nil || *message.ReasoningContent == "" {
 					ex.reject(http.StatusBadRequest, "missing reasoning_content on a tool-call turn", chatError(
 						"The reasoning_content in the thinking mode must be passed back to the API.",

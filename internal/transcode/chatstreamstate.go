@@ -89,6 +89,11 @@ type chatResponsesStreamState struct {
 	heldContent      []*ChatStreamDelta
 	heldBytes        int
 	heldContentNoted bool
+	// heldCarriers are sealed reasoning items whose events must follow the
+	// terminal's item closures: a carrier emitted while a tool-use block is
+	// still open would fail the downstream stream lifecycle. Their events are
+	// built at release so sequence numbers stay strictly increasing.
+	heldCarriers []heldCarrier
 
 	// toolIndexNoted and chunkObjectNoted gate the absorbed-defect notes to
 	// exactly once per stream.
@@ -378,4 +383,10 @@ func (s *chatResponsesStreamState) Convert(
 func (s *chatResponsesStreamState) isReasoningItem(item *openResponsesItem) bool {
 	_, ok := item.item.(*ResponsesReasoningOutputItem)
 	return ok
+}
+
+// heldCarrier is one sealed reasoning item awaiting its stream events.
+type heldCarrier struct {
+	outputIndex int64
+	item        ResponsesOutputItem
 }

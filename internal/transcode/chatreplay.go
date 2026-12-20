@@ -438,10 +438,7 @@ func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent
 		outputIndex := s.itemIndex
 		s.itemIndex++
 		s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, openPartIndex: -1, item: item})
-		events = append(events,
-			s.builder.OutputItemAdded(outputIndex, item),
-			s.builder.OutputItemDone(outputIndex, item),
-		)
+		s.heldCarriers = append(s.heldCarriers, heldCarrier{outputIndex: outputIndex, item: item})
 		return nil
 	}
 	if s.extraMessage != "" {

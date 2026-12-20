@@ -364,6 +364,14 @@ func (p *profileState) previousAPIKey() string {
 	return p.conv.apiKey
 }
 
+// hasIssuedReasoning reports whether this profile ever issued reasoning text,
+// which is what a thinking-mode client is required to pass back.
+func (p *profileState) hasIssuedReasoning() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.conv.chatReasoning) > 0
+}
+
 func (p *profileState) recordReasoningIssued(text string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
