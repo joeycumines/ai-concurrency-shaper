@@ -479,6 +479,7 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 		start     json.RawMessage
 		typ       string
 		text      strings.Builder
+		arguments strings.Builder
 		signature string
 	}
 	steps := make(map[int]*streamStep)
@@ -494,6 +495,7 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 			Delta     struct {
 				Type      string  `json:"type"`
 				Text      *string `json:"text"`
+				Arguments *string `json:"arguments"`
 				Signature *string `json:"signature"`
 				Content   *struct {
 					Type string  `json:"type"`
@@ -532,6 +534,9 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 			if payload.Delta.Content != nil && payload.Delta.Content.Text != nil {
 				step.text.WriteString(*payload.Delta.Content.Text)
 			}
+			if payload.Delta.Arguments != nil {
+				step.arguments.WriteString(*payload.Delta.Arguments)
+			}
 			if payload.Delta.Signature != nil {
 				step.signature = *payload.Delta.Signature
 			}
@@ -565,6 +570,21 @@ func consumeInteractionsStream(events []sseEvent) (turnResult, error) {
 				raw += `,"signature":` + strconvQuote(step.signature)
 			}
 			raws = append(raws, json.RawMessage(raw+`}`))
+		case "function_call":
+			// The step start carries an empty arguments object; the fragments
+			// arrive as arguments_delta events, exactly as a client assembles them.
+			var start map[string]json.RawMessage
+			if err := json.Unmarshal(step.start, &start); err != nil {
+				return turnResult{}, fmt.Errorf("decode Interactions call step: %w", err)
+			}
+			if arguments := step.arguments.String(); arguments != "" {
+				start["arguments"] = json.RawMessage(arguments)
+			}
+			rebuilt, err := json.Marshal(start)
+			if err != nil {
+				return turnResult{}, err
+			}
+			raws = append(raws, rebuilt)
 		default:
 			raws = append(raws, step.start)
 		}

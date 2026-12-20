@@ -159,9 +159,6 @@ var expectationOverrides = map[expectationKey]outcome{
 	// before the commit.
 	{scenario: S5, cell: "interactions->messages", profile: "anthropic-fable-strict@main", stream: true}:         {status: 400},
 	{scenario: S5, cell: "interactions->responses", profile: "responses-openai-gpt62-strict@main", stream: true}: {status: 400},
-	// The Gemini-compat upstream binds its call signature to the call identity,
-	// and this client direction re-renders it differently on replay.
-	{scenario: S2, cell: "interactions->chat", profile: "chat-gemini-openai-compat@t2", stream: true}: {status: 400},
 }
 
 // scenarioDefaults is each scenario's default expected outcome.
