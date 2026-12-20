@@ -10,6 +10,7 @@
 include:
   - integration/shaper-compose-include.yaml
   - integration/upstream-sim-compose-include.yaml
+  - integration/agent-harness-compose-include.yaml
 
 volumes:
   certs:
@@ -130,6 +131,8 @@ services:
       - "messages@/v1/messages=responses@/v1/responses"
       - "-native-route"
       - "responses@/alpha/search"
+      - "-native-route"
+      - "responses@/responses"
       - "--provider=codex-ws"
       - "-upstream"
       - "https://upstream:18443/p/codex-subscription"
@@ -295,17 +298,33 @@ services:
       oauth-seed:
         condition: service_completed_successfully
 
+  # The real Codex CLI, driven over SSH, proves a subscription mount with an
+  # actual agent client.
+  codex:
+    build:
+      context: .
+      dockerfile: integration/agent-harness.dockerfile
+      target: codex
+    volumes:
+      - ssh-auth:/run/ssh-auth:ro
+    depends_on:
+      ssh-init:
+        condition: service_completed_successfully
+
   main:
     build:
       context: .
       dockerfile: internal/integration/chatgpt-subscription/Dockerfile
     volumes:
       - credentials:/credentials
+      - ssh-auth:/run/ssh-auth:ro
     depends_on:
       shaper:
         condition: service_started
       upstream:
         condition: service_started
+      ssh-init:
+        condition: service_completed_successfully
 
 networks:
   default:

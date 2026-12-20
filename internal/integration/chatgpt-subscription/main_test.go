@@ -83,7 +83,7 @@ func TestMain(m *testing.M) {
 		log.Println("integration tests disabled; run via Docker Compose (see integration/README.md)")
 		os.Exit(0)
 	}
-	if err := runHarnessctl("wait", "-metrics", "http://shaper:9090/metrics", "-http", controlURL+"/control/healthz", "-timeout", "120s"); err != nil {
+	if err := runHarnessctl("wait", "-metrics", "http://shaper:9090/metrics", "-http", controlURL+"/control/healthz", "-ssh", "codex", "-timeout", "180s"); err != nil {
 		log.Fatalf("wait for dependencies: %v", err)
 	}
 	os.Exit(m.Run())
@@ -110,6 +110,24 @@ func harnessctl(t *testing.T, args ...string) []byte {
 		t.Fatalf("harnessctl %v: %v (stderr %q)", args, err, stderr.String())
 	}
 	return stdout.Bytes()
+}
+
+// sshResult is one command run inside an agent container.
+type sshResult struct {
+	ExitCode int    `json:"exitCode"`
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
+}
+
+// sshRun executes a command in an agent container over SSH.
+func sshRun(t *testing.T, service, command string, timeout time.Duration) sshResult {
+	t.Helper()
+	var out sshResult
+	raw := harnessctl(t, "ssh", "-target", service, "-cmd", command, "-timeout", timeout.String())
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("ssh result: %v: %s", err, raw)
+	}
+	return out
 }
 
 // simRequest mirrors the simulator's recorded request.
@@ -672,6 +690,28 @@ func TestSubscriptionCredentialRotationEvictsSocket(t *testing.T) {
 	}
 	if len(oauthRequests(t)) != 1 {
 		t.Errorf("%d refresh requests, want exactly one", len(oauthRequests(t)))
+	}
+}
+
+// TestSubscriptionCodexCLI drives the real Codex CLI through a subscription
+// mount: the CLI's own Responses request reaches the Codex backend, which
+// accepts it.
+func TestSubscriptionCodexCLI(t *testing.T) {
+	resetSuite(t)
+	command := `cd /workspace && OPENAI_API_KEY=test-key codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox ` +
+		`-c model_providers.shaper.base_url="http://shaper:8080/codex-sse" -m model-codex-sse "Say hello"`
+	result := sshRun(t, "codex", command, 3*time.Minute)
+	if result.ExitCode != 0 {
+		t.Fatalf("codex exited %d: stdout %q stderr %q", result.ExitCode, result.Stdout, result.Stderr)
+	}
+	requests := codexRequests(t)
+	if len(requests) == 0 {
+		t.Fatal("the Codex CLI never reached the subscription backend")
+	}
+	for _, request := range requests {
+		if request.Verdict == "rejected" {
+			t.Fatalf("the backend rejected the CLI request: %s", request.Rejection)
+		}
 	}
 }
 

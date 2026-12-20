@@ -20,7 +20,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 FROM alpine:3.25
 
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates openssh-client
 
 COPY --from=build /out/integration.test /usr/local/bin/integration.test
 COPY --from=build /out/harnessctl /usr/local/bin/harnessctl
