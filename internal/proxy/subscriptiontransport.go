@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,9 @@ const socketLimit = 16 << 20
 type subscriptionTransport struct {
 	inner    http.RoundTripper
 	mu       sync.Mutex
+	idle     map[auth.SubscriptionRouting]*idleSocket
 	turns    map[auth.SubscriptionRouting]turnAffinity
+	latest   map[string]string
 	cooldown time.Time
 }
 
@@ -74,6 +77,7 @@ func (t *subscriptionTransport) RoundTrip(req *http.Request) (*http.Response, er
 		}
 	}
 	applyState()
+	t.evictRevision(key)
 	t.mu.Lock()
 	ready := !time.Now().Before(t.cooldown)
 	t.mu.Unlock()
@@ -115,8 +119,16 @@ func (t *subscriptionTransport) socket(req *http.Request, key auth.SubscriptionR
 		return nil, nil
 	}
 	frame["type"] = json.RawMessage(`"response.create"`)
-	frame["generate"] = json.RawMessage("false")
 	delete(frame, "stream")
+	history, inputs := socketInputs(req.URL.String(), frame)
+	if idle := t.takeSocket(key); idle != nil {
+		count := len(idle.history.items)
+		if len(inputs) > count && history.endpoint == idle.history.endpoint && history.settings == idle.history.settings && slices.Equal(history.items[:count], idle.history.items) {
+			return t.generate(req, key, idle.conn, frame, history, idle.id, inputs[count:])
+		}
+		_ = idle.conn.CloseNow() // Request diverged from the acknowledged history.
+	}
+	frame["generate"] = json.RawMessage("false")
 	warm, err := json.Marshal(frame)
 	if err != nil || len(warm) > socketLimit {
 		return nil, nil
@@ -162,24 +174,8 @@ func (t *subscriptionTransport) socket(req *http.Request, key auth.SubscriptionR
 			if event.Response.ID == "" {
 				return nil, nil
 			}
-			id, err := json.Marshal(event.Response.ID)
-			if err != nil {
-				return nil, err
-			}
-			frame["previous_response_id"] = id
-			frame["input"] = json.RawMessage("[]")
-			delete(frame, "generate")
-			payload, err := json.Marshal(frame)
-			if err != nil || len(payload) > socketLimit {
-				return nil, nil
-			}
-			// Once the write begins even a write error can mean the server started work.
-			if err := conn.Write(req.Context(), websocket.MessageText, payload); err != nil {
-				return nil, socketWriteError{err}
-			}
 			owned = false
-			stream := &socketStream{ctx: req.Context(), conn: conn, metadata: func(state string) { t.affinity(key, state) }}
-			return &http.Response{Request: req, StatusCode: 200, Status: "200 OK", Header: http.Header{"Content-Type": {"text/event-stream"}}, ContentLength: -1, Body: stream}, nil
+			return t.generate(req, key, conn, frame, history, event.Response.ID, []json.RawMessage{})
 		case "error", "response.failed", "response.incomplete":
 			status := event.Status
 			if status < 400 || status > 599 {
@@ -195,11 +191,14 @@ type socketWriteError struct{ error }
 func (socketWriteError) IsNonRetryable() bool { return true }
 
 type socketEvent struct {
-	Type     string `json:"type"`
-	State    string `json:"x-codex-turn-state"`
-	Status   int    `json:"status"`
+	Type     string          `json:"type"`
+	State    string          `json:"x-codex-turn-state"`
+	Status   int             `json:"status"`
+	Index    *int            `json:"output_index"`
+	Item     json.RawMessage `json:"item"`
 	Response struct {
-		ID string `json:"id"`
+		ID     string            `json:"id"`
+		Output []json.RawMessage `json:"output"`
 	} `json:"response"`
 }
 
@@ -216,11 +215,54 @@ func readSocketEvent(ctx context.Context, conn *websocket.Conn) (socketEvent, []
 }
 
 type socketStream struct {
-	ctx      context.Context
-	conn     *websocket.Conn
-	metadata func(string)
-	pending  bytes.Buffer
-	terminal bool
+	ctx       context.Context
+	conn      *websocket.Conn
+	metadata  func(string)
+	pending   bytes.Buffer
+	terminal  bool
+	reuse     func(string, []json.RawMessage) bool
+	once      sync.Once
+	items     map[int]json.RawMessage
+	itemBytes int
+	invalid   bool
+}
+
+// Record an authoritative output_item.done snapshot so a terminal response that
+// omits its output can still be acknowledged, mirroring subscriptionFrameState.
+func (s *socketStream) recordItem(event socketEvent) bool {
+	if event.Index == nil || *event.Index < 0 || *event.Index >= 4096 || len(event.Item) == 0 {
+		return false
+	}
+	if _, exists := s.items[*event.Index]; exists {
+		return false
+	}
+	if s.itemBytes += len(event.Item); s.itemBytes > 32<<20 {
+		return false
+	}
+	if s.items == nil {
+		s.items = make(map[int]json.RawMessage)
+	}
+	s.items[*event.Index] = event.Item
+	return true
+}
+
+// completedOutput resolves the output a client will acknowledge: the terminal's
+// own list, else fully completed contiguous snapshots. Never a partial item.
+func (s *socketStream) completedOutput(event socketEvent) ([]json.RawMessage, bool) {
+	if len(event.Response.Output) != 0 {
+		return event.Response.Output, true
+	}
+	if s.invalid || len(s.items) == 0 {
+		return nil, false
+	}
+	output := make([]json.RawMessage, len(s.items))
+	for index, item := range s.items {
+		if index >= len(output) {
+			return nil, false
+		}
+		output[index] = item
+	}
+	return output, true
 }
 
 func (s *socketStream) Read(p []byte) (int, error) {
@@ -239,12 +281,28 @@ func (s *socketStream) Read(p []byte) (int, error) {
 		s.terminal = true
 	case "codex.response.metadata":
 		s.metadata(event.State)
+	case "response.output_item.done":
+		if !s.recordItem(event) {
+			s.invalid = true // A duplicate, gap or over-bound snapshot cannot be trusted.
+		}
 	}
 	s.pending.WriteString("event: " + event.Type + "\ndata: ")
 	if err := json.Compact(&s.pending, raw); err != nil {
 		return 0, err
 	}
 	s.pending.WriteString("\n\n")
+	if event.Type == "response.completed" && s.reuse != nil && s.ctx.Err() == nil {
+		output, ok := s.completedOutput(event)
+		s.once.Do(func() {
+			if !ok || !s.reuse(event.Response.ID, output) {
+				_ = s.conn.CloseNow()
+			}
+		})
+	}
 	return s.pending.Read(p)
 }
-func (s *socketStream) Close() error { return s.conn.CloseNow() }
+func (s *socketStream) Close() error {
+	var err error
+	s.once.Do(func() { err = s.conn.CloseNow() })
+	return err
+}
