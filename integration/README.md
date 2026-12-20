@@ -98,7 +98,7 @@ Every automated suite talks to one adversarial upstream simulator instead of a p
 
 ## Test Driver (`internal/integration/harnessctl`)
 
-`harnessctl` is a `package main` helper copied into every suite's `main` image (strict `deadcode` treats each `main` as a root, so shared integration code never needs `.deadcodeignore` entries). Subcommands: `wait` (metrics/HTTP/SSH readiness), `ssh` (headless run), `pty` (interactive SSH session on a real local PTY, scripted with send/expect/ctrl-c/sim-wait/sim-release/sleep steps and ANSI-stripped transcript output), `scrape` (one Prometheus family as JSON), `promql` (query a real Prometheus), `sim` (the simulator control API), and `signal` (send `SIGHUP`/`SIGTERM`/`SIGINT` to a named process by scanning `/proc`, used with a `pid: "service:shaper"` join).
+`harnessctl` is a `package main` helper copied into every suite's `main` image (strict `deadcode` treats each `main` as a root, so shared integration code never needs `.deadcodeignore` entries). Subcommands: `wait` (metrics/HTTP/SSH readiness), `ssh` (headless run), `pty` (interactive SSH session on a real local PTY, scripted with send/expect/ctrl-c/sim-wait/sim-release/sleep steps and ANSI-stripped transcript output), `scrape` (one Prometheus family as JSON), `promql` (query a real Prometheus), `sim` (the simulator control API, including OAuth grant seeding), `signal` (send `SIGHUP`/`SIGTERM`/`SIGINT` to a named process by scanning `/proc`, used with a `pid: "service:shaper"` join), `keygen` (one fresh envelope key line, used as an `exec:` helper), `tlscert` (a fresh CA and SAN certificate at run time, so no private key is committed), and `authfile` (a subscription credential document preserving unknown members).
 
 ## Implementation Conventions
 
