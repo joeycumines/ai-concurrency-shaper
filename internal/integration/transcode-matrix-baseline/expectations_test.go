@@ -52,9 +52,14 @@ func cellKey(cell matrixCell) string {
 // scenario default. It is filled from observed runs and reviewed cell by cell;
 // later milestones flip exactly the cells their product change fixes.
 var expectationOverrides = map[expectationKey]outcome{
-	{scenario: S5, cell: "messages->messages", profile: "anthropic-fable-strict@main", stream: true}:             {status: 400},
-	{scenario: S3, cell: "messages->responses", profile: "responses-openai-gpt62-strict@t2", stream: false}:      {status: 200, errorEvent: false, identityLost: false},
-	{scenario: S5, cell: "messages->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:     {status: 400},
+	{scenario: S5, cell: "messages->messages", profile: "anthropic-fable-strict@main", stream: true}:         {status: 400},
+	{scenario: S3, cell: "messages->responses", profile: "responses-openai-gpt62-strict@t2", stream: false}:  {status: 200, errorEvent: false, identityLost: false},
+	{scenario: S5, cell: "messages->responses", profile: "responses-openai-gpt62-strict@main", stream: true}: {status: 400},
+	// The stateless Azure profile refuses replayed item ids, and once the
+	// omit policy strips them it binds its encrypted reasoning to the
+	// missing id. Keeping the id is refused too, so the cell cannot pass
+	// under the simulator model: pinned until vendor evidence settles
+	// which of the two rules is over-strict.
 	{scenario: S3, cell: "messages->responses", profile: "responses-azure-stateless@t2", stream: false}:          {status: 400},
 	{scenario: S3, cell: "messages->responses", profile: "responses-azure-stateless@t2", stream: true}:           {status: 400},
 	{scenario: S5, cell: "messages->responses", profile: "responses-azure-stateless@main", stream: true}:         {status: 400},
