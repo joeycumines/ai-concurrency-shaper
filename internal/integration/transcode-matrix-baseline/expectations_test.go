@@ -141,14 +141,15 @@ var expectationOverrides = map[expectationKey]outcome{
 	// The tampered carrier is refused before the commit: a pre-commit 400
 	// rather than the pinned post-commit dialect error.
 	{scenario: S5, cell: "gemini->messages", profile: "anthropic-fable-strict@main", stream: true}: {status: 400},
-	// The streamed reasoning item reaches the strict upstream without its
-	// paired item: the streaming restore does not yet re-apply paired ids.
 	// Newly pinned from an observed run: the strict upstream refused the
 	// replayed thinking block ("bound to a different conversation") after the
 	// older thinking run was pruned, which changes the prefix its signature
 	// binds. The pin records the status only, so it cannot by itself
 	// distinguish an upstream refusal from a proxy-generated 400, though the
-	// observed body was the upstream's own error.
+	// observed body was the upstream's own error. The gap is unrepairable under
+	// the default prune-prefix policy - pruning breaks the binding while
+	// keeping the run breaks the upstream's unbroken-run rule - so the cell
+	// stays pinned until the vendor question is settled.
 	// With the extra-content replay mode enabled the tampered carrier is
 	// verified at request conversion, so the refusal is a pre-commit 400
 	// instead of the pinned post-commit dialect error terminal.
