@@ -20,7 +20,16 @@ import (
 // redisProtoError is a server error reply ("-ERR ...").
 type redisProtoError string
 
-func (e redisProtoError) Error() string { return "redis: " + string(e) }
+func (e redisProtoError) Error() string {
+	// Redis errors are remote text and may echo an authentication argument.
+	code, _, _ := strings.Cut(string(e), " ")
+	switch code {
+	case "ERR", "NOAUTH", "WRONGPASS", "NOPERM", "BUSY", "LOADING", "READONLY", "OOM", "MOVED", "ASK":
+		return "redis: " + code
+	default:
+		return "redis: server rejected command"
+	}
+}
 
 // RedisReferenceConfig configures one Redis-backed reference store.
 type RedisReferenceConfig struct {
@@ -77,7 +86,7 @@ func NewRedisReferenceStore(ctx context.Context, cfg RedisReferenceConfig) (*Red
 	}
 	if text, _ := reply.(string); text != "PONG" {
 		_ = store.Close()
-		return nil, fmt.Errorf("redis reference store: unexpected PING reply %v", reply)
+		return nil, errors.New("redis reference store: unexpected PING reply")
 	}
 	return store, nil
 }
@@ -105,14 +114,14 @@ func (s *RedisReferenceStore) dial(ctx context.Context) (net.Conn, error) {
 		if s.cfg.User != "" {
 			args = []string{"AUTH", s.cfg.User, s.cfg.Password}
 		}
-		if _, err := redisRoundTrip(conn, reader, deadline(ctx, s.cfg.Timeout), args...); err != nil {
+		if _, _, err := redisRoundTrip(ctx, conn, reader, args...); err != nil {
 			conn.Close()
 			s.reportDialError(err)
 			return nil, fmt.Errorf("AUTH: %w", err)
 		}
 	}
 	if s.cfg.DB != 0 {
-		if _, err := redisRoundTrip(conn, reader, deadline(ctx, s.cfg.Timeout), "SELECT", strconv.Itoa(s.cfg.DB)); err != nil {
+		if _, _, err := redisRoundTrip(ctx, conn, reader, "SELECT", strconv.Itoa(s.cfg.DB)); err != nil {
 			conn.Close()
 			s.reportDialError(err)
 			return nil, fmt.Errorf("SELECT %d: %w", s.cfg.DB, err)
@@ -126,17 +135,6 @@ func (s *RedisReferenceStore) reportDialError(err error) {
 	if s.cfg.OnDialError != nil {
 		s.cfg.OnDialError(err)
 	}
-}
-
-// deadline is the earlier of the context deadline and the per-op timeout.
-func deadline(ctx context.Context, timeout time.Duration) time.Time {
-	limit := time.Now().Add(timeout)
-	if ctx != nil {
-		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(limit) {
-			return ctxDeadline
-		}
-	}
-	return limit
 }
 
 // acquire takes a pooled connection or dials a fresh one.
@@ -195,18 +193,28 @@ func staleError(err error) bool {
 // do runs one command, retrying once on a fresh connection when a POOLED one
 // turns out to be stale before any reply byte arrived.
 func (s *RedisReferenceStore) do(ctx context.Context, args ...string) (any, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	defer cancel()
 	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		conn, pooled, err := s.acquire(ctx)
 		if err != nil {
 			return nil, err
 		}
-		reply, err := redisRoundTrip(conn, bufio.NewReader(conn), deadline(ctx, s.cfg.Timeout), args...)
+		reply, beforeReply, err := redisRoundTrip(ctx, conn, bufio.NewReader(conn), args...)
 		if err == nil {
 			s.release(conn)
 			return reply, nil
 		}
 		s.discard(conn)
-		if pooled && attempt == 0 && staleError(err) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// EVAL may have deleted a record before the connection failed; a
+		// second call cannot distinguish this from an unauthorized miss.
+		if pooled && attempt == 0 && beforeReply && args[0] != "EVAL" && staleError(err) {
 			continue
 		}
 		return nil, err
@@ -276,9 +284,26 @@ func (s *RedisReferenceStore) Close() error {
 }
 
 // redisRoundTrip writes one command and reads its reply.
-func redisRoundTrip(conn net.Conn, reader *bufio.Reader, deadline time.Time, args ...string) (any, error) {
-	if err := conn.SetDeadline(deadline); err != nil {
-		return nil, err
+func redisRoundTrip(ctx context.Context, conn net.Conn, reader *bufio.Reader, args ...string) (reply any, beforeReply bool, err error) {
+	limit, _ := ctx.Deadline()
+	if err := conn.SetDeadline(limit); err != nil {
+		return nil, true, err
+	}
+	// Cancellation must interrupt a blocked read/write even before the
+	// timeout expires. Join the callback before the caller can pool this
+	// connection and let another command set its deadline.
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+		close(done)
+	})
+	defer func() {
+		if !stop() {
+			<-done
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, true, err
 	}
 	var command strings.Builder
 	fmt.Fprintf(&command, "*%d\r\n", len(args))
@@ -286,9 +311,13 @@ func redisRoundTrip(conn net.Conn, reader *bufio.Reader, deadline time.Time, arg
 		fmt.Fprintf(&command, "$%d\r\n%s\r\n", len(arg), arg)
 	}
 	if _, err := io.WriteString(conn, command.String()); err != nil {
-		return nil, err
+		return nil, true, err
 	}
-	return readRESP(reader)
+	if _, err := reader.Peek(1); err != nil {
+		return nil, true, err
+	}
+	reply, err = readRESP(reader)
+	return reply, false, err
 }
 
 // Bounds on server-supplied reply shapes: a compromised or corrupt store
@@ -301,18 +330,28 @@ const (
 
 // readRESP parses one RESP2/RESP3 reply.
 func readRESP(reader *bufio.Reader) (any, error) {
-	return readRESPDepth(reader, 0)
+	budget, items := maxRESPBulkBytes, maxRESPArrayLen*2
+	return readRESPDepth(reader, 0, &budget, &items)
 }
 
 // readRESPDepth parses one reply at the given nesting depth.
-func readRESPDepth(reader *bufio.Reader, depth int) (any, error) {
+func readRESPDepth(reader *bufio.Reader, depth int, budget, items *int) (any, error) {
+	(*items)--
+	if *items < 0 {
+		return nil, errors.New("redis: reply exceeds item budget")
+	}
 	if depth > maxRESPDepth {
 		return nil, errors.New("redis: reply nested too deeply")
 	}
-	line, err := reader.ReadString('\n')
+	lineBytes, err := reader.ReadSlice('\n')
 	if err != nil {
 		return nil, err
 	}
+	*budget -= len(lineBytes)
+	if *budget < 0 {
+		return nil, errors.New("redis: reply exceeds byte budget")
+	}
+	line := string(lineBytes)
 	if len(line) < 3 || !strings.HasSuffix(line, "\r\n") {
 		return nil, errors.New("redis: malformed reply line")
 	}
@@ -325,18 +364,25 @@ func readRESPDepth(reader *bufio.Reader, depth int) (any, error) {
 	case ':':
 		return strconv.ParseInt(payload, 10, 64)
 	case '_':
+		if payload != "" {
+			return nil, errors.New("redis: malformed null")
+		}
 		return nil, nil
 	case '$':
 		length, err := strconv.Atoi(payload)
 		if err != nil {
 			return nil, errors.New("redis: malformed bulk length")
 		}
-		if length < 0 {
+		if length == -1 {
 			return nil, nil
 		}
-		if length > maxRESPBulkBytes {
+		if length < 0 {
+			return nil, errors.New("redis: malformed bulk length")
+		}
+		if length > maxRESPBulkBytes || length+2 > *budget {
 			return nil, errors.New("redis: bulk reply too large")
 		}
+		*budget -= length + 2
 		buf := make([]byte, length+2)
 		if _, err := io.ReadFull(reader, buf); err != nil {
 			return nil, err
@@ -350,15 +396,18 @@ func readRESPDepth(reader *bufio.Reader, depth int) (any, error) {
 		if err != nil {
 			return nil, errors.New("redis: malformed array length")
 		}
-		if count < 0 {
+		if count == -1 {
 			return nil, nil
+		}
+		if count < 0 {
+			return nil, errors.New("redis: malformed array length")
 		}
 		if count > maxRESPArrayLen {
 			return nil, errors.New("redis: array reply too long")
 		}
 		values := make([]any, 0, count)
 		for range count {
-			value, err := readRESPDepth(reader, depth+1)
+			value, err := readRESPDepth(reader, depth+1, budget, items)
 			if err != nil {
 				return nil, err
 			}

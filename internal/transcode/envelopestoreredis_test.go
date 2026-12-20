@@ -7,6 +7,7 @@ package transcode
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"slices"
@@ -21,11 +22,13 @@ import (
 type fakeRedis struct {
 	listener net.Listener
 
-	mu           sync.Mutex
-	data         map[string]fakeRedisValue
-	authCommands [][]string
-	closeOn      int // close the connection before replying to this many more commands
-	down         bool
+	mu            sync.Mutex
+	data          map[string]fakeRedisValue
+	authCommands  [][]string
+	dropEvalReply bool
+	evalCalls     int
+	closeOn       int // close the connection before replying to this many more commands
+	down          bool
 }
 
 type fakeRedisValue struct {
@@ -84,6 +87,10 @@ func (f *fakeRedis) handleConn(conn net.Conn) {
 			return
 		}
 		out, closeNow := f.handleLocked(args)
+		if args[0] == "EVAL" && f.dropEvalReply {
+			closeNow = true
+			f.dropEvalReply = false
+		}
 		f.mu.Unlock()
 		if closeNow {
 			return
@@ -127,6 +134,7 @@ func (f *fakeRedis) handleLocked(args []string) ([]byte, bool) {
 		}
 		return []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(value.value), value.value)), false
 	case "EVAL":
+		f.evalCalls++
 		// EVAL script 1 key expected
 		key, expected := args[3], args[4]
 		value, ok := f.data[key]
@@ -272,5 +280,64 @@ func TestRedisReferenceStoreAuthForms(t *testing.T) {
 				t.Fatalf("AUTH commands = %v, want [%v]", sent, tc.want)
 			}
 		})
+	}
+}
+
+func TestRedisReferenceStoreDoesNotRepeatAmbiguousDelete(t *testing.T) {
+	fake := newFakeRedis(t)
+	store, err := NewRedisReferenceStore(context.Background(), RedisReferenceConfig{Addr: fake.addr(), Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	if err := store.Put(ctx, "k", []byte("value"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.dropEvalReply = true
+	fake.mu.Unlock()
+	if deleted, err := store.CompareAndDelete(ctx, "k", []byte("value")); err == nil || deleted {
+		t.Fatalf("ambiguous delete=%v, %v; want an error", deleted, err)
+	}
+	fake.mu.Lock()
+	calls := fake.evalCalls
+	fake.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("ambiguous delete was attempted %d times", calls)
+	}
+	if _, found, err := store.Get(ctx, "k"); err != nil || found {
+		t.Fatalf("record survived applied delete: %v, %v", found, err)
+	}
+}
+
+func TestRedisReferenceStoreBoundsTLSHandshake(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	store, err := NewRedisReferenceStore(ctx, RedisReferenceConfig{Addr: listener.Addr().String(), TLS: &tls.Config{ServerName: "localhost", MinVersion: tls.VersionTLS12}, Timeout: 100 * time.Millisecond})
+	if store != nil {
+		store.Close()
+	}
+	select {
+	case conn := <-accepted:
+		conn.Close()
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err == nil || time.Since(start) > time.Second {
+		t.Fatalf("stalled TLS handshake result %v after %v", err, time.Since(start))
 	}
 }

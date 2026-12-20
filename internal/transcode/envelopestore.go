@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	linkedlist "container/list"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -58,7 +59,7 @@ func ReferenceStoreKey(storeKey []byte, kid [8]byte, handle []byte) string {
 type MemoryReferenceStore struct {
 	mu        sync.Mutex
 	entries   map[string]*memoryReferenceEntry
-	order     []string
+	order     linkedlist.List
 	capacity  int
 	maxBytes  int64
 	ttl       time.Duration
@@ -71,6 +72,7 @@ type MemoryReferenceStore struct {
 type memoryReferenceEntry struct {
 	data    []byte
 	expires time.Time
+	order   *linkedlist.Element
 }
 
 // MemoryReferenceConfig bounds the in-process store. Non-positive values
@@ -120,23 +122,17 @@ func (s *MemoryReferenceStore) Put(_ context.Context, key string, value []byte, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expireLocked()
-	if existing, ok := s.entries[key]; ok {
-		s.bytes -= int64(len(existing.data))
-		clear(existing.data)
-		delete(s.entries, key)
-	}
 	if int64(len(value)) > s.maxBytes {
 		// It can never fit: refuse before evicting anything for it.
 		return errEnvelopeLimitExceeded
 	}
+	s.deleteLocked(key)
 	for len(s.entries) >= s.capacity || (len(s.entries) > 0 && s.bytes+int64(len(value)) > s.maxBytes) {
 		s.evictOldestLocked()
 	}
 	copied := append([]byte(nil), value...)
-	s.entries[key] = &memoryReferenceEntry{data: copied, expires: s.now().Add(ttl)}
-	s.order = append(s.order, key)
+	s.entries[key] = &memoryReferenceEntry{data: copied, expires: s.now().Add(ttl), order: s.order.PushBack(key)}
 	s.bytes += int64(len(copied))
-	s.compactOrderLocked()
 	return nil
 }
 
@@ -204,23 +200,7 @@ func (s *MemoryReferenceStore) Close() error {
 	for key := range s.entries {
 		s.deleteLocked(key)
 	}
-	s.order = nil
 	return nil
-}
-
-// compactOrderLocked drops order tombstones once they dominate, so the
-// insertion order stays proportional to the retained entries.
-func (s *MemoryReferenceStore) compactOrderLocked() {
-	if len(s.order) <= 2*len(s.entries)+64 {
-		return
-	}
-	live := make([]string, 0, len(s.entries))
-	for _, key := range s.order {
-		if _, ok := s.entries[key]; ok {
-			live = append(live, key)
-		}
-	}
-	s.order = live
 }
 
 // deleteLocked releases one entry and zeroizes its buffer.
@@ -229,6 +209,7 @@ func (s *MemoryReferenceStore) deleteLocked(key string) {
 	if !ok {
 		return
 	}
+	s.order.Remove(entry.order)
 	clear(entry.data)
 	s.bytes -= int64(len(entry.data))
 	delete(s.entries, key)
@@ -246,13 +227,8 @@ func (s *MemoryReferenceStore) expireLocked() {
 
 // evictOldestLocked drops the oldest live entry.
 func (s *MemoryReferenceStore) evictOldestLocked() {
-	for len(s.order) > 0 {
-		key := s.order[0]
-		s.order = s.order[1:]
-		if _, ok := s.entries[key]; ok {
-			s.deleteLocked(key)
-			s.evictions++
-			return
-		}
+	if oldest := s.order.Front(); oldest != nil {
+		s.deleteLocked(oldest.Value.(string))
+		s.evictions++
 	}
 }

@@ -245,3 +245,25 @@ func (s *MemoryReferenceStore) overwrite(t *testing.T, value []byte) {
 	}
 	t.Fatal("the store holds no entry")
 }
+
+func TestMemoryReferenceStoreReplacementRefreshesEvictionOrder(t *testing.T) {
+	store := NewMemoryReferenceStore(MemoryReferenceConfig{Capacity: 2, MaxBytes: 8})
+	ctx := context.Background()
+	for _, key := range []string{"a", "b", "a"} {
+		if err := store.Put(ctx, key, []byte(key), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Put(ctx, "a", []byte("oversized"), 0); err == nil {
+		t.Fatal("oversized replacement accepted")
+	}
+	if err := store.Put(ctx, "c", []byte("c"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if value, ok, err := store.Get(ctx, "a"); err != nil || !ok || string(value) != "a" {
+		t.Fatalf("replacement lost: %q, %v, %v", value, ok, err)
+	}
+	if _, ok, err := store.Get(ctx, "b"); err != nil || ok {
+		t.Fatalf("oldest retained: %v, %v", ok, err)
+	}
+}
