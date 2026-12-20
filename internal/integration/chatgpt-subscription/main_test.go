@@ -605,6 +605,18 @@ func TestSubscriptionGatewayInferenceCredential(t *testing.T) {
 	}
 }
 
+// TestSubscriptionMalformedWebSocketFrame proves a corrupt backend frame is a
+// classified upstream failure, never a successful completion.
+func TestSubscriptionMalformedWebSocketFrame(t *testing.T) {
+	resetSuite(t)
+	simScript(t, "codex-subscription", `{"turns":[{"malformedFrame":true}]}`)
+	status, body := post(t, "/codex-ws/v1/messages",
+		`{"model":"model-codex-ws","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`, nil)
+	if status == http.StatusOK && !strings.Contains(body, "error") {
+		t.Fatalf("a malformed frame completed successfully: %d %s", status, body)
+	}
+}
+
 // TestSubscriptionWebSocketToolLoop proves one authenticated socket serves a
 // tool loop: prewarm, then incremental frames carrying only new input.
 func TestSubscriptionWebSocketToolLoop(t *testing.T) {

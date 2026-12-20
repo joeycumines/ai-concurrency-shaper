@@ -282,6 +282,10 @@ func (ex *exchange) codexWebSocket() {
 		// A generation consumes the next scripted turn.
 		ex.turn = ex.profile.nextTurn()
 		generations++
+		if ex.turn.MalformedFrame {
+			_ = conn.Write(ctx, websocket.MessageText, []byte("this is not a json event"))
+			return
+		}
 		if generations == 1 {
 			send(`{"type":"codex.response.metadata","x-codex-turn-state":"` + ex.profile.name + `-turn-state"}`)
 		}

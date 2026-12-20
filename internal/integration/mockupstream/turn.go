@@ -40,6 +40,9 @@ type turn struct {
 	// InBandStatus scripts an SSE error frame carrying this status after the
 	// response committed, the shape the subscription backend uses.
 	InBandStatus int `json:"inBandStatus,omitempty"`
+	// MalformedFrame scripts an invalid WebSocket text frame in place of a
+	// generation reply.
+	MalformedFrame bool `json:"malformedFrame,omitempty"`
 
 	// continuationHop is runtime-only: set on the copy handed to a request
 	// that answers a Gemini CONTINUATION hop.
