@@ -570,6 +570,41 @@ func TestSubscriptionWebSocketFallback(t *testing.T) {
 	}
 }
 
+// TestSubscriptionGatewayInferenceCredential proves the enterprise-gateway
+// trust boundary: the configured inbound header replaces the stored credential,
+// the gateway's own headers are consumed, and the account identity comes only
+// from the inference token's claims.
+func TestSubscriptionGatewayInferenceCredential(t *testing.T) {
+	resetSuite(t)
+	status, body := post(t, "/codex-gateway/v1/messages",
+		`{"model":"model-codex-gateway","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`,
+		map[string]string{
+			"X-Inference-Authorization": "Bearer " + seedAccess,
+			"Authorization":             "Bearer gateway-own-token",
+			"Cookie":                    "auth-openid=gateway-session",
+			"ChatGPT-Account-ID":        "spoofed-account",
+		})
+	if status != http.StatusOK {
+		t.Fatalf("status %d body %s", status, body)
+	}
+	requests := codexRequests(t)
+	if len(requests) != 1 {
+		t.Fatalf("%d upstream requests, want 1", len(requests))
+	}
+	headers := requests[0].Headers
+	if got := headers["Authorization"]; got != "Bearer "+seedAccess {
+		t.Errorf("Authorization = %q, want the promoted inference credential", got)
+	}
+	for _, consumed := range []string{"X-Inference-Authorization", "Cookie"} {
+		if got := headers[consumed]; got != "" {
+			t.Errorf("%s was forwarded: %q", consumed, got)
+		}
+	}
+	if got := headers["Chatgpt-Account-Id"]; got != account {
+		t.Errorf("ChatGPT-Account-ID = %q, want the token's %q, never the inbound value", got, account)
+	}
+}
+
 // TestSubscriptionWebSocketToolLoop proves one authenticated socket serves a
 // tool loop: prewarm, then incremental frames carrying only new input.
 func TestSubscriptionWebSocketToolLoop(t *testing.T) {

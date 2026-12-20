@@ -255,6 +255,11 @@ func FreezeAuthPolicy(ctx context.Context, policy *AuthPolicy) (*AuthPolicy, err
 		frozen.Secret = nil
 		return &frozen, nil
 	}
+	// A gateway-managed subscription has no stored credential to resolve:
+	// the enterprise gateway supplies it on each request.
+	if source, ok := frozen.Secret.(*ChatGPTSource); ok && source.GatewayManaged() {
+		return &frozen, nil
+	}
 	secret, err := resolveSecret(ctx, frozen.Secret)
 	if err != nil {
 		return nil, err

@@ -146,6 +146,11 @@ func (s staticSecretSource) Secret(context.Context) (string, error) {
 // validated by the same eager resolution but retained, because its
 // credential is meant to rotate.
 func freezeSecretSource(ctx context.Context, source SecretSource) (SecretSource, error) {
+	// A gateway-managed subscription has no stored credential to resolve:
+	// the enterprise gateway supplies it on each request.
+	if subscription, ok := source.(*auth.ChatGPTSource); ok && subscription.GatewayManaged() {
+		return source, nil
+	}
 	secret, err := source.Secret(ctx)
 	if err != nil {
 		return nil, err
