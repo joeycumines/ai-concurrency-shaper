@@ -18,12 +18,15 @@ package tui
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/rivo/uniseg"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 )
 
 // renderDashboardContent returns the portion of the dashboard that is visible
@@ -390,8 +393,9 @@ func (m Model) dashboardLines() []string {
 	// 57-cell budget, so two metrics per row fit at viewports of 59
 	// cells or more; the packer therefore renders multiple metrics per
 	// row at standard widths and one or two per row at 40 columns.
-	// Envelope operations and refusals are shown as fleet totals: the
-	// per-provider breakdown lives in /metrics.
+	// Envelope operations and refusals are shown both as totals and, below,
+	// as the active provider's per-operation breakdown; other providers are
+	// on their own tab (or in /metrics).
 	var envelopeOps, envelopeRejects int64
 	for _, count := range m.snap.EnvelopeOperations {
 		envelopeOps += count
@@ -419,6 +423,41 @@ func (m Model) dashboardLines() []string {
 	}
 	for _, row := range packParts(summaryParts, max(m.viewportWidth()-2, 0), "  \u2502  ") {
 		lines = append(lines, "  "+row)
+	}
+	// The per-operation breakdown behind the totals above, from the closed
+	// vocabularies, so the line stays bounded.
+	if len(m.snap.EnvelopeOperations) > 0 {
+		keys := make([]metrics.EnvelopeOpKey, 0, len(m.snap.EnvelopeOperations))
+		for key := range m.snap.EnvelopeOperations {
+			keys = append(keys, key)
+		}
+		sort.Slice(keys, func(a, b int) bool {
+			if keys[a].Op != keys[b].Op {
+				return keys[a].Op < keys[b].Op
+			}
+			return keys[a].Outcome < keys[b].Outcome
+		})
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			parts = append(parts, key.Op+" "+key.Outcome+": "+formatCount(m.snap.EnvelopeOperations[key]))
+		}
+		for _, row := range packParts([]string{"Envelopes: " + strings.Join(parts, ", ")}, max(m.viewportWidth()-2, 0), "  \u2502  ") {
+			lines = append(lines, "  "+row)
+		}
+	}
+	if len(m.snap.EnvelopeRejections) > 0 {
+		reasons := make([]string, 0, len(m.snap.EnvelopeRejections))
+		for reason := range m.snap.EnvelopeRejections {
+			reasons = append(reasons, reason)
+		}
+		sort.Strings(reasons)
+		parts := make([]string, 0, len(reasons))
+		for _, reason := range reasons {
+			parts = append(parts, reason+": "+formatCount(m.snap.EnvelopeRejections[reason]))
+		}
+		for _, row := range packParts([]string{"Rejections: " + strings.Join(parts, ", ")}, max(m.viewportWidth()-2, 0), "  \u2502  ") {
+			lines = append(lines, "  "+row)
+		}
 	}
 	if quota := m.snap.SubscriptionQuota; quota.Plan != "" || quota.Primary.Known || quota.Secondary.Known || quota.Credits.Known {
 		parts := make([]string, 0, 4)

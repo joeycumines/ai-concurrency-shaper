@@ -114,6 +114,12 @@ func TestDashboardSummaryShowsEnvelopeActivity(t *testing.T) {
 	if !strings.Contains(v.Content, "Envelope rejects: 2") {
 		t.Errorf("Summary should total envelope rejections, got:\n%s", v.Content)
 	}
+	if !strings.Contains(v.Content, "Envelopes: open ok: 5, seal ok: 3") {
+		t.Errorf("Summary should break envelope operations down by op and outcome, got:\n%s", v.Content)
+	}
+	if !strings.Contains(v.Content, "Rejections: mac_mismatch: 2") {
+		t.Errorf("Summary should name rejection reasons, got:\n%s", v.Content)
+	}
 }
 
 // TestDashboardSummaryShowsSubscriptionQuota proves the Summary view surfaces
