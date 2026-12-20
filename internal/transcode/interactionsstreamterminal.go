@@ -178,7 +178,17 @@ func (s *interactionsUpstreamState) matchStep(observed, terminal geminiinteracti
 		return interactionsWireError(err)
 	}
 	if !equal {
-		return interactionsWireError(fmt.Errorf("terminal %s does not match the streamed %s step", path, observed.Type))
+		// Both documents are bounded so the diagnostic stays client-safe.
+		return interactionsWireError(fmt.Errorf("terminal %s does not match the streamed %s step: streamed %s terminal %s",
+			path, observed.Type, boundDocument(a, 400), boundDocument(b, 400)))
 	}
 	return nil
+}
+
+// boundDocument shortens a JSON document for a bounded diagnostic.
+func boundDocument(raw []byte, limit int) string {
+	if len(raw) <= limit {
+		return string(raw)
+	}
+	return string(raw[:limit]) + "..."
 }

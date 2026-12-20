@@ -413,8 +413,10 @@ func (ex *exchange) interactionsRespond(req *interactionsRequest, b interactions
 		case "model_output":
 			start.Content = nil
 		case "thought":
-			// The summary arrives through thought_summary deltas.
+			// The summary and signature arrive through deltas; the terminal
+			// resource repeats both.
 			start.Summary = nil
+			start.Signature = ""
 		}
 		emit(interactionsEvent{EventType: "step.start", Index: &index, Step: &start})
 		switch step.Type {
