@@ -26,7 +26,7 @@ func (s *simulator) serveUpstream(w http.ResponseWriter, r *http.Request) {
 		writeVendorNotFound(w, profile.protocol, rest)
 		return
 	}
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && profile.protocol != protoCodex {
 		writePlainJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
@@ -57,12 +57,19 @@ func (s *simulator) serveUpstream(w http.ResponseWriter, r *http.Request) {
 		sim:     s,
 		profile: profile,
 		index:   index,
-		turn:    profile.nextTurn(),
-		w:       w,
-		r:       r,
-		path:    rest,
-		query:   r.URL.Query(),
-		body:    body,
+		turn: func() turn {
+			// A WebSocket upgrade consumes no scripted turn: each generation
+			// frame inside the socket consumes one.
+			if profile.protocol == protoCodex && r.Method == http.MethodGet {
+				return turn{}
+			}
+			return profile.nextTurn()
+		}(),
+		w:     w,
+		r:     r,
+		path:  rest,
+		query: r.URL.Query(),
+		body:  body,
 	}
 	profile.handle(ex)
 }
@@ -100,6 +107,10 @@ func validVendorPath(profile string, protocol protoKind, path string) bool {
 		}
 		_, action, ok := splitModelAction(segment)
 		return ok && (action == "generateContent" || action == "streamGenerateContent")
+	case protoOAuth:
+		return path == "/oauth/token" || path == "/api/accounts/oauth/token"
+	case protoCodex:
+		return path == "/responses" || path == "/responses/compact" || path == "/models" || path == "/alpha/search"
 	}
 	return false
 }
@@ -217,6 +228,9 @@ func (s *simulator) serveProfileControl(w http.ResponseWriter, r *http.Request) 
 		}
 		writePlainJSON(w, http.StatusNotFound, map[string]string{"error": "no held stream"})
 	default:
+		if profile.control != nil && profile.control(profile, w, r) {
+			return
+		}
 		log.Printf("mockupstream: unknown control path %s", r.URL.Path)
 		writePlainJSON(w, http.StatusNotFound, map[string]string{"error": "unknown control endpoint"})
 	}

@@ -8,7 +8,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
-	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
 
 // Keep only fingerprints of the acknowledged history. A changed prefix,
@@ -25,8 +24,24 @@ type idleSocket struct {
 	timer   *time.Timer
 }
 
+// socketFingerprint hashes one conversation item. Upstream bookkeeping the
+// backend regenerates (item id and status) is removed first: a converted
+// client cannot echo them, and they carry no model-visible content.
 func socketFingerprint(raw []byte) ([32]byte, bool) {
-	canonical, err := transcode.CanonicalJSON(raw)
+	var members map[string]json.RawMessage
+	if json.Unmarshal(raw, &members) == nil {
+		delete(members, "id")
+		delete(members, "status")
+		if canonical, err := json.Marshal(members); err == nil {
+			return sha256.Sum256(canonical), true
+		}
+		return [32]byte{}, false
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return [32]byte{}, false
+	}
+	canonical, err := json.Marshal(value)
 	if err != nil {
 		return [32]byte{}, false
 	}

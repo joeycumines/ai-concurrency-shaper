@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"net/http"
 	"slices"
 	"sync"
 )
@@ -15,6 +16,8 @@ const (
 	protoGemini       protoKind = "gemini"
 	protoInteractions protoKind = "interactions"
 	protoChat         protoKind = "chat"
+	protoOAuth        protoKind = "oauth"
+	protoCodex        protoKind = "codex"
 )
 
 // maxRequestBody bounds one recorded upstream request. Real agent traffic
@@ -61,9 +64,12 @@ type profileState struct {
 	events   map[int]*eventRecord
 	held     map[int]*heldStream
 	conv     conversationState
+	oauth    oauthState
 
 	// handle renders this profile's upstream responses.
 	handle func(*exchange)
+	// control serves this profile's extra control endpoints.
+	control func(*profileState, http.ResponseWriter, *http.Request) bool
 }
 
 // conversationState remembers what a profile issued so replayed artifacts can
@@ -96,6 +102,7 @@ func newProfileState(name string, id byte) *profileState {
 		events: make(map[int]*eventRecord),
 		held:   make(map[int]*heldStream),
 		conv:   newConversationState(),
+		oauth:  newOAuthState(),
 	}
 }
 
@@ -125,6 +132,7 @@ func newSimulator() *simulator {
 		state := newProfileState(entry.name, byte(i+1))
 		state.handle = entry.handle
 		state.protocol = entry.protocol
+		state.control = entry.control
 		s.profiles[entry.name] = state
 	}
 	return s
@@ -145,6 +153,7 @@ func (s *simulator) reset() {
 		p.releaseHeldLocked()
 		p.held = make(map[int]*heldStream)
 		p.conv = newConversationState()
+		p.oauth = newOAuthState()
 		p.mu.Unlock()
 	}
 }

@@ -21,14 +21,18 @@ func simBase(flagValue string) string {
 }
 
 func simPost(base, path string) error {
-	resp, err := http.Post(base+path, "application/json", nil)
+	return simPostBody(base, path, nil)
+}
+
+func simPostBody(base, path string, body []byte) error {
+	resp, err := http.Post(base+path, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("POST %s: status %d: %s", path, resp.StatusCode, string(body))
+		reply, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("POST %s: status %d: %s", path, resp.StatusCode, string(reply))
 	}
 	return nil
 }
@@ -64,7 +68,7 @@ func simWaitHeld(base, profile string, timeout time.Duration) error {
 // runSim implements the `sim` subcommand.
 func runSim(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("missing sim command (want reset, script, requests, events, release, wait-held)")
+		return fmt.Errorf("missing sim command (want reset, script, requests, events, release, wait-held, oauth)")
 	}
 	sub := args[0]
 	fs := newFlagSet("sim")
@@ -118,9 +122,18 @@ func runSim(args []string) error {
 		return nil
 	case "release":
 		return simPost(base, withProfile("/control/release"))
+	case "oauth":
+		if *file == "" {
+			return fmt.Errorf("oauth requires -file")
+		}
+		data, err := os.ReadFile(*file)
+		if err != nil {
+			return err
+		}
+		return simPostBody(base, withProfile("/control/oauth"), data)
 	case "wait-held":
 		return simWaitHeld(base, *profile, *timeout)
 	default:
-		return fmt.Errorf("unknown sim command %q (want reset, script, requests, events, release, wait-held)", sub)
+		return fmt.Errorf("unknown sim command %q (want reset, script, requests, events, release, wait-held, oauth)", sub)
 	}
 }

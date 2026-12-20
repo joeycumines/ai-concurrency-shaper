@@ -405,11 +405,11 @@ func TestSubscriptionSocketCanceledTurnIsNotReused(t *testing.T) {
 	}
 	<-started
 	cancel()
-	if _, err := io.ReadAll(resp.Body); err == nil {
-		t.Fatal("canceled read parked the socket")
-	}
+	// Buffered terminal bytes may still arrive; what matters is that a
+	// canceled exchange never parks its socket.
+	_, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if _, err := sendSubscription(t, transport, server.URL, socketBody(`"hello"`, socketCall), key); err != nil {
+	if _, err := sendSubscription(t, transport, server.URL, socketBody(`"hello"`, socketCall, socketResult), key); err != nil {
 		t.Fatal(err)
 	}
 	if got := upgrades.Load(); got != 2 {

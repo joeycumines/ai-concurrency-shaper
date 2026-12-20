@@ -15,6 +15,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"log"
 	"net/http"
@@ -24,6 +25,8 @@ import (
 func main() {
 	listen := flag.String("listen", ":18080", "upstream listen address")
 	control := flag.String("control", ":18081", "control API listen address")
+	tlsCert := flag.String("tls-cert", "", "PEM certificate chain for an HTTPS upstream (requires -tls-key)")
+	tlsKey := flag.String("tls-key", "", "PEM private key for an HTTPS upstream (requires -tls-cert)")
 	flag.Parse()
 
 	sim := newSimulator()
@@ -46,8 +49,17 @@ func main() {
 		}
 	}()
 
+	serve := func() error {
+		if *tlsCert == "" && *tlsKey == "" {
+			return upstreamServer.ListenAndServe()
+		}
+		if *tlsCert == "" || *tlsKey == "" {
+			return errors.New("mockupstream: -tls-cert and -tls-key must be given together")
+		}
+		return upstreamServer.ListenAndServeTLS(*tlsCert, *tlsKey)
+	}
 	log.Printf("mockupstream upstream listening on %s (%d profiles)", *listen, len(profiles))
-	if err := upstreamServer.ListenAndServe(); err != nil {
+	if err := serve(); err != nil {
 		log.Fatalf("upstream server: %v", err)
 	}
 }

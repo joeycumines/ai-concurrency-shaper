@@ -1,11 +1,14 @@
 package main
 
+import "net/http"
+
 // profileDef is one mounted upstream personality. The order of profiles is
 // stable but carries no meaning beyond distinct signature identity bytes.
 type profileDef struct {
 	name     string
 	protocol protoKind
 	handle   func(*exchange)
+	control  func(*profileState, http.ResponseWriter, *http.Request) bool
 }
 
 // profiles is the complete mounted set. Each profile serves its vendor
@@ -27,4 +30,6 @@ var profiles = []profileDef{
 	{name: "chat-gemini-openai-compat", protocol: protoChat, handle: handleChatGeminiOpenAICompat},
 	{name: "chat-openrouter-details", protocol: protoChat, handle: handleChatOpenRouterDetails},
 	{name: "chat-strict-openai-groq", protocol: protoChat, handle: handleChatStrictOpenAIGroq},
+	{name: "codex-oauth", protocol: protoOAuth, handle: handleOAuth, control: handleOAuthControl},
+	{name: "codex-subscription", protocol: protoCodex, handle: handleCodexSubscription},
 }

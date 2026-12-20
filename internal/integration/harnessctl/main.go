@@ -18,9 +18,11 @@ commands:
   pty      -target SERVICE -script FILE [-timeout D]
   scrape   -url URL -family NAME
   promql   -url URL -query EXPR
-  sim      <reset|script|requests|events|release|wait-held> [-profile P] [-file F] [-timeout D]
+  sim      <reset|script|requests|events|release|wait-held|oauth> [-profile P] [-file F] [-timeout D]
   signal   -process NAME -sig HUP|TERM|INT
   keygen   print one fresh random envelope key line
+  tlscert  -dir DIR [-host NAME]... [-ip ADDR]... write a CA and server certificate
+  authfile -path FILE -access TOKEN [subscription credential flags]
 `
 
 func main() {
@@ -48,6 +50,10 @@ func main() {
 		err = runSignal(args)
 	case "keygen":
 		err = runKeygen(args)
+	case "tlscert":
+		err = runTLSCert(args)
+	case "authfile":
+		err = runAuthFile(args)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
