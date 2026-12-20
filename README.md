@@ -61,6 +61,19 @@ Run `ai-concurrency-shaper -h` (also inside a provider section, e.g. `--provider
 | `-auth-source-timeout` | provider | `60s` | Max run time of the `exec:` command; it is killed (with its process group) after this. Must be > 0; rejected with any other source |
 | `-auth-mode` | provider | `auto` | How the credential is attached: `auto` (derived from the upstream host), `bearer`, `x-api-key`, `api-key`, `goog-api-key`, or `header:NAME`. `none` strips client credentials without injecting anything |
 | `-auth-header` | provider | _(required by `header:` mode)_ | Custom upstream auth header name (e.g. `X-Goog-Api-Key`) |
+| `-chatgpt-profile` | provider | _(unset)_ | ChatGPT subscription authentication profile: `codex`, `codex-fedramp`, or `siwc` (see [ChatGPT subscription mounts](#chatgpt-subscription-mounts)) |
+| `-chatgpt-credentials` | provider | _(unset)_ | Explicit subscription credential JSON file (an isolated mount credential) |
+| `-chatgpt-shared-codex` | provider | `false` | Coordinate access to an explicitly configured Codex `auth.json` |
+| `-chatgpt-issuer` | provider | _(vendor default)_ | Explicit HTTPS OAuth issuer override |
+| `-chatgpt-client-id` | provider | _(vendor default)_ | Codex OAuth client ID override |
+| `-chatgpt-host-id-file` | provider | _(required by `siwc`)_ | Explicit stable SIWC host identity file |
+| `-chatgpt-account-id` | provider | _(unset)_ | Required subscription account identity, when set |
+| `-chatgpt-user-id` | provider | _(unset)_ | Required subscription user identity, when set |
+| `-chatgpt-oauth-ca` | provider | _(unset)_ | OAuth issuer CA material (`file:PATH` or `base64:DATA`) |
+| `-chatgpt-login` | provider | _(unset)_ | Perform a `pkce` or `device` subscription login, then exit |
+| `-chatgpt-callback` | provider | _(unset)_ | Explicit PKCE loopback callback address (default selected by profile) |
+| `-chatgpt-transport` | provider | `sse` | Subscription inference transport: `sse` or `websocket` (Codex v2, with HTTP/2 SSE fallback) |
+| `-chatgpt-gateway-inference-header` | provider | _(unset)_ | Inbound header carrying the caller's inference credential from an enterprise gateway; replaces the stored credential and is stripped before forwarding |
 | `-anthropic-version` | provider | `2023-06-01` | `Anthropic-Version` header value applied when the resolved mode is `x-api-key` |
 | `-tui` | server | `false` | Enable terminal dashboard |
 | `-version` | server | | Print version and exit |
@@ -1307,6 +1320,15 @@ with no aliases:
 -transcode-allow-loss image_input -transcode-allow-loss multiple_system_turns
 ```
 
+The CLI defaults also approve `subscription_request_controls`: a ChatGPT
+subscription upstream accepts only its stateless streaming surface, so a
+converted request's max output tokens, temperature, top-p, top-logprobs,
+truncation, metadata and unresolved `previous_response_id` are dropped
+observably (each recorded at its path) and the model's own limits and
+defaults apply. Deny it with
+`-transcode-allow-loss '!subscription_request_controls'` to refuse such a
+request instead.
+
 ### Stream negotiation
 
 A streaming request must be answered with a stream and a non-streaming
@@ -1359,6 +1381,50 @@ failure, never a silent fallback. The client's stream intent (the
   forwarded across provider boundaries unless the configured policy says
   so, and cookies, forwarding headers, and provider-specific controls
   never cross unless explicitly allowlisted.
+
+### ChatGPT subscription mounts
+
+A provider can authenticate as a ChatGPT subscription instead of an API key.
+The profile selects the endpoints and headers; nothing is inferred from a
+model or host name.
+
+| Profile | Surface |
+|---|---|
+| `codex` | The Codex backend (`chatgpt.com/backend-api/codex`) with Codex OAuth. |
+| `codex-fedramp` | The same backend on the FedRAMP boundary (`gov.chatgpt.com`); the credential's FedRAMP identity must agree with the profile. |
+| `siwc` | OpenAI's official Sign in with ChatGPT plan surface (`api.openai.com/v1`); requires `-chatgpt-host-id-file`. |
+
+- **Credentials:** `-chatgpt-credentials PATH` names an isolated mount
+  credential file. `-chatgpt-shared-codex` instead coordinates with an
+  explicitly configured Codex `auth.json`: it takes the same lock files as
+  Codex, re-reads under the lock, adopts an external rotation, and saves with
+  compare-and-save while preserving unknown members. Refresh tokens are
+  single use; a rotated grant is committed under a detached bounded context so
+  a canceled client request cannot orphan the token family.
+- **Login:** `-chatgpt-login pkce|device` runs the OAuth flow, writes the
+  credential, and exits without opening any listener. `-chatgpt-callback`
+  selects the PKCE loopback address.
+- **Identity:** `-chatgpt-account-id` and `-chatgpt-user-id` pin the expected
+  owner; a credential for another owner is refused. Account and user claims
+  (with documented fallbacks for accounts that omit them) scope reasoning
+  replay per mount, account, and user.
+- **Gateway:** `-chatgpt-gateway-inference-header NAME` puts the mount behind
+  an enterprise gateway: the named inbound header carries the caller's
+  `Bearer` inference credential, which replaces any stored credential. The
+  gateway's own headers (`Authorization`, `Cookie`, organization, project,
+  FedRAMP, residency, routing, Lite) are consumed, and `ChatGPT-Account-ID`
+  and `X-OpenAI-Fedramp` are re-derived only from the caller credential's
+  claims. Gateway mounts refuse `-chatgpt-credentials`/`-chatgpt-shared-codex`
+  and the `siwc` profile, and never refresh: the gateway owns that lifecycle.
+- **Transport:** `-chatgpt-transport websocket` uses the Codex WebSocket v2
+  transport for Codex profiles, with a 16 MiB frame bound, prewarm, incremental
+  `previous_response_id` turns, and an HTTP/2 SSE fallback with a cooldown.
+  The default is SSE.
+- **Shaping:** converted requests are always stateless and streaming, carry
+  one `prompt_cache_key`/`session-id`/`thread-id`/`x-client-request-id`
+  affinity identity, and drop controls the backend rejects under the
+  `subscription_request_controls` loss key (see [Loss policy](#loss-policy)).
+  A non-streaming client is still served one complete JSON answer.
 
 ### Operational limits
 
@@ -1513,9 +1579,12 @@ the token. Under `-transcode-strict-defaults`, or with
   with mode `0600` and a fresh 256-bit key, base64-encoded into the file, when
   it does not exist. Creation writes and syncs a private temporary file, then
   publishes it with a hard link; concurrent starts converge on the first
-  published key. If the filesystem cannot create that link, startup fails
-  without creating an incomplete destination. Provision a complete key file
-  yourself in that case; reading an existing file requires no hard links.
+  published key. Where the filesystem cannot create that link, an exclusive
+  lock file serializes starters and the key is published by rename instead, so
+  creation still succeeds; startup fails only if the write, sync, or publish
+  itself fails, never leaving an incomplete destination. The leaf file must be
+  a regular file: a symlink is refused, and reading an existing file requires
+  no hard links.
   On Unix a wider existing mode only warns; on Windows protect the file with
   an ACL.
 - **Rotation on one instance:** deploy `[new, old]`, then `[new]` after the
