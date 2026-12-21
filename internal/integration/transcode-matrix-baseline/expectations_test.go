@@ -52,42 +52,34 @@ func cellKey(cell matrixCell) string {
 // scenario default. It is filled from observed runs and reviewed cell by cell;
 // later milestones flip exactly the cells their product change fixes.
 var expectationOverrides = map[expectationKey]outcome{
-	{scenario: S5, cell: "messages->messages", profile: "anthropic-fable-strict@main", stream: true}:             {status: 400},
-	{scenario: S3, cell: "messages->responses", profile: "responses-openai-gpt62-strict@t2", stream: false}:      {status: 200, errorEvent: false, identityLost: false},
-	{scenario: S5, cell: "messages->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:     {status: 400},
-	{scenario: S5, cell: "messages->responses", profile: "responses-azure-stateless@main", stream: true}:         {status: 400},
-	{scenario: S5, cell: "messages->responses", profile: "responses-meta-include-required@main", stream: false}:  {status: 400, errorEvent: false, identityLost: false},
-	{scenario: S5, cell: "messages->responses", profile: "responses-meta-include-required@main", stream: true}:   {status: 400, errorEvent: false, identityLost: false},
-	{scenario: S5, cell: "messages->gemini", profile: "gemini-gc-strict-v4@main", stream: false}:                 {status: 400, errorEvent: false, identityLost: false},
-	{scenario: S5, cell: "messages->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                  {status: 400},
-	{scenario: S5, cell: "messages->interactions", profile: "gemini-interactions-cloud@main", stream: false}:     {status: 400, errorEvent: false, identityLost: false},
-	{scenario: S5, cell: "messages->interactions", profile: "gemini-interactions-developer@main", stream: false}: {status: 400, errorEvent: false, identityLost: false},
-	{scenario: S5, cell: "messages->chat", profile: "chat-deepseek-kimi-strict@main", stream: false}:             {status: 200},
-	{scenario: S5, cell: "messages->chat", profile: "chat-deepseek-kimi-strict@main", stream: true}:              {status: 200},
-	{scenario: S5, cell: "messages->chat", profile: "chat-vllm-modern@main", stream: false}:                      {status: 200},
-	{scenario: S5, cell: "messages->chat", profile: "chat-vllm-modern@main", stream: true}:                       {status: 200},
-	{scenario: S5, cell: "messages->chat", profile: "chat-llamacpp-quirks@main", stream: false}:                  {status: 200},
-	{scenario: S5, cell: "messages->chat", profile: "chat-llamacpp-quirks@main", stream: true}:                   {status: 200},
-	{scenario: S5, cell: "messages->chat", profile: "chat-openrouter-details@main", stream: false}:               {status: 200},
-	{scenario: S5, cell: "messages->chat", profile: "chat-openrouter-details@main", stream: true}:                {status: 200},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-fable-strict@t1", stream: true}:              {status: 200, errorEvent: false, identityLost: false},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-cohort-warn@t1", stream: true}:               {status: 200, errorEvent: false, identityLost: false},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: false}:             {status: 200, errorEvent: false, identityLost: false},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: true}:              {status: 200, errorEvent: false, identityLost: false},
-	{scenario: S5, cell: "responses->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:    {status: 400},
-	{scenario: S5, cell: "responses->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                 {status: 400},
-	{scenario: S3, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: true}:                 {status: 200, errorEvent: false, identityLost: false},
-	{scenario: S5, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:       {status: 400},
-	{scenario: S5, cell: "gemini->gemini", profile: "gemini-gc-strict-v4@main", stream: false}:                   {status: 200},
-	{scenario: S5, cell: "gemini->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                    {status: 200},
-	// The interactions upstream's signed thought step currently fails its
-	// strict response decode, so the shaper reports an upstream wire error
-	// instead of a local 400. The Gemini/Interactions deep-replay milestone
-	// owns restoring the old pin.
-	// Tool-loop replays of Gemini signatures and chat reasoning are not yet
-	// rendered into the chat request, so the strict chat upstreams refuse the
-	// second turn. The UpstreamChat first-class replay milestone owns
-	// restoring the 200s.
+	{scenario: S5, cell: "messages->messages", profile: "anthropic-fable-strict@main", stream: true}:                 {status: 400},
+	{scenario: S3, cell: "messages->responses", profile: "responses-openai-gpt62-strict@t2", stream: false}:          {status: 200, errorEvent: false, identityLost: false},
+	{scenario: S5, cell: "messages->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:         {status: 400},
+	{scenario: S5, cell: "messages->responses", profile: "responses-azure-stateless@main", stream: true}:             {status: 400},
+	{scenario: S5, cell: "messages->responses", profile: "responses-meta-include-required@main", stream: false}:      {status: 400, errorEvent: false, identityLost: false},
+	{scenario: S5, cell: "messages->responses", profile: "responses-meta-include-required@main", stream: true}:       {status: 400, errorEvent: false, identityLost: false},
+	{scenario: S5, cell: "messages->gemini", profile: "gemini-gc-strict-v4@main", stream: false}:                     {status: 400, errorEvent: false, identityLost: false},
+	{scenario: S5, cell: "messages->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                      {status: 400},
+	{scenario: S5, cell: "messages->interactions", profile: "gemini-interactions-cloud@main", stream: false}:         {status: 400, errorEvent: false, identityLost: false},
+	{scenario: S5, cell: "messages->interactions", profile: "gemini-interactions-developer@main", stream: false}:     {status: 400, errorEvent: false, identityLost: false},
+	{scenario: S5, cell: "messages->chat", profile: "chat-deepseek-kimi-strict@main", stream: false}:                 {status: 200},
+	{scenario: S5, cell: "messages->chat", profile: "chat-deepseek-kimi-strict@main", stream: true}:                  {status: 200},
+	{scenario: S5, cell: "messages->chat", profile: "chat-vllm-modern@main", stream: false}:                          {status: 200},
+	{scenario: S5, cell: "messages->chat", profile: "chat-vllm-modern@main", stream: true}:                           {status: 200},
+	{scenario: S5, cell: "messages->chat", profile: "chat-llamacpp-quirks@main", stream: false}:                      {status: 200},
+	{scenario: S5, cell: "messages->chat", profile: "chat-llamacpp-quirks@main", stream: true}:                       {status: 200},
+	{scenario: S5, cell: "messages->chat", profile: "chat-openrouter-details@main", stream: false}:                   {status: 200},
+	{scenario: S5, cell: "messages->chat", profile: "chat-openrouter-details@main", stream: true}:                    {status: 200},
+	{scenario: S3, cell: "responses->messages", profile: "anthropic-fable-strict@t1", stream: true}:                  {status: 200, errorEvent: false, identityLost: false},
+	{scenario: S3, cell: "responses->messages", profile: "anthropic-cohort-warn@t1", stream: true}:                   {status: 200, errorEvent: false, identityLost: false},
+	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: false}:                 {status: 200, errorEvent: false, identityLost: false},
+	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: true}:                  {status: 200, errorEvent: false, identityLost: false},
+	{scenario: S5, cell: "responses->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:        {status: 400},
+	{scenario: S5, cell: "responses->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                     {status: 400},
+	{scenario: S3, cell: "gemini->messages", profile: "anthropic-fable-strict@t1", stream: true}:                     {status: 200, errorEvent: false, identityLost: false},
+	{scenario: S5, cell: "gemini->responses", profile: "responses-openai-gpt62-strict@main", stream: true}:           {status: 400},
+	{scenario: S5, cell: "gemini->gemini", profile: "gemini-gc-strict-v4@main", stream: false}:                       {status: 200},
+	{scenario: S5, cell: "gemini->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                        {status: 200},
 	{scenario: S5, cell: "interactions->gemini", profile: "gemini-gc-strict-v4@main", stream: true}:                  {status: 400},
 	{scenario: S3, cell: "interactions->interactions", profile: "gemini-interactions-cloud@t2", stream: true}:        {status: 200},
 	{scenario: S5, cell: "interactions->interactions", profile: "gemini-interactions-cloud@main", stream: true}:      {status: 400},
@@ -125,8 +117,6 @@ var expectationOverrides = map[expectationKey]outcome{
 	// The tampered carrier is refused before the commit: a pre-commit 400
 	// rather than the pinned post-commit dialect error.
 	{scenario: S5, cell: "gemini->messages", profile: "anthropic-fable-strict@main", stream: true}: {status: 400},
-	// keeping the run breaks the upstream's unbroken-run rule - so the cell
-	// stays pinned until the vendor question is settled.
 	// With the extra-content replay mode enabled the tampered carrier is
 	// verified at request conversion, so the refusal is a pre-commit 400
 	// instead of the pinned post-commit dialect error terminal.
