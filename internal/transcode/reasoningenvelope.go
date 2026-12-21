@@ -794,11 +794,10 @@ func applyThinkingCascade(
 				lastRetained = i
 			}
 		}
-		// A dropped thinking carrier is the only gap pruning can repair: the
-		// upstream requires one unbroken run, and pruning an older RETAINED run
-		// would change the prefix the newer signature binds, turning a working
-		// replay into a refusal. A text-only assistant turn between two runs is
-		// left alone for the same reason.
+		// A dropped thinking carrier is a gap pruning can repair: the upstream
+		// requires one unbroken run, and pruning an older RETAINED run would
+		// change the prefix the newer signature binds, turning a working replay
+		// into a refusal.
 		cut := -1
 		for i, run := range runs {
 			if run.dropped && i < lastRetained {
@@ -808,6 +807,38 @@ func applyThinkingCascade(
 		if cut >= 0 {
 			for i, run := range runs {
 				if i <= cut && run.carrier && run.outputIndex >= 0 {
+					dropTurns[i] = true
+				}
+			}
+		}
+		// An assistant turn without a thinking carrier between thinking runs
+		// breaks the same unbroken-run rule. Keeping a later run cannot work -
+		// the rule refuses it, and pruning the gap would change the prefix its
+		// signature binds - so every carrier after the first such turn is
+		// dropped and earlier runs keep their intact prefix.
+		lastCarrier := -1
+		for i, run := range runs {
+			if run.carrier && run.outputIndex >= 0 {
+				lastCarrier = i
+			}
+		}
+		gap := -1
+		for i := 0; i < lastCarrier; i++ {
+			run := runs[i]
+			if run.outputIndex < 0 || run.carrier {
+				continue
+			}
+			// Only an ASSISTANT turn without thinking breaks the run; a user
+			// turn (a tool result, a follow-up) between runs is normal.
+			if turns[run.outputIndex].Role != CanonicalAssistant {
+				continue
+			}
+			gap = i
+			break
+		}
+		if gap >= 0 {
+			for i, run := range runs {
+				if i > gap && run.carrier && run.outputIndex >= 0 {
 					dropTurns[i] = true
 				}
 			}

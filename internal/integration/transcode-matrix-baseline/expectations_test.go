@@ -70,9 +70,7 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S5, cell: "messages->chat", profile: "chat-llamacpp-quirks@main", stream: true}:                   {status: 200},
 	{scenario: S5, cell: "messages->chat", profile: "chat-openrouter-details@main", stream: false}:               {status: 200},
 	{scenario: S5, cell: "messages->chat", profile: "chat-openrouter-details@main", stream: true}:                {status: 200},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-fable-strict@t3", stream: false}:             {status: 400},
 	{scenario: S3, cell: "responses->messages", profile: "anthropic-fable-strict@t1", stream: true}:              {status: 200, errorEvent: false, identityLost: false},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-cohort-warn@t3", stream: false}:              {status: 400},
 	{scenario: S3, cell: "responses->messages", profile: "anthropic-cohort-warn@t1", stream: true}:               {status: 200, errorEvent: false, identityLost: false},
 	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: false}:             {status: 200, errorEvent: false, identityLost: false},
 	{scenario: S3, cell: "responses->messages", profile: "anthropic-oss-unsigned@t1", stream: true}:              {status: 200, errorEvent: false, identityLost: false},
@@ -124,18 +122,9 @@ var expectationOverrides = map[expectationKey]outcome{
 	{scenario: S5, cell: "responses->messages", profile: "anthropic-fable-strict@main", stream: true}: {status: 400},
 	{scenario: S5, cell: "responses->messages", profile: "anthropic-cohort-warn@main", stream: true}:  {status: 400},
 	{scenario: S5, cell: "responses->messages", profile: "anthropic-oss-unsigned@main", stream: true}: {status: 400},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-fable-strict@t3", stream: true}:   {status: 400},
-	{scenario: S3, cell: "responses->messages", profile: "anthropic-cohort-warn@t3", stream: true}:    {status: 400},
 	// The tampered carrier is refused before the commit: a pre-commit 400
 	// rather than the pinned post-commit dialect error.
 	{scenario: S5, cell: "gemini->messages", profile: "anthropic-fable-strict@main", stream: true}: {status: 400},
-	// Newly pinned from an observed run: the strict upstream refused the
-	// replayed thinking block ("bound to a different conversation") after the
-	// older thinking run was pruned, which changes the prefix its signature
-	// binds. The pin records the status only, so it cannot by itself
-	// distinguish an upstream refusal from a proxy-generated 400, though the
-	// observed body was the upstream's own error. The gap is unrepairable under
-	// the default prune-prefix policy - pruning breaks the binding while
 	// keeping the run breaks the upstream's unbroken-run rule - so the cell
 	// stays pinned until the vendor question is settled.
 	// With the extra-content replay mode enabled the tampered carrier is
