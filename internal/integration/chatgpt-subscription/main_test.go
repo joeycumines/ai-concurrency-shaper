@@ -1,8 +1,10 @@
 // Package integration drives the ChatGPT subscription mount end to end
 // against the offline Codex backend and OAuth simulator: request shaping,
 // session affinity, token refresh and persistence, selective 401 recovery,
-// and WebSocket v2 turn reuse. No product package is imported; every
-// assertion is about what the shaper sent or returned.
+// WebSocket v2 turn reuse, sealed reasoning and compaction round trips, the
+// Responses-native ingress, in-band quota telemetry, and the shared circuit
+// breaker. No product package is imported; every assertion is about what the
+// shaper sent or returned.
 package integration
 
 import (
@@ -13,9 +15,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -194,7 +198,7 @@ func post(t *testing.T, path, body string, headers map[string]string) (int, stri
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,9 +325,7 @@ func TestSubscriptionJSONClientAggregation(t *testing.T) {
 func rewriteCredential(t *testing.T, tokens map[string]any, extra map[string]any) {
 	t.Helper()
 	document := map[string]any{"auth_mode": "chatgpt", "tokens": tokens}
-	for key, value := range extra {
-		document[key] = value
-	}
+	maps.Copy(document, extra)
 	data, err := json.Marshal(document)
 	if err != nil {
 		t.Fatal(err)
@@ -506,6 +508,74 @@ func TestSubscriptionCatalogDrivesLite(t *testing.T) {
 	}
 }
 
+// circuitRejected reads the shaper's circuit-open rejection counter across
+// every provider series.
+func circuitRejected(t *testing.T) int64 {
+	t.Helper()
+	var samples []struct {
+		Value string `json:"value"`
+	}
+	raw := harnessctl(t, "scrape", "-url", "http://shaper:9090/metrics", "-family", "shaper_circuit_rejected_total")
+	if err := json.Unmarshal(raw, &samples); err != nil {
+		t.Fatalf("scrape: %v: %s", err, raw)
+	}
+	var total int64
+	for _, sample := range samples {
+		if value, err := strconv.ParseInt(sample.Value, 10, 64); err == nil {
+			total += value
+		}
+	}
+	return total
+}
+
+// TestSubscriptionBreakerRejectsAfterUpstreamFailures proves the subscription
+// mount's upstream failures feed its provider's circuit breaker: five failures
+// open the circuit, and the next request is refused with 503 before it can
+// reach the backend. The HALF_OPEN probe after the open timeout succeeds and
+// closes it again, so the rest of the suite starts from CLOSED.
+//
+// It runs before any other test that scripts an upstream failure on this
+// mount: the breaker is one circuit per provider, and the failure threshold
+// counts failures within its window, so a shared suite must not carry earlier
+// failures into the count.
+func TestSubscriptionBreakerRejectsAfterUpstreamFailures(t *testing.T) {
+	resetSuite(t)
+	turns := make([]string, 0, 6)
+	for range 5 {
+		turns = append(turns, `{"respond":"error","status":500,"errorBody":"{\"error\":\"boom\"}"}`)
+	}
+	turns = append(turns, `{"respond":"text","text":"recovered"}`)
+	simScript(t, "codex-subscription", `{"turns":[`+strings.Join(turns, ",")+`]}`)
+	for i := range 5 {
+		status, body := post(t, "/codex-sse/v1/messages", messagesRequest, nil)
+		if status < 500 {
+			t.Fatalf("failure %d: status %d body %s", i+1, status, body)
+		}
+	}
+	before := circuitRejected(t)
+	status, body := post(t, "/codex-sse/v1/messages", messagesRequest, nil)
+	if status != http.StatusServiceUnavailable || !strings.Contains(body, "circuit open") {
+		t.Fatalf("status %d body %s, want the circuit-open refusal", status, body)
+	}
+	if got := circuitRejected(t); got != before+1 {
+		t.Fatalf("circuit rejections %d -> %d, want exactly one", before, got)
+	}
+	if got := len(codexRequests(t)); got != 5 {
+		t.Fatalf("%d upstream requests, want 5: the refused request must not reach the backend", got)
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	for {
+		status, body = post(t, "/codex-sse/v1/messages", messagesRequest, nil)
+		if status == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the circuit never recovered: %d %s", status, body)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 // TestSubscriptionInBandErrorStatus proves an SSE error frame's status is the
 // status a JSON client receives, not the committed 200.
 func TestSubscriptionInBandErrorStatus(t *testing.T) {
@@ -624,14 +694,33 @@ func TestSubscriptionGatewayInferenceCredential(t *testing.T) {
 }
 
 // TestSubscriptionMalformedWebSocketFrame proves a corrupt backend frame is a
-// classified upstream failure, never a successful completion.
+// classified upstream failure with the exact client-visible contract: the
+// Messages mount answers 502 with its api_error terminal, never a successful
+// completion.
 func TestSubscriptionMalformedWebSocketFrame(t *testing.T) {
 	resetSuite(t)
 	simScript(t, "codex-subscription", `{"turns":[{"malformedFrame":true}]}`)
 	status, body := post(t, "/codex-ws/v1/messages",
 		`{"model":"model-codex-ws","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`, nil)
-	if status == http.StatusOK && !strings.Contains(body, "error") {
-		t.Fatalf("a malformed frame completed successfully: %d %s", status, body)
+	if status != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502: %s", status, body)
+	}
+	var reply struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &reply); err != nil {
+		t.Fatalf("reply: %v: %s", err, body)
+	}
+	if reply.Type != "error" || reply.Error.Type != "api_error" {
+		t.Fatalf("terminal = %s/%s, want the api_error error terminal: %s", reply.Type, reply.Error.Type, body)
+	}
+	for _, success := range []string{"message_stop", "content_block", `"type":"message"`} {
+		if strings.Contains(body, success) {
+			t.Fatalf("the failed exchange carried a success terminal (%s): %s", success, body)
+		}
 	}
 }
 
@@ -797,5 +886,272 @@ func TestSubscriptionWebSocketToolLoop(t *testing.T) {
 	}
 	if len(secondFrame.Input) != 1 || secondFrame.Input[0].Type != "function_call_output" {
 		t.Fatalf("the reused generation sent %+v, want only the tool result", secondFrame.Input)
+	}
+}
+
+// replayedMessagesRequest builds the next turn of a Messages conversation by
+// resending the assistant content of a delivered reply verbatim - exactly what
+// the client does - followed by a follow-up user message.
+func replayedMessagesRequest(t *testing.T, model, firstBody string) string {
+	t.Helper()
+	var reply struct {
+		Content []map[string]any `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(firstBody), &reply); err != nil {
+		t.Fatalf("first reply: %v: %s", err, firstBody)
+	}
+	if len(reply.Content) == 0 {
+		t.Fatalf("first reply carried no content: %s", firstBody)
+	}
+	content, err := json.Marshal(reply.Content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `{"model":"` + model + `","max_tokens":64,"messages":[` +
+		`{"role":"user","content":"hello"},` +
+		`{"role":"assistant","content":` + string(content) + `},` +
+		`{"role":"user","content":"again"}]}`
+}
+
+// replayUpstreamRequest replays the first reply and returns the backend's
+// recorded request for the second exchange.
+func replayUpstreamRequest(t *testing.T, mount, model, firstBody string) simRequest {
+	t.Helper()
+	status, body := post(t, mount, replayedMessagesRequest(t, model, firstBody), nil)
+	if status != http.StatusOK {
+		t.Fatalf("replayed turn: %d %s", status, body)
+	}
+	requests := codexRequests(t)
+	if len(requests) != 2 {
+		t.Fatalf("%d upstream requests, want 2", len(requests))
+	}
+	if requests[1].Verdict != "accepted" {
+		t.Fatalf("the backend rejected the replayed history: %s", requests[1].Rejection)
+	}
+	return requests[1]
+}
+
+// stringOf reads a JSON string member.
+func stringOf(value any) string {
+	s, _ := value.(string)
+	return s
+}
+
+// subscriptionStreamContent replays a streamed Messages reply as the assistant
+// content blocks a client keeps: text, thinking and signature deltas are
+// accumulated into their block.
+func subscriptionStreamContent(t *testing.T, body string) []map[string]any {
+	t.Helper()
+	var blocks []map[string]any
+	var current map[string]any
+	for line := range strings.SplitSeq(body, "\n") {
+		payload, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		var event struct {
+			Type         string         `json:"type"`
+			ContentBlock map[string]any `json:"content_block"`
+			Delta        struct {
+				Type      string `json:"type"`
+				Text      string `json:"text"`
+				Thinking  string `json:"thinking"`
+				Signature string `json:"signature"`
+			} `json:"delta"`
+		}
+		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			t.Fatalf("stream event: %v: %s", err, payload)
+		}
+		switch event.Type {
+		case "content_block_start":
+			current = event.ContentBlock
+			blocks = append(blocks, current)
+		case "content_block_delta":
+			if current == nil {
+				t.Fatalf("delta before a block start: %s", payload)
+			}
+			switch event.Delta.Type {
+			case "text_delta":
+				current["text"] = stringOf(current["text"]) + event.Delta.Text
+			case "thinking_delta":
+				current["thinking"] = stringOf(current["thinking"]) + event.Delta.Thinking
+			case "signature_delta":
+				current["signature"] = stringOf(current["signature"]) + event.Delta.Signature
+			}
+		case "content_block_stop":
+			current = nil
+		}
+	}
+	if len(blocks) == 0 {
+		t.Fatalf("stream carried no content blocks: %s", body)
+	}
+	return blocks
+}
+
+// requireReplayedReasoning asserts the backend's recorded request carries a
+// reasoning item whose encrypted content was restored (never the client's
+// sealed carrier).
+func requireReplayedReasoning(t *testing.T, request simRequest) {
+	t.Helper()
+	var sent struct {
+		Input []struct {
+			Type             string `json:"type"`
+			EncryptedContent string `json:"encrypted_content"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(request.body(t), &sent); err != nil {
+		t.Fatal(err)
+	}
+	reasoning := 0
+	for _, item := range sent.Input {
+		if item.Type != "reasoning" {
+			continue
+		}
+		reasoning++
+		if item.EncryptedContent == "" {
+			t.Error("the replayed reasoning carried no encrypted_content")
+		}
+	}
+	if reasoning == 0 {
+		t.Fatalf("no reasoning item reached the backend: %s", request.body(t))
+	}
+}
+
+// TestSubscriptionReasoningRoundTrip proves an upstream reasoning item crosses
+// the subscription mount as a sealed client block and comes back as the
+// backend's own reasoning: the replayed history carries a reasoning input with
+// restored encrypted content, and the backend - which verifies its signatures
+// and requires each reasoning item's paired items - accepts it.
+func TestSubscriptionReasoningRoundTrip(t *testing.T) {
+	resetSuite(t)
+	simScript(t, "codex-subscription", `{"turns":[{"respond":"text","text":"first answer","thinking":{"text":"weighing it"}}]}`)
+	status, body := post(t, "/codex-sse/v1/messages", messagesRequest, nil)
+	if status != http.StatusOK {
+		t.Fatalf("first turn: %d %s", status, body)
+	}
+	requireReplayedReasoning(t, replayUpstreamRequest(t, "/codex-sse/v1/messages", "model-codex-sse", body))
+}
+
+// TestSubscriptionStreamedReasoningRoundTrip proves the streamed form of the
+// same round trip: the carrier emitted across SSE thinking/signature deltas
+// replays as the backend's own reasoning input.
+func TestSubscriptionStreamedReasoningRoundTrip(t *testing.T) {
+	resetSuite(t)
+	simScript(t, "codex-subscription", `{"turns":[{"respond":"text","text":"first answer","thinking":{"text":"weighing it"}}]}`)
+	status, body := post(t, "/codex-sse/v1/messages",
+		`{"model":"model-codex-sse","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hello"}]}`,
+		map[string]string{"Accept": "text/event-stream"})
+	if status != http.StatusOK {
+		t.Fatalf("first turn: %d %s", status, body)
+	}
+	content, err := json.Marshal(subscriptionStreamContent(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := `{"model":"model-codex-sse","max_tokens":64,"messages":[` +
+		`{"role":"user","content":"hello"},` +
+		`{"role":"assistant","content":` + string(content) + `},` +
+		`{"role":"user","content":"again"}]}`
+	if status, body := post(t, "/codex-sse/v1/messages", second, nil); status != http.StatusOK {
+		t.Fatalf("replayed turn: %d %s", status, body)
+	}
+	requests := codexRequests(t)
+	if len(requests) != 2 {
+		t.Fatalf("%d upstream requests, want 2", len(requests))
+	}
+	if requests[1].Verdict != "accepted" {
+		t.Fatalf("the backend rejected the replayed history: %s", requests[1].Rejection)
+	}
+	requireReplayedReasoning(t, requests[1])
+}
+
+// TestSubscriptionCompactionRoundTrip proves a server-side compaction item
+// crosses the subscription mount sealed and comes back as the upstream's
+// compaction input: the backend verifies the replayed encrypted content against
+// the conversation, so a dropped or corrupted carrier is a rejection.
+func TestSubscriptionCompactionRoundTrip(t *testing.T) {
+	resetSuite(t)
+	simScript(t, "codex-subscription", `{"turns":[{"respond":"text","text":"answer","compaction":"on_demand"}]}`)
+	status, body := post(t, "/codex-sse/v1/messages", messagesRequest, nil)
+	if status != http.StatusOK {
+		t.Fatalf("first turn: %d %s", status, body)
+	}
+	request := replayUpstreamRequest(t, "/codex-sse/v1/messages", "model-codex-sse", body)
+	var sent struct {
+		Input []struct {
+			Type             string `json:"type"`
+			EncryptedContent string `json:"encrypted_content"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(request.body(t), &sent); err != nil {
+		t.Fatal(err)
+	}
+	compaction := 0
+	for _, item := range sent.Input {
+		if item.Type != "compaction" {
+			continue
+		}
+		compaction++
+		if item.EncryptedContent == "" {
+			t.Error("the replayed compaction carried no encrypted_content")
+		}
+	}
+	if compaction == 0 {
+		t.Fatalf("no compaction input reached the backend: %s", request.body(t))
+	}
+}
+
+// TestSubscriptionNativeResponsesIngress proves the Responses-native surface of
+// a subscription mount works: a Responses-shaped client (not Messages), sending
+// its own session affinity identity exactly as the Codex CLI does, reaches the
+// stateless backend and its streamed reply is relayed.
+func TestSubscriptionNativeResponsesIngress(t *testing.T) {
+	resetSuite(t)
+	const session = "native-session"
+	status, body := post(t, "/codex-sse/responses",
+		`{"model":"model-codex-sse","stream":true,"store":false,"prompt_cache_key":"`+session+`","input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]}]}`,
+		map[string]string{"Session-Id": session, "Thread-Id": session, "X-Client-Request-Id": session})
+	if status != http.StatusOK {
+		t.Fatalf("status %d body %s", status, body)
+	}
+	if !strings.Contains(body, "default upstream reply") {
+		t.Fatalf("the reply was not relayed: %s", body)
+	}
+	requests := codexRequests(t)
+	if len(requests) != 1 || requests[0].Verdict != "accepted" {
+		t.Fatalf("backend requests = %+v", requests)
+	}
+}
+
+// TestSubscriptionInBandRateLimitsOverSSE proves a codex.rate_limits frame on
+// the plain HTTP stream is consumed as transport telemetry: the client never
+// sees it, and the quota it reports reaches the metrics (the in-band 33.7
+// overrides the response headers' 14.5).
+func TestSubscriptionInBandRateLimitsOverSSE(t *testing.T) {
+	resetSuite(t)
+	simScript(t, "codex-subscription", `{"turns":[{"respond":"text","text":"limits","rateLimits":true}]}`)
+	status, body := post(t, "/codex-sse/v1/messages", messagesRequest, nil)
+	if status != http.StatusOK || !strings.Contains(body, "limits") {
+		t.Fatalf("status %d body %s", status, body)
+	}
+	if strings.Contains(body, "codex.rate_limits") {
+		t.Fatalf("transport telemetry reached the client: %s", body)
+	}
+	var samples []struct {
+		Labels map[string]string `json:"labels"`
+		Value  string            `json:"value"`
+	}
+	raw := harnessctl(t, "scrape", "-url", "http://shaper:9090/metrics", "-family", "shaper_subscription_rate_limit_used_percent")
+	if err := json.Unmarshal(raw, &samples); err != nil {
+		t.Fatalf("scrape: %v: %s", err, raw)
+	}
+	primary := ""
+	for _, sample := range samples {
+		if sample.Labels["provider"] == "codex-sse" && sample.Labels["window"] == "primary" {
+			primary = sample.Value
+		}
+	}
+	if primary != "33.7" {
+		t.Fatalf("primary used percent = %q, want the in-band 33.7 (the header said 14.5)", primary)
 	}
 }

@@ -350,6 +350,14 @@ type Request struct {
 	// has an equivalent.
 	ContextManagement any `json:"context_management,omitempty"`
 
+	// Safeguards asks the server to run Anthropic's safety classifiers (for
+	// example dangerous tool use) with client-supplied context. The entries
+	// are vendor-owned and opaque: the proxy never interprets them, it only
+	// observes their presence. A Messages-serving upstream receives the
+	// document unchanged; a transcoded target cannot run the classifier and
+	// records an observable loss.
+	Safeguards SafeguardList `json:"safeguards,omitempty"`
+
 	// OutputConfig holds the structured-output format beside controls (effort,
 	// task_budget) no target reproduces, so its members stay apart and each
 	// takes its own decision.
@@ -360,6 +368,47 @@ type Request struct {
 type OutputFormat struct {
 	Type   string          `json:"type"`
 	Schema json.RawMessage `json:"schema"`
+}
+
+// Safeguard is one requested server-side safety check: a vendor-owned object
+// such as {"type":"dangerous_tool_use","classifier_context":{...}}. Its
+// members stay opaque - the proxy never interprets them - but it must be a
+// JSON object: a null entry is malformed wire, not an empty check.
+type Safeguard map[string]any
+
+// SafeguardList is the request's safeguards array. A JSON null is refused
+// rather than read as absence, matching the strict client contract.
+type SafeguardList []Safeguard
+
+// UnmarshalJSON refuses null: an absent field is absence, an explicit null is
+// malformed wire.
+func (l *SafeguardList) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return errors.New("safeguards must be an array, not null")
+	}
+	var list []Safeguard
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	*l = list
+	return nil
+}
+
+// UnmarshalJSON refuses a null or non-object entry while keeping every member
+// opaque, so a new classifier or context member is accepted.
+func (s *Safeguard) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return errors.New("safeguards entries must be objects, not null")
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(data, &entry); err != nil {
+		return err
+	}
+	if entry == nil {
+		return errors.New("safeguards entries must be objects")
+	}
+	*s = entry
+	return nil
 }
 
 // ThinkingConfig is the Anthropic Messages thinking request configuration.

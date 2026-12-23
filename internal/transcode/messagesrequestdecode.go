@@ -78,6 +78,31 @@ func DecodeMessagesRequest(
 			return DecodeResult{}, err
 		}
 	}
+	// The safeguard classifiers run on the Anthropic server. A transcoded
+	// target cannot run them, and the client context is vendor-owned opaque
+	// data the proxy never interprets, so the request is an explicit loss
+	// rather than a refusal: the field is part of the current client contract.
+	if len(envelope.Safeguards) > 0 {
+		if err := result.Report.Lose(
+			policy,
+			FeatureAnthropicSafeguards,
+			"safeguards",
+			"the server-side safeguard classifiers cannot run on the target and are dropped",
+		); err != nil {
+			// The field is understood; only the loss is unapproved. Keep the
+			// client's recovery contract by wording the refusal from the
+			// field path, and keep the real reason plus the remedy.
+			return DecodeResult{}, &messagesFieldRefusal{
+				path: "safeguards",
+				message: fmt.Sprintf(
+					"the server-side safeguard classifiers cannot run on the target and the %s loss is not approved (approve with -transcode-allow-loss %s)",
+					FeatureAnthropicSafeguards,
+					FeatureAnthropicSafeguards,
+				),
+				cause: err,
+			}
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(envelope.OutputConfig)) {
 		raw := envelope.OutputConfig[name]
 		if string(raw) == "null" {

@@ -105,6 +105,12 @@ type Config struct {
 	// referenceStores holds one reference store per distinct configuration,
 	// shared by every provider that resolves to it and closed by Close.
 	referenceStores []transcode.ReasoningReferenceStore
+	// referenceStoresByIdentity reuses a live store across resolves: a second
+	// ResolveAndValidate with the same store configuration must not dial a
+	// second pool while requests may still hold the first. Close closes each
+	// accumulated store exactly once.
+	referenceStoresByIdentity    map[string]transcode.ReasoningReferenceStore
+	rawReferenceStoresByIdentity map[string]transcode.ReasoningReferenceStore
 	// keyring is the fleet-wide atomically reloadable envelope key state.
 	keyring *transcode.EnvelopeKeyring
 	// envelopeSettings and envelopeStores are the resolved per-provider
@@ -310,29 +316,30 @@ type Provider struct {
 	Opencode bool
 	// OpencodeUserAgent and OpencodeClient override the pinned
 	// first-party values when the client did not supply its own.
-	OpencodeUserAgent          string
-	OpencodeClient             string
-	TranscodeStrictDefaults    bool
-	TranscodeAllowLosses       []string
-	TranscodeChatCapabilities  []string
-	TranscodeAllowClientQuery  []string
-	TranscodeModelMap          []string
-	TranscodeProfiles          []string
-	TranscodeMaxRequestMB      int64
-	TranscodeFlowLogDir        string
-	TranscodeMaxResponseMB     int64
-	TranscodeContinuity        bool
-	TranscodeContinuityCap     int
-	TranscodeContinuityTTL     time.Duration
-	TranscodeSignatureCap      int
-	TranscodeSignatureTTL      time.Duration
-	TranscodeSignatureMaxBytes int64
-	TranscodeSignatureMaxEntry int
-	TranscodeAuth              string
-	TranscodeAuthSource        string
-	TranscodeAuthHeader        string
-	TranscodeAnthropicVersion  string
-	TranscodeAnthropicPing     time.Duration
+	OpencodeUserAgent           string
+	OpencodeClient              string
+	TranscodeStrictDefaults     bool
+	TranscodeAllowLosses        []string
+	TranscodeChatCapabilities   []string
+	TranscodeAllowClientQuery   []string
+	TranscodeConsumeClientQuery []string
+	TranscodeModelMap           []string
+	TranscodeProfiles           []string
+	TranscodeMaxRequestMB       int64
+	TranscodeFlowLogDir         string
+	TranscodeMaxResponseMB      int64
+	TranscodeContinuity         bool
+	TranscodeContinuityCap      int
+	TranscodeContinuityTTL      time.Duration
+	TranscodeSignatureCap       int
+	TranscodeSignatureTTL       time.Duration
+	TranscodeSignatureMaxBytes  int64
+	TranscodeSignatureMaxEntry  int
+	TranscodeAuth               string
+	TranscodeAuthSource         string
+	TranscodeAuthHeader         string
+	TranscodeAnthropicVersion   string
+	TranscodeAnthropicPing      time.Duration
 	// TranscodeChatReasoningReplay selects which provider reasoning member is
 	// captured and restored on chat exchanges.
 	TranscodeChatReasoningReplay string
@@ -550,6 +557,16 @@ func cloneTranscodeMapping(m proxy.TranscodeMapping) proxy.TranscodeMapping {
 		maps.Copy(query, m.Mapping.AllowedClientQuery)
 		cloned.Mapping.AllowedClientQuery = query
 	}
+	if m.Mapping.ConsumedClientQuery != nil {
+		query := make(map[string]struct{}, len(m.Mapping.ConsumedClientQuery))
+		maps.Copy(query, m.Mapping.ConsumedClientQuery)
+		cloned.Mapping.ConsumedClientQuery = query
+	}
+	if m.Mapping.SubscriptionLiteModels != nil {
+		lite := make(map[string]struct{}, len(m.Mapping.SubscriptionLiteModels))
+		maps.Copy(lite, m.Mapping.SubscriptionLiteModels)
+		cloned.Mapping.SubscriptionLiteModels = lite
+	}
 	return cloned
 }
 
@@ -717,6 +734,11 @@ func (c *Config) Close() {
 		_ = store.Close()
 	}
 	c.referenceStores = nil
+	// The identity maps would hand a closed store to the next resolve; a
+	// re-resolve after Close must build fresh ones.
+	c.referenceStoresByIdentity = nil
+	c.rawReferenceStoresByIdentity = nil
+	c.envelopeStores = nil
 	for _, p := range c.Providers {
 		p.closeRCDialer()
 		// The channel credential belongs to the dialer: a failed resolve

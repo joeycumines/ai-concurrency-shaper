@@ -122,6 +122,51 @@ func TestDashboardSummaryShowsEnvelopeActivity(t *testing.T) {
 	}
 }
 
+// TestDashboardSummaryShowsReasoningTelemetry proves every reasoning,
+// signature, continuation and principal counter family reaches the Summary,
+// not just the envelope totals.
+func TestDashboardSummaryShowsReasoningTelemetry(t *testing.T) {
+	m := NewModelForProviders([]ProviderMeta{{Concurrency: 4}})
+	m.width = 120
+	m.height = 40
+	m.tab = tabDashboard
+	m.snap.EnvelopeMisses = map[string]int64{"keyless": 2, "foreign_scope": 1}
+	m.snap.EnvelopeBytes = map[string]*metrics.EnvelopeByteHistogram{"seal": {Sum: 1536, Count: 2}}
+	m.snap.ReasoningTransformations = map[string]int64{"responses\x00prefix_mismatch": 3}
+	m.snap.GeminiSignatureOperations = map[string]int64{"get\x00hit": 4}
+	m.snap.ContinuationHops = map[string]int64{"gemini\x00completed": 2}
+	m.snap.PrincipalAuthRejections = map[metrics.PrincipalRejectionKey]int64{{Mode: "jwt", Reason: "expired"}: 1}
+	m.snap.NativeScrubbed = map[string]int64{"reasoning": 5}
+
+	v := m.View()
+	for _, want := range []string{
+		"Envelope misses: 3",
+		"Envelope bytes: 1.5KiB",
+		"Transformations: 3",
+		"Gemini signatures: 4",
+		"Continuation hops: 2",
+		"Principal rejects: 1",
+		"Native scrubbed: 5",
+	} {
+		if !strings.Contains(v.Content, want) {
+			t.Errorf("Summary should show %q, got:\n%s", want, v.Content)
+		}
+	}
+}
+
+// TestFormatBytes pins the Summary's byte units.
+func TestFormatBytes(t *testing.T) {
+	for value, want := range map[float64]string{
+		0: "0B", 512: "512B", 1536: "1.5KiB", 2 << 20: "2.0MiB", 3 << 30: "3.0GiB",
+		// A value that would round to 1024.0 in its unit is promoted.
+		1024*1024 - 1: "1.0MiB",
+	} {
+		if got := formatBytes(value); got != want {
+			t.Errorf("formatBytes(%v) = %q, want %q", value, got, want)
+		}
+	}
+}
+
 // TestDashboardSummaryShowsSubscriptionQuota proves the Summary view surfaces
 // the quota a subscription mount reported.
 func TestDashboardSummaryShowsSubscriptionQuota(t *testing.T) {

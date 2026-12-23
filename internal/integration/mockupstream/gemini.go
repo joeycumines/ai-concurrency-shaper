@@ -244,21 +244,26 @@ func handleGeminiStrict(ex *exchange) {
 	}
 
 	// Placeholder acceptance: a placeholder is legal only in the scripted
-	// encodings.
+	// encodings (raw | base64 | both). The default follows the product's
+	// documented placeholder, the raw literal.
+	acceptance := ex.turn.PlaceholderAcceptance
+	if acceptance == "" {
+		acceptance = "raw"
+	}
 	for _, content := range req.Contents {
 		for _, part := range content.Parts {
 			if part.ThoughtSignature == nil {
 				continue
 			}
 			if *part.ThoughtSignature == geminiPlaceholderRaw {
-				if ex.turn.PlaceholderAcceptance == "base64" || ex.turn.PlaceholderAcceptance == "both" {
-					continue
+				if acceptance == "base64" {
+					ex.reject(http.StatusBadRequest, "raw placeholder not accepted", geminiError(400, "INVALID_ARGUMENT", geminiSignatureMessage))
+					return
 				}
-				ex.reject(http.StatusBadRequest, "raw placeholder not accepted", geminiError(400, "INVALID_ARGUMENT", geminiSignatureMessage))
-				return
+				continue
 			}
 			if decoded, err := base64.StdEncoding.DecodeString(*part.ThoughtSignature); err == nil && string(decoded) == geminiPlaceholderRaw {
-				if ex.turn.PlaceholderAcceptance == "raw" {
+				if acceptance == "raw" {
 					ex.reject(http.StatusBadRequest, "base64 placeholder not accepted", geminiError(400, "INVALID_ARGUMENT", geminiSignatureMessage))
 					return
 				}
@@ -418,13 +423,14 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 	}
 
 	if stream {
-		// Stream visible text first, then a trailing empty-text part carrying
-		// the signature immediately before finishReason.
+		// Stream one part per chunk, keeping every field the non-streaming
+		// response carries (a thought part keeps its thought flag and
+		// signature).
 		ex.startSSE()
 		for _, part := range parts {
 			if part.Text != nil && *part.Text != "" && part.FunctionCall == nil {
 				chunk := geminiResponse{Candidates: []geminiCandidate{{
-					Content: &geminiContent{Role: "model", Parts: []geminiPart{{Text: part.Text}}},
+					Content: &geminiContent{Role: "model", Parts: []geminiPart{{Text: part.Text, Thought: part.Thought, ThoughtSignature: part.ThoughtSignature}}},
 					Index:   new(int64(0)),
 				}}}
 				ex.emitGeminiChunk(chunk)

@@ -441,12 +441,22 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
 		return r, nativeError
 	}
+	var nativeReport transcode.ConversionReport
 	if subscriptionSearchPath(p.authPolicy, nr.RouteKey.Path) {
 		// The subscription search backend rejects the Responses-only cache
 		// controls a Codex client attaches to its shared request builder.
-		out = transcode.DropNativeMembers(out, "prompt_cache_key", "prompt_cache_retention")
+		// Only a member actually present is dropped and recorded, so the
+		// report never claims a rewrite that did not happen.
+		var dropped []string
+		out, dropped = transcode.DropNativeMembers(out, "prompt_cache_key", "prompt_cache_retention")
+		for _, member := range dropped {
+			if err := nativeReport.Note(transcode.FeatureResponsesControls, member,
+				"the subscription search backend rejects the Responses-only cache control"); err != nil {
+				writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
+				return r, nativeError
+			}
+		}
 	}
-	var nativeReport transcode.ConversionReport
 	if nr.NormalizeAgentContext && nr.Protocol == transcode.NativeResponses {
 		// The Note path is deliberately before reasoning scrubbing so its
 		// request item index names the client's input item.
@@ -466,10 +476,8 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 	}
 	// The approved-loss and Note lines are logged only once the exchange
 	// is actually admitted to forwarding: the size gate above can still
-	// refuse it.
-	if nr.TruncateEnums || nr.NormalizeAgentContext {
-		transcode.LogNativeConversionReport(nativeReport, r)
-	}
+	// refuse it. An empty report logs nothing.
+	transcode.LogNativeConversionReport(nativeReport, r)
 
 	rewritten := *r
 	rewritten.Body = io.NopCloser(bytes.NewReader(out))

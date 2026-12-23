@@ -50,7 +50,7 @@ func subscriptionSession(req CanonicalRequest, exchange *ExchangeContext) (sessi
 		// Only the initial instruction prefix belongs in the session seed.
 		opening := req
 		opening.Turns = req.Turns[:firstUser+1]
-		prefix, err := ComputePrefixDigest(&opening, len(opening.Turns))
+		prefix, _, err := ComputePrefixDigest(&opening, len(opening.Turns))
 		if err != nil {
 			return "", "", err
 		}
@@ -61,7 +61,7 @@ func subscriptionSession(req CanonicalRequest, exchange *ExchangeContext) (sessi
 	}
 	current := req
 	current.Turns = req.Turns[:lastUser+1]
-	digest, err := ComputePrefixDigest(&current, len(current.Turns))
+	digest, _, err := ComputePrefixDigest(&current, len(current.Turns))
 	if err != nil {
 		return "", "", err
 	}

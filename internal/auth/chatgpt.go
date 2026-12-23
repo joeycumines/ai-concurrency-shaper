@@ -60,6 +60,10 @@ type chatGPTTokens struct {
 	Scope           string    `json:"scope"`
 }
 
+// The subscription transport keeps this source live instead of freezing a
+// static token, which depends on the full dynamic-source interface.
+var _ DynamicSecretSource = (*ChatGPTSource)(nil)
+
 type ChatGPTSource struct {
 	cfg             ChatGPTConfig
 	grant           chan struct{}

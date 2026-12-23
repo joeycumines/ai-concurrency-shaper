@@ -4,53 +4,61 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
-// errEnvelopeBudgetExceeded is the typed request-side budget breach. The
-// handler maps it to HTTP 413 before the SSE commit (or a dialect SSE error
-// after one), breaker-neutrally as a local request-conversion error.
-var errEnvelopeBudgetExceeded = errors.New("the request carries more envelope data than configured")
+// errEnvelopeBudgetExceeded is the internal signal that one request has
+// exhausted its envelope work budget. resolveReasoning converts it into the
+// observable authenticated_thinking loss (size_limit_exceeded) and stops
+// opening further envelopes instead of failing the exchange.
+var errEnvelopeBudgetExceeded = errors.New("the request carries more envelope work than configured")
 
-// EnvelopeBudget bounds the number and decoded bytes of proxy tokens one
-// request may carry. Every recognized token inspected is counted - current,
-// reference, malformed, unsupported version, or unknown key - BEFORE any
-// store lookup, HKDF derivation, or decryption allocation.
+// EnvelopeOpenOverheadBytes is the fixed byte-equivalent charged for each
+// recognized token inspected, covering the per-open key setup (HKDF/HMAC) and,
+// for a reference handle, the store round-trip. It keeps tiny or repeated
+// tokens from amplifying request work without counting a large token and a
+// compact handle as the same cost.
+const EnvelopeOpenOverheadBytes = 512
+
+// EnvelopeBudget bounds the reasoning-envelope work one request may trigger,
+// expressed in byte-equivalents: every recognized proxy token charges its
+// decoded size plus EnvelopeOpenOverheadBytes before any classification decode,
+// store lookup, HKDF derivation, or decryption allocation; a reference open
+// additionally charges the stored record it fetched; and prefix binding charges
+// the canonical bytes it hashes. Work is charged BEFORE the bound is checked,
+// and callers stop opening further envelopes once a charge exceeds MaxBytes.
 type EnvelopeBudget struct {
-	MaxCount int
 	MaxBytes int
 
-	count int
 	bytes int
 }
 
-// Inspect counts one inspected token's decoded size.
-func (b *EnvelopeBudget) Inspect(decodedBytes int) error {
+// Inspect charges one unit of work, in byte-equivalents.
+func (b *EnvelopeBudget) Inspect(workBytes int) error {
 	if b == nil {
 		return nil
 	}
-	b.count++
-	b.bytes += decodedBytes
-	if (b.MaxCount > 0 && b.count > b.MaxCount) || (b.MaxBytes > 0 && b.bytes > b.MaxBytes) {
-		return fmt.Errorf("%w: %d tokens, %d decoded bytes", errEnvelopeBudgetExceeded, b.count, b.bytes)
+	b.bytes += workBytes
+	if b.MaxBytes > 0 && b.bytes > b.MaxBytes {
+		return fmt.Errorf("%w: %d byte-equivalents exceeds the %d-byte budget", errEnvelopeBudgetExceeded, b.bytes, b.MaxBytes)
 	}
 	return nil
 }
 
-// InspectToken classifies a candidate token and budgets it when it belongs to
-// the proxy's namespace. It returns the classification for the caller's open
-// or scrub path. The budget counts the DECODED envelope size, derived
-// arithmetically from the encoded length so no decode allocation runs before
-// the bound is enforced.
+// InspectToken classifies a candidate token and charges the budget when it
+// belongs to the proxy's namespace: its decoded envelope size (derived
+// arithmetically from the encoded length, so no decode allocation runs before
+// the bound is enforced) plus the fixed per-open overhead. It returns the
+// classification for the caller's open or scrub path.
 func (b *EnvelopeBudget) InspectToken(token string, maxEncodedBytes int) (EnvelopeClass, error) {
-	class := ClassifyEnvelope(token, maxEncodedBytes)
-	if class == EnvelopeOutside {
-		return class, nil
+	if !strings.HasPrefix(token, EnvelopeEncodedFamily) {
+		return EnvelopeOutside, nil
 	}
-	if err := b.Inspect(decodedEnvelopeLen(token)); err != nil {
-		return class, err
+	if err := b.Inspect(decodedEnvelopeLen(token) + EnvelopeOpenOverheadBytes); err != nil {
+		return EnvelopeMalformed, err
 	}
-	return class, nil
+	return ClassifyEnvelope(token, maxEncodedBytes), nil
 }
 
 // decodedEnvelopeLen is the exact decoded byte length of a base64 token

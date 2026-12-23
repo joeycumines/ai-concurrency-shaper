@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -87,7 +88,7 @@ func (h *TranscodeHandler) streamResponse(
 	if context.subscriptionCredential.AccessToken != "" {
 		sourceReader.subscriptionFrames = &subscriptionFrameState{onErrorStatus: func(status int) {
 			context.inBandStatus = Optional[int]{Value: status, Set: true}
-		}}
+		}, onRateLimits: h.cfg.RateLimitsObserver}
 	}
 	if h.cfg.Mapping.UpstreamProtocol == UpstreamResponses && h.cfg.Mapping.ClientProtocol != ClientGemini && context.sealsReasoning() {
 		sourceReader.pairResponses = true
@@ -124,6 +125,9 @@ func (h *TranscodeHandler) streamResponse(
 			context.noteContinuationHop("completed")
 		case streamOutcomeClientAbort, streamOutcomeDownstreamFailure:
 			context.noteContinuationHop("client_canceled")
+		case streamOutcomeLocalConversionFailure:
+			// The hop did not fail upstream: the conversion did.
+			context.noteContinuationHop("local_error")
 		default:
 			context.noteContinuationHop("upstream_error")
 		}
@@ -146,6 +150,7 @@ func (h *TranscodeHandler) streamResponse(
 		outcome.Provenance = ProvenanceUpstreamBodyError
 		outcome.UpstreamFailure = true
 		outcome.DownstreamComplete = downstreamComplete
+		outcome.ErrorDetail = h.streamFailureDetail(observation)
 		// A hold signaled on the streamed response is a header fact that
 		// survives the failed stream, anchored at the TRUE header-receipt
 		// time captured when the upstream response arrived: the remaining
@@ -180,6 +185,9 @@ func (h *TranscodeHandler) streamResponse(
 		outcome.UpstreamAttempted = true
 		outcome.UpstreamStatus = context.inBandStatus
 		outcome.UpstreamFailure = true
+		if outcome.ErrorDetail == "" {
+			outcome.ErrorDetail = fmt.Sprintf("the upstream reported an in-band error (%d)", context.inBandStatus.Value)
+		}
 	}
 	if context.LaterHopStatus.Set {
 		// A later hop's own failure classifies the exchange.
@@ -231,17 +239,35 @@ func (h *TranscodeHandler) streamResponse(
 	}
 }
 
+// streamFailureDetail returns the bounded operator-facing reason for an
+// upstream stream failure: the converter's own error when there is one (a
+// converted upstream error frame normally has no reader error), and the
+// observed classification otherwise.
+func (h *TranscodeHandler) streamFailureDetail(o streamObservation) string {
+	if o.ReaderErr != nil && !errors.Is(o.ReaderErr, io.EOF) {
+		// The reader error can embed an outbound URL; sanitize it exactly
+		// like the transport site before it enters the log.
+		return h.boundErrorMessage(sanitizeUpstreamTransportError(o.ReaderErr).Error())
+	}
+	if o.SawUpstreamErrorFrame {
+		return "the upstream sent an error frame mid-stream"
+	}
+	return "the upstream stream ended without a terminal event"
+}
+
 // openContinuationHop dials the next continuation hop and returns its body.
 func (h *TranscodeHandler) openContinuationHop(r *http.Request, context *ExchangeContext, token string) (io.ReadCloser, error) {
 	request := *context.CanonicalRequest
 	request.ContinuationToken = token
 	body, _, err := h.renderUpstream(request, context)
 	if err != nil {
-		return nil, err
+		context.noteContinuationHop("local_error")
+		return nil, fmt.Errorf("%w: %w", errContinuationHopLocal, err)
 	}
 	outReq, err := h.buildUpstreamRequest(r, body, context)
 	if err != nil {
-		return nil, err
+		context.noteContinuationHop("local_error")
+		return nil, fmt.Errorf("%w: %w", errContinuationHopLocal, err)
 	}
 	resp, err := h.roundTrip(outReq)
 	receivedAt := time.Now()

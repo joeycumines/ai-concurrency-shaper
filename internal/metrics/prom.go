@@ -104,9 +104,6 @@ func WritePrometheusFleetWithServer(w io.Writer, server *ServerCollector, provid
 				}
 			}
 		}
-	}
-	if server != nil {
-		snap := server.Snapshot()
 		if len(snap.KeyringReload) > 0 {
 			results := make([]string, 0, len(snap.KeyringReload))
 			for result := range snap.KeyringReload {
@@ -145,30 +142,39 @@ func WritePrometheusFleetWithServer(w io.Writer, server *ServerCollector, provid
 				}
 			}
 		}
-		for _, reading := range snap.ReferenceStores {
-			if !validLabelValues(reading.Scope, reading.Backend) {
-				continue
-			}
-			scope := "scope=\"" + escapeLabelValue(reading.Scope) + "\",backend=\"" + escapeLabelValue(reading.Backend) + "\""
-			if reading.Backend == "memory" {
-				if _, err := fmt.Fprintf(w, "shaper_reasoning_reference_store_entries{%s} %d\n", scope, reading.Entries); err != nil {
+		// One contiguous run per metric family: every store's series for a
+		// family are written together, never interleaved with another family.
+		families := []struct {
+			name        string
+			extraLabels string
+			value       func(reading ReferenceStoreSnapshot) (int64, bool)
+		}{
+			{"shaper_reasoning_reference_store_entries", "", func(reading ReferenceStoreSnapshot) (int64, bool) {
+				return int64(reading.Entries), reading.Backend == "memory"
+			}},
+			{"shaper_reasoning_reference_store_bytes", "", func(reading ReferenceStoreSnapshot) (int64, bool) {
+				return reading.Bytes, reading.Backend == "memory"
+			}},
+			{"shaper_reasoning_reference_store_evictions_total", "", func(reading ReferenceStoreSnapshot) (int64, bool) {
+				return reading.Evictions, reading.Backend == "memory"
+			}},
+			{"shaper_reasoning_reference_store_connections", ",state=\"idle\"", func(reading ReferenceStoreSnapshot) (int64, bool) {
+				return int64(reading.IdleConns), reading.Backend != "memory"
+			}},
+			{"shaper_reasoning_reference_store_connections", ",state=\"open\"", func(reading ReferenceStoreSnapshot) (int64, bool) {
+				return int64(reading.OpenConns), reading.Backend != "memory"
+			}},
+		}
+		for _, family := range families {
+			for _, reading := range snap.ReferenceStores {
+				value, ok := family.value(reading)
+				if !ok || !validLabelValues(reading.Scope, reading.Backend) {
+					continue
+				}
+				scope := "scope=\"" + escapeLabelValue(reading.Scope) + "\",backend=\"" + escapeLabelValue(reading.Backend) + "\""
+				if _, err := fmt.Fprintf(w, "%s{%s%s} %d\n", family.name, scope, family.extraLabels, value); err != nil {
 					return err
 				}
-				if _, err := fmt.Fprintf(w, "shaper_reasoning_reference_store_bytes{%s} %d\n", scope, reading.Bytes); err != nil {
-					return err
-				}
-				if _, err := fmt.Fprintf(w, "shaper_reasoning_reference_store_evictions_total{%s} %d\n", scope, reading.Evictions); err != nil {
-					return err
-				}
-				continue
-			}
-			if _, err := fmt.Fprintf(w,
-				"shaper_reasoning_reference_store_connections{%s,state=\"idle\"} %d\n", scope, reading.IdleConns); err != nil {
-				return err
-			}
-			if _, err := fmt.Fprintf(w,
-				"shaper_reasoning_reference_store_connections{%s,state=\"open\"} %d\n", scope, reading.OpenConns); err != nil {
-				return err
 			}
 		}
 	}

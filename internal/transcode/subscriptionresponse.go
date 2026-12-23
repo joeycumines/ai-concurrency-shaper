@@ -15,7 +15,7 @@ import (
 func (h *TranscodeHandler) subscriptionJSONResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, exchange *ExchangeContext) {
 	body, err := readSubscriptionTerminal(resp.Body, h.cfg.BodyLimits, func(status int) {
 		exchange.inBandStatus = Optional[int]{Value: status, Set: true}
-	})
+	}, h.cfg.RateLimitsObserver)
 	_ = resp.Body.Close() // The upstream segment has ended, or is being abandoned.
 	if err != nil {
 		if r.Context().Err() != nil && isContextCancellationError(err) {
@@ -41,14 +41,14 @@ func (h *TranscodeHandler) subscriptionJSONResponse(w http.ResponseWriter, r *ht
 	h.jsonResponse(w, r, resp, exchange)
 }
 
-func readSubscriptionTerminal(body io.Reader, limits BodyLimits, onErrorStatus func(int)) ([]byte, error) {
+func readSubscriptionTerminal(body io.Reader, limits BodyLimits, onErrorStatus func(int), onRateLimits func([]byte)) ([]byte, error) {
 	limit := limits.SuccessfulResponseBytes
 	if limit <= 0 {
 		limit = 32 << 20
 	}
 	bounded := &io.LimitedReader{R: body, N: limit + 1}
 	reader := NewSSEReaderWithLimits(bounded, limits.SSELineBytes, limits.SSEFrameBytes)
-	reader.subscriptionFrames = &subscriptionFrameState{onErrorStatus: onErrorStatus}
+	reader.subscriptionFrames = &subscriptionFrameState{onErrorStatus: onErrorStatus, onRateLimits: onRateLimits}
 	fsm := newResponsesStreamFSM()
 	for {
 		frame, err := reader.Next()

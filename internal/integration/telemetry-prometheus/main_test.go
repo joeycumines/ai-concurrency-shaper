@@ -110,6 +110,23 @@ func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	u.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
+	if strings.HasPrefix(r.URL.Path, "/m/") {
+		// A Messages upstream: its transformation report is the anthropic
+		// dialect family.
+		_, _ = io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",`+
+			`"content":[{"type":"text","text":"answer"}],"input_transformations":[{"reason":"prefix_mismatch"}],`+
+			`"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}`)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/r/") {
+		// A Responses upstream: its transformation report is the responses
+		// dialect family.
+		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","created_at":1,"model":"gpt-x","status":"completed",`+
+			`"output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"answer","annotations":[]}]}],`+
+			`"input_transformations":[{"reason":"prefix_mismatch"}],`+
+			`"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}`)
+		return
+	}
 	_, _ = io.WriteString(w, `{
 		"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",
 		"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_content":"hidden"}}],
@@ -429,4 +446,26 @@ func (u *scriptedUpstream) resetContinuation() {
 	u.mu.Lock()
 	u.continued = false
 	u.mu.Unlock()
+}
+
+// TestAnthropicInputTransformationsFamilyScraped proves a Messages upstream's
+// transformation report increments the anthropic-dialect metric through
+// Prometheus.
+func TestAnthropicInputTransformationsFamilyScraped(t *testing.T) {
+	status, body := post(t, shaperURL+"/m/v1/responses", `{"model":"mm","input":"transform"}`)
+	if status != http.StatusOK {
+		t.Fatalf("anthropic transformation turn: %d %s", status, body)
+	}
+	waitForFamily(t, `shaper_upstream_reasoning_transformations_total{dialect="messages"}`)
+}
+
+// TestResponsesInputTransformationsFamilyScraped proves a Responses upstream's
+// transformation report increments the responses-dialect metric.
+func TestResponsesInputTransformationsFamilyScraped(t *testing.T) {
+	status, body := post(t, shaperURL+"/r/v1/messages",
+		`{"model":"mr","max_tokens":64,"messages":[{"role":"user","content":"transform"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("responses transformation turn: %d %s", status, body)
+	}
+	waitForFamily(t, `shaper_upstream_reasoning_transformations_total{dialect="responses"}`)
 }

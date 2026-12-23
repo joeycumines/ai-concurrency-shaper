@@ -23,7 +23,7 @@ type EnvelopeKeyring struct {
 	current atomic.Pointer[EnvelopeKeyringSnapshot]
 }
 
-// NewEnvelopeKeys returns an empty keyring.
+// NewEnvelopeKeyring returns an empty keyring.
 func NewEnvelopeKeyring() *EnvelopeKeyring { return &EnvelopeKeyring{} }
 
 // Load returns the current snapshot, or nil before the first store.

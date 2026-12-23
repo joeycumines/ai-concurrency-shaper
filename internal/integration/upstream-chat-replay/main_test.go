@@ -165,12 +165,16 @@ func TestMessagesChatReasoningReplay(t *testing.T) {
 	for _, tc := range []struct {
 		provider string
 		want     []string
+		// member is the ONE provider member this mode may send: the contract
+		// is "restores exactly its own member", so every other member must be
+		// absent from the replayed upstream request.
+		member string
 	}{
-		{"replay-off", nil},
-		{"replay-content", []string{`"reasoning_content":"hidden"`}},
-		{"replay-reasoning", []string{`"reasoning":"hidden"`}},
-		{"replay-details", []string{`"reasoning_details":[`}},
-		{"replay-extra", []string{`"extra_content":{"google":{"thought_signature":"opaque-thought"}}`}},
+		{"replay-off", nil, ""},
+		{"replay-content", []string{`"reasoning_content":"hidden"`}, `"reasoning_content":`},
+		{"replay-reasoning", []string{`"reasoning":"hidden"`}, `"reasoning":`},
+		{"replay-details", []string{`"reasoning_details":[`}, `"reasoning_details":[`},
+		{"replay-extra", []string{`"extra_content":{"google":{"thought_signature":"opaque-thought"}}`}, `"extra_content":`},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			base := "http://shaper:8080/" + tc.provider
@@ -225,6 +229,14 @@ func TestMessagesChatReasoningReplay(t *testing.T) {
 					t.Errorf("the replayed upstream request is missing %s: %.800s", want, sent)
 				}
 			}
+			for _, foreign := range []string{`"reasoning_content":`, `"reasoning":`, `"reasoning_details":[`, `"extra_content":`} {
+				if foreign == tc.member {
+					continue
+				}
+				if strings.Contains(sent, foreign) {
+					t.Errorf("mode %s leaked %s upstream: %.800s", tc.provider, foreign, sent)
+				}
+			}
 		})
 	}
 }
@@ -254,12 +266,14 @@ func TestResponsesChatReasoningReplay(t *testing.T) {
 	for _, tc := range []struct {
 		provider string
 		want     []string
+		// member is the ONE provider member this mode may send.
+		member string
 	}{
-		{"replay-off", nil},
-		{"replay-content", []string{`"reasoning_content":"hidden"`}},
-		{"replay-reasoning", []string{`"reasoning":"hidden"`}},
-		{"replay-details", []string{`"reasoning_details":[`}},
-		{"replay-extra", []string{`"thought_signature":"opaque-thought"`}},
+		{"replay-off", nil, ""},
+		{"replay-content", []string{`"reasoning_content":"hidden"`}, `"reasoning_content":`},
+		{"replay-reasoning", []string{`"reasoning":"hidden"`}, `"reasoning":`},
+		{"replay-details", []string{`"reasoning_details":[`}, `"reasoning_details":[`},
+		{"replay-extra", []string{`"thought_signature":"opaque-thought"`}, `"thought_signature":`},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			base := "http://shaper:8080/" + tc.provider
@@ -288,6 +302,14 @@ func TestResponsesChatReasoningReplay(t *testing.T) {
 			for _, want := range tc.want {
 				if !strings.Contains(sent, want) {
 					t.Errorf("the replayed upstream request is missing %s: %.800s", want, sent)
+				}
+			}
+			for _, foreign := range []string{`"reasoning_content":`, `"reasoning":`, `"reasoning_details":[`, `"thought_signature":`} {
+				if foreign == tc.member {
+					continue
+				}
+				if strings.Contains(sent, foreign) {
+					t.Errorf("mode %s leaked %s upstream: %.800s", tc.provider, foreign, sent)
 				}
 			}
 		})
@@ -341,7 +363,7 @@ func geminiReplayTurn(t *testing.T, body string) string {
 		}
 	}
 	if strings.Contains(body, "data: ") {
-		for _, line := range strings.Split(body, "\n") {
+		for line := range strings.SplitSeq(body, "\n") {
 			if payload, ok := strings.CutPrefix(line, "data: "); ok && strings.TrimSpace(payload) != "[DONE]" {
 				collect(payload)
 			}

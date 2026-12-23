@@ -24,8 +24,10 @@ type SSEReader struct {
 	frameMax           int
 	subscriptionFrames *subscriptionFrameState
 	pairResponses      bool
-	lookahead          *SSEEvent
-	lookaheadErr       error
+	// pending holds frames read ahead while a reasoning carrier collects its
+	// following sibling announcements; pendingErr is delivered after them.
+	pending    []SSEEvent
+	pendingErr error
 }
 
 // NewSSEReaderWithLimits wraps r with explicit line and frame bounds. Zero
@@ -40,27 +42,51 @@ func NewSSEReaderWithLimits(r io.Reader, lineMax, frameMax int) *SSEReader {
 	return &SSEReader{br: bufio.NewReader(r), lineMax: lineMax, frameMax: frameMax}
 }
 
+// maxPairedItemIDs bounds the sibling announcements one reasoning carrier may
+// collect, so a pathological stream cannot grow the read-ahead without limit.
+const maxPairedItemIDs = 32
+
 // Next returns the next SSE event, or io.EOF at the end of the stream.
 func (r *SSEReader) Next() (SSEEvent, error) {
 	var frame SSEEvent
 	var err error
-	if r.lookahead != nil {
-		frame, err = *r.lookahead, r.lookaheadErr
-		r.lookahead, r.lookaheadErr = nil, nil
-	} else {
+	switch {
+	case len(r.pending) > 0:
+		frame = r.pending[0]
+		r.pending = r.pending[1:]
+		// The parser delivers a final frame together with its error; keep
+		// that pairing when the queued frames drain.
+		if len(r.pending) == 0 && r.pendingErr != nil {
+			err, r.pendingErr = r.pendingErr, nil
+		}
+	default:
 		frame, err = r.nextVisibleFrame()
 	}
 	if !r.pairResponses || err != nil || !responsesReasoningDone(frame) {
 		return frame, err
 	}
-	// The following announcement already carries the original item's id.
-	// Hold only the reasoning carrier for this one frame; visible deltas
-	// before and after it still stream in order.
-	next, nextErr := r.nextVisibleFrame()
-	r.lookahead, r.lookaheadErr = &next, nextErr
-	if id := responsesFollowingItemID(next); id != "" {
-		frame.PairedItemIDs = []string{id}
+	// Collect every following sibling announcement: a parallel-call turn
+	// announces its calls consecutively before any of their deltas, so a
+	// single-frame peek recorded only the first sibling and a later pruned
+	// sibling left the reasoning unpaired. The read-ahead stays bounded and
+	// the frames are replayed in order.
+	var ids []string
+	for len(ids) < maxPairedItemIDs {
+		next, nextErr := r.nextVisibleFrame()
+		r.pending = append(r.pending, next)
+		if nextErr != nil {
+			// Deliver the error with the last queued frame, exactly as the
+			// SSE parser pairs a final frame with io.EOF.
+			r.pendingErr = nextErr
+			break
+		}
+		id := responsesFollowingItemID(next)
+		if id == "" {
+			break
+		}
+		ids = append(ids, id)
 	}
+	frame.PairedItemIDs = ids
 	return frame, nil
 }
 

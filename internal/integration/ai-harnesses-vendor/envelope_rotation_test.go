@@ -6,9 +6,12 @@ package integration
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"testing"
+	"time"
 )
 
 // envelopeKeyFile is the shared key file mounted into the shaper and the driver.
@@ -39,8 +42,30 @@ func rotateEnvelopeKey(t *testing.T) {
 		}
 		sighup(t)
 	}
+	reloads := func() float64 {
+		t.Helper()
+		for _, sample := range scrape(t, "shaper_envelope_keyring_reload_total") {
+			if sample.Labels["result"] == "success" {
+				value, err := strconv.ParseFloat(sample.Value, 64)
+				if err != nil {
+					t.Fatalf("reload counter %q: %v", sample.Value, err)
+				}
+				return value
+			}
+		}
+		return 0
+	}
+	before := reloads()
 	write(string(current) + next + "\n")
 	write(next + "\n" + string(current))
+	// The rotation is only proven by the shaper having reloaded: a key file
+	// rewrite the process ignored would make the survival assertions vacuous.
+	waitFor(t, "the shaper to reload the rotated keyring", 10*time.Second, func() error {
+		if got := reloads(); got <= before {
+			return fmt.Errorf("successful keyring reloads = %v, want more than %v", got, before)
+		}
+		return nil
+	})
 }
 
 // sighup sends a real SIGHUP to the shaper through the shared PID namespace.

@@ -209,12 +209,13 @@ func warnEnvelopeKeyFileACL(path string) {
 		return
 	}
 	for _, ace := range strings.Split(sddl[daclIndex:], "(") {
+		// SDDL ACE form: (ace_type;ace_flags;rights;object_guid;inherit_object_guid;account_sid)
 		fields := strings.Split(strings.TrimSuffix(ace, ")"), ";")
-		if len(fields) != 5 || !strings.EqualFold(fields[0], "A") {
+		if len(fields) != 6 || !strings.EqualFold(fields[0], "A") {
 			continue
 		}
 		mask := fields[2]
-		sid := fields[4]
+		sid := fields[5]
 		if sid == "" || sid == userSID {
 			continue
 		}

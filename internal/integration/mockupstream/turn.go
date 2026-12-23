@@ -40,6 +40,9 @@ type turn struct {
 	// InBandStatus scripts an SSE error frame carrying this status after the
 	// response committed, the shape the subscription backend uses.
 	InBandStatus int `json:"inBandStatus,omitempty"`
+	// RateLimits scripts an in-band codex.rate_limits telemetry frame, the
+	// quota shape the subscription backend sends alongside inference.
+	RateLimits bool `json:"rateLimits,omitempty"`
 	// MalformedFrame scripts an invalid WebSocket text frame in place of a
 	// generation reply.
 	MalformedFrame bool `json:"malformedFrame,omitempty"`

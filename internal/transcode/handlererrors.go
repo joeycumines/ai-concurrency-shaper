@@ -211,6 +211,7 @@ func (h *TranscodeHandler) writeUpstreamHTTPError(
 	}
 	client := ClientProtocol(h.cfg.Mapping.ClientProtocol)
 	apiErr.Message = h.boundErrorMessage(apiErr.Message)
+	outcome.ErrorDetail = apiErr.Message
 	if err := h.writeDialectOrCommittedStreamError(r, w, client, apiErr); err != nil {
 		// A failed downstream write is a fact about the exchange, not a
 		// log line: the translated error was never delivered. The recorded
@@ -252,6 +253,7 @@ func (h *TranscodeHandler) writeUpstreamBodyError(
 		UpstreamStatus:    Optional[int]{Value: apiErr.Status, Set: true},
 		Provenance:        ProvenanceUpstreamBodyError,
 		UpstreamFailure:   true,
+		ErrorDetail:       apiErr.Message,
 		// The upstream's Retry-After is a header fact that survives the
 		// failed body transfer: the rate-signalled hold must be recorded
 		// even when the error body could not be read, anchored at header
@@ -295,6 +297,7 @@ func (h *TranscodeHandler) writeUpstreamSemanticFailure(
 		UpstreamStatus:    Optional[int]{Value: upstreamStatus, Set: true},
 		Provenance:        ProvenanceUpstreamHTTP,
 		UpstreamFailure:   true,
+		ErrorDetail:       apiErr.Message,
 	}
 	if writeErr != nil {
 		if r.Context().Err() != nil {
@@ -360,6 +363,7 @@ func (h *TranscodeHandler) writeDialectHTTPError(
 		LocalFailure: provenance == ProvenanceLocalRequestConversionError ||
 			provenance == ProvenanceLocalResponseConversionError ||
 			provenance == ProvenanceLocalStreamValidationError,
+		ErrorDetail: apiErr.Message,
 	}
 	if writeErr != nil {
 		// The translated error was never delivered: the exchange did not

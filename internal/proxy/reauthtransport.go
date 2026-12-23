@@ -125,10 +125,15 @@ func (t *reauthTransport) roundTripSubscription(req *http.Request, source *auth.
 	// already pinned for this exchange.
 	current := credential
 	if !source.GatewayManaged() {
-		var err error
-		current, err = source.Snapshot(req.Context())
-		if err != nil {
-			return nil, err
+		// A snapshot failure is a local credential-source condition, not an
+		// upstream one: returning it here would be retried as a transport
+		// error and fed to the circuit breaker, violating the admission
+		// invariant that only definitive upstream outcomes count. The pinned
+		// credential is the best available (exactly the generic path's
+		// policy), and an upstream rejection still takes the refresh path
+		// below.
+		if snapshot, err := source.Snapshot(req.Context()); err == nil {
+			current = snapshot
 		}
 	}
 	send := req.Clone(auth.WithSubscriptionCredential(req.Context(), source, current))

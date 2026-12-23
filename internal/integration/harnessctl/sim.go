@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,10 @@ import (
 	"strings"
 	"time"
 )
+
+// controlHTTPClient bounds every control-API and metrics call so a hung
+// endpoint cannot block a command past its own timeout.
+var controlHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 // simBase resolves the simulator control URL: explicit flag, else the
 // Compose service name.
@@ -25,7 +30,12 @@ func simPost(base, path string) error {
 }
 
 func simPostBody(base, path string, body []byte) error {
-	resp, err := http.Post(base+path, "application/json", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := controlHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -38,7 +48,15 @@ func simPostBody(base, path string, body []byte) error {
 }
 
 func simGet(base, path string) ([]byte, int, error) {
-	resp, err := http.Get(base + path)
+	return simGetContext(context.Background(), base, path)
+}
+
+func simGetContext(ctx context.Context, base, path string) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	resp, err := controlHTTPClient.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -52,13 +70,14 @@ func simWaitHeld(base, profile string, timeout time.Duration) error {
 	if base == "" {
 		base = simBase("")
 	}
-	deadline := time.Now().Add(timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	for {
-		_, status, err := simGet(base, "/control/held?profile="+url.QueryEscape(profile))
+		_, status, err := simGetContext(ctx, base, "/control/held?profile="+url.QueryEscape(profile))
 		if err == nil && status == http.StatusOK {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil {
 			return fmt.Errorf("timed out after %s waiting for profile %q to hold a stream", timeout, profile)
 		}
 		time.Sleep(100 * time.Millisecond)

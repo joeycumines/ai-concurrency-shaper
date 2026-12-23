@@ -99,19 +99,11 @@ func isRepeatedTerminalChunk(chunk ChatStreamResponse, finishReason string) bool
 // and the usage totals when present. It emits no events: accounting frames
 // never render downstream.
 func (s *chatResponsesStreamState) absorbPhase2Accounting(chunk ChatStreamResponse) error {
-	if chunk.ID != "" && chunk.ID != s.chunkID {
-		return s.wireError(fmt.Errorf(
-			"chat stream chunk id %q does not match the first chunk id %q",
-			chunk.ID,
-			s.chunkID,
-		))
-	}
-	if chunk.Model != "" && chunk.Model != s.chunkModel {
-		return s.wireError(fmt.Errorf(
-			"chat stream chunk model %q does not match the first chunk model %q",
-			chunk.Model,
-			s.chunkModel,
-		))
+	// Stable chunk identity, pinned lazily: a gateway may omit id/model on
+	// pure accounting frames, and an identity-less prefix must not make an
+	// identified tail a protocol error.
+	if err := s.pinChunkIdentity(chunk); err != nil {
+		return err
 	}
 	if chunk.MissingObject && !s.chunkObjectNoted {
 		if err := s.report.Note(

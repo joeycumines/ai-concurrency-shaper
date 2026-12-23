@@ -73,6 +73,9 @@ func (p *Provider) validateChatGPT() error {
 		if p.ChatGPTCredentialFile != "" || p.ChatGPTSharedCodex {
 			return errors.New("-chatgpt-gateway-inference-header cannot be combined with -chatgpt-credentials or -chatgpt-shared-codex")
 		}
+		if p.ChatGPTLogin != "" {
+			return errors.New("-chatgpt-gateway-inference-header cannot be combined with -chatgpt-login: a gateway mount holds no stored credential to log in to")
+		}
 	}
 	if p.ChatGPTProfile != "siwc" && p.ChatGPTHostIDFile != "" {
 		return errors.New("-chatgpt-host-id-file requires -chatgpt-profile siwc")

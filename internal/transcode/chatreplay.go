@@ -103,7 +103,7 @@ func chatReplayFactsOrLoss(body []byte, context *ExchangeContext, report *Conver
 }
 
 // sealChatReasoning captures the active mode's reasoning text as a
-// chat_reasoning_text record and appends its carrier to the response.
+// chat_reasoning_text record and prepends its carrier to the response.
 func sealChatReasoning(
 	response *CanonicalResponse,
 	facts ChatReplayFacts,
@@ -234,17 +234,22 @@ func (s *chatResponsesStreamState) sealStreamReasoning() ([]ResponsesSSEEvent, e
 	if sourceField == "" {
 		sourceField = "reasoning"
 	}
-	record, err := json.Marshal(map[string]string{"text": s.reasoningSeen.String(), "source_field": sourceField})
+	var text strings.Builder
+	text.WriteString(s.reasoningSeen.String())
+	// Reasoning held behind an incomplete tool call has not been converted yet,
+	// but it belongs to this turn: it is released after the seal, so reading
+	// only the converted text would drop it from the record.
+	for _, held := range s.heldContent {
+		heldText, _, _ := resolveChatReasoningSpelling(held.Reasoning, held.ReasoningContent, "reasoning", "reasoning_content")
+		text.WriteString(heldText)
+	}
+	record, err := json.Marshal(map[string]string{"text": text.String(), "source_field": sourceField})
 	if err != nil {
 		return nil, err
 	}
 	unit, err := replayUnitFromArtifact(reasoningChatReasoningText, record)
 	if err != nil {
 		return nil, err
-	}
-	for _, pending := range s.pendingCalls {
-		unit.Anchor.NextCallID = pending.callID
-		break
 	}
 	token, ok := s.ctx.sealReasoningUnits(nil, unit)
 	if !ok {
@@ -267,11 +272,11 @@ func (s *chatResponsesStreamState) sealStreamReasoning() ([]ResponsesSSEEvent, e
 	outputIndex := s.itemIndex
 	s.itemIndex++
 	s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, openPartIndex: -1, item: item})
-	events := append(closes, reasoningCloses...)
-	return append(events,
-		s.builder.OutputItemAdded(outputIndex, item),
-		s.builder.OutputItemDone(outputIndex, item),
-	), nil
+	// Hold the carrier for the terminal release: a tool-use block can still be
+	// open here, and a reasoning item emitted inside it fails the downstream
+	// stream lifecycle. The held events are built after the item closures.
+	s.heldCarriers = append(s.heldCarriers, heldCarrier{outputIndex: outputIndex, item: item})
+	return append(closes, reasoningCloses...), nil
 }
 
 // mergeReasoningDetailsFragment folds one streamed details array into the
@@ -361,6 +366,17 @@ func (s *chatResponsesStreamState) mergedReasoningDetails() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// hasHeldReasoning reports whether content held behind an incomplete tool call
+// carries reasoning the sealed record must still include.
+func (s *chatResponsesStreamState) hasHeldReasoning() bool {
+	for _, held := range s.heldContent {
+		if derefStr(held.Reasoning) != "" || derefStr(held.ReasoningContent) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // sealStreamReplay seals the active mode's streamed artifacts into carriers.
 func (s *chatResponsesStreamState) sealStreamReplay() ([]ResponsesSSEEvent, error) {
 	mode := s.ctx.chatReplayMode()
@@ -370,11 +386,20 @@ func (s *chatResponsesStreamState) sealStreamReplay() ([]ResponsesSSEEvent, erro
 	s.replayNoted = true
 	switch mode {
 	case "reasoning_content", "reasoning":
-		if s.reasoningSeen.Len() == 0 {
+		if s.reasoningSeen.Len() == 0 && !s.hasHeldReasoning() {
 			return nil, nil
 		}
 		return s.sealStreamReasoning()
 	case "reasoning_details":
+		// Content held behind an incomplete tool call is released after the
+		// seal, so its details are folded in here before the merge is read.
+		for _, held := range s.heldContent {
+			if len(held.ReasoningDetails) > 0 {
+				if err := s.mergeReasoningDetailsFragment(held.ReasoningDetails); err != nil {
+					return nil, err
+				}
+			}
+		}
 		details, err := s.mergedReasoningDetails()
 		if err != nil || len(details) == 0 {
 			return nil, err
@@ -413,11 +438,10 @@ func (s *chatResponsesStreamState) sealStreamCarrier(family reasoningFamily, art
 	outputIndex := s.itemIndex
 	s.itemIndex++
 	s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, openPartIndex: -1, item: item})
-	events := append(closes, reasoningCloses...)
-	return append(events,
-		s.builder.OutputItemAdded(outputIndex, item),
-		s.builder.OutputItemDone(outputIndex, item),
-	), nil
+	// Held like the reasoning-text carrier: it must follow the terminal's item
+	// closures, never interrupt an open tool-use block.
+	s.heldCarriers = append(s.heldCarriers, heldCarrier{outputIndex: outputIndex, item: item})
+	return append(closes, reasoningCloses...), nil
 }
 
 // sealStreamExtraContent seals the streamed Google thought signatures.

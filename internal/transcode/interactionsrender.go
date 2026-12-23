@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminiinteractions"
@@ -52,7 +51,7 @@ func RenderInteractionsRequest(request CanonicalRequest, context *ExchangeContex
 	}
 	if request.ContinuationToken != "" {
 		// Opaque upstream state, forwarded unchanged as the wire's raw member.
-		out.ContinuationToken = geminiinteractions.Raw(strconv.Quote(request.ContinuationToken))
+		out.ContinuationToken = rawJSONString(request.ContinuationToken)
 	}
 	if context != nil && context.UpstreamModel != "" {
 		out.Model = context.UpstreamModel
@@ -150,6 +149,17 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 			}
 		}
 		before := len(steps)
+		// Signature records are identity-keyed, not position-keyed: a client
+		// decoder may canonicalize the call and its signature carrier in
+		// either order (the batch Interactions decoder emits the carrier
+		// first). A record that finds no step yet is applied once the turn's
+		// steps exist.
+		type stepSignature struct {
+			path             string
+			stepType, stepID string
+			signature        string
+		}
+		var deferred []stepSignature
 		for j, part := range turn.Parts {
 			path := fmt.Sprintf("turns[%d].parts[%d]", i, j)
 			switch p := part.(type) {
@@ -166,14 +176,19 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 					if err := json.Unmarshal(p.Data, &record); err != nil {
 						return nil, fmt.Errorf("%s: %w", path, errInvalidReasoning)
 					}
-					for i := range steps {
-						if steps[i].Type != record.StepType {
+					matched := false
+					for k := before; k < len(steps); k++ {
+						if steps[k].Type != record.StepType {
 							continue
 						}
-						if steps[i].ID == record.StepID || (steps[i].CallID != "" && steps[i].CallID == record.StepID) {
-							steps[i].Signature = record.Signature
+						if steps[k].ID == record.StepID || (steps[k].CallID != "" && steps[k].CallID == record.StepID) {
+							steps[k].Signature = record.Signature
+							matched = true
 							break
 						}
+					}
+					if !matched {
+						deferred = append(deferred, stepSignature{path: path, stepType: record.StepType, stepID: record.StepID, signature: record.Signature})
 					}
 					continue
 				}
@@ -220,6 +235,27 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 			}
 		}
 		flush()
+		for _, sig := range deferred {
+			matched := false
+			for k := before; k < len(steps); k++ {
+				if steps[k].Type != sig.stepType {
+					continue
+				}
+				if steps[k].ID == sig.stepID || (steps[k].CallID != "" && steps[k].CallID == sig.stepID) {
+					steps[k].Signature = sig.signature
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				// The carrier names a step this request does not carry: the
+				// signature cannot be restored, which is observable.
+				if err := report.Lose(policy, FeatureGeminiThoughtSignature, sig.path,
+					"a step signature names a step this request does not carry"); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if len(steps) == before {
 			return nil, fmt.Errorf("turn %d has no content that this upstream can carry", i)
 		}
@@ -264,4 +300,16 @@ func interactionsContent(part CanonicalPart, path string, report *ConversionRepo
 	return geminiinteractions.Content{}, &UnrepresentableError{
 		Protocol: "interactions", Path: path, Detail: fmt.Sprintf("the part %T has no Interactions form", part),
 	}
+}
+
+// rawJSONString encodes an opaque string as a JSON string member value:
+// control characters and quotes use JSON escapes (strconv.Quote would emit Go
+// escapes that are not JSON).
+func rawJSONString(value string) geminiinteractions.Raw {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		// A string always marshals.
+		return nil
+	}
+	return geminiinteractions.Raw(encoded)
 }

@@ -224,6 +224,10 @@ func TestGeminiSignatureStoreCanonicalArguments(t *testing.T) {
 	if first == namespaced {
 		t.Fatal("different namespaces share a key")
 	}
+	otherName := store.Key("scope", "call", "ns", "g", json.RawMessage(`{"a":1,"b":2}`))
+	if first == otherName {
+		t.Fatal("different function names share a key")
+	}
 }
 
 // TestGeminiSignatureStoreHonorsExchangeScopeIsolation proves the automatic

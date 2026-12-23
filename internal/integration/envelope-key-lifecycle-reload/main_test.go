@@ -268,7 +268,6 @@ func TestInitFileRace(t *testing.T) {
 func TestSIGHUPRotation(t *testing.T) {
 	oldFile := readKeyFile(t)
 	first, firstKid := sealTurn(t, shaperAURL, "/p")
-	_ = first
 
 	next := freshKey(t)
 	writeKeyFile(t, next+"\n"+oldFile)
@@ -315,9 +314,6 @@ func TestCorruptKeyFileRollback(t *testing.T) {
 	_, after := sealTurn(t, shaperAURL, "/p")
 	if kid := envelopeKid(t, after); kid != kidBefore {
 		t.Fatalf("a corrupt key file changed the keyring: %s then %s", kidBefore, kid)
-	}
-	if got := metricSeries(t, metricsA, "shaper_principal_jwks_refresh_total"); got != -1 {
-		// sanity: an unrelated family is absent
 	}
 	if got := metricSeries(t, "http://shaper-a:9090", "shaper_envelope_keyring_reload_total", `result="error"`); got < 1 {
 		t.Fatalf("reload error count = %v, want at least 1", got)

@@ -108,7 +108,7 @@ func RenderMessagesRequest(
 		if behavior != "" {
 			out.Thinking.BlockBinding = &anthropicmessages.ThinkingBlockBinding{PrefixMismatchBehavior: behavior}
 			if context != nil {
-				context.UpstreamAnthropicBetas = append(context.UpstreamAnthropicBetas, anthropicThinkingBindingBeta)
+				context.UpstreamAnthropicBetas = append(context.UpstreamAnthropicBetas, ThinkingBindingBeta)
 			}
 		}
 		// The Messages target carries the client's thinking display
@@ -174,8 +174,8 @@ func messagesMaxTokens(
 	)
 }
 
-// anthropicThinkingBindingBeta gates thinking.block_binding upstream.
-const anthropicThinkingBindingBeta = "thinking-binding-controls-2026-08-01"
+// ThinkingBindingBeta gates thinking.block_binding upstream.
+const ThinkingBindingBeta = "thinking-binding-controls-2026-08-01"
 
 // renderMessagesTurns fills the system field and the message list. System and
 // developer turns that precede the first dialog turn become the system field.

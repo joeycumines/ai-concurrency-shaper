@@ -240,7 +240,9 @@ type PrincipalRejectionKey struct {
 // histogram; the implicit final bucket is +Inf.
 var EnvelopeBytesBuckets = []float64{256, 1024, 4096, 16384, 65536, 262144, 1048576}
 
-// EnvelopeByteHistogram is one cumulative envelope-size histogram.
+// EnvelopeByteHistogram is one envelope-size histogram. Counts holds one
+// count per EnvelopeBytesBuckets entry (the implicit +Inf bucket is derived);
+// the export accumulates them into the cumulative form.
 type EnvelopeByteHistogram struct {
 	Counts []int64
 	Sum    float64
@@ -322,7 +324,7 @@ func (c *Collector) IncGeminiSignatureStoreOperation(op, outcome string) {
 }
 
 // IncContinuationHop records one continuation hop outcome (completed,
-// hop_limit, upstream_error, client_canceled) by upstream dialect.
+// hop_limit, upstream_error, local_error, client_canceled) by upstream dialect.
 func (c *Collector) IncContinuationHop(dialect, outcome string) {
 	if dialect == "" || outcome == "" {
 		return

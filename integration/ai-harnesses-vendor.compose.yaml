@@ -26,6 +26,19 @@ services:
     volumes:
       - keyfiles:/keys
 
+  # The rotating exec: credential helper, published to a volume the scratch
+  # shaper can execute (it carries no shell or tooling of its own).
+  credinit:
+    build:
+      context: .
+      dockerfile: internal/integration/ai-harnesses-vendor/Dockerfile
+    entrypoint:
+      - "sh"
+      - "-c"
+      - "cp /usr/local/bin/rotatingcred /creds/rotatingcred && chmod 0755 /creds/rotatingcred && chown -R 65532:65532 /creds"
+    volumes:
+      - rotating:/creds
+
   shaper:
     environment:
       - SIM_UPSTREAM_KEY=test-key
@@ -182,6 +195,15 @@ services:
       - "http://upstream:18080/p/gemini-gc-strict-v4"
       # The upstream scripts a continuation hop; the proxy follows it.
       - "-transcode-gemini-auto-continue"
+      # A rotating exec: credential: each hop must resolve a fresh value (the
+      # short TTL forces the helper to run again) and the suite asserts the
+      # hops carried different credentials.
+      - "-auth-source"
+      - "exec:[\"/rotating/rotatingcred\"]"
+      - "-auth-source-ttl"
+      - "1ms"
+      - "-auth-mode"
+      - "goog-api-key"
       - "-prefix"
       - "/claude-code-gemini"
       - "-concurrency"
@@ -1182,8 +1204,11 @@ services:
         condition: service_started
       keyinit:
         condition: service_completed_successfully
+      credinit:
+        condition: service_completed_successfully
     volumes:
       - keyfiles:/keys
+      - rotating:/rotating:ro
 
   claude-code:
     build:
@@ -1282,6 +1307,7 @@ services:
 
 volumes:
   keyfiles:
+  rotating:
 
 networks:
   default:

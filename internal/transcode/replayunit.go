@@ -117,15 +117,12 @@ type ReplayAnchor struct {
 	Phase         string   `json:"phase,omitempty"`
 	// MsgOrdinal is a pointer because ordinal zero is meaningful.
 	MsgOrdinal      *int   `json:"msg_ordinal,omitempty"`
-	NextCallID      string `json:"next_call_id,omitempty"`
-	PartRole        string `json:"part_role,omitempty"`
 	HasText         bool   `json:"has_text,omitempty"`
 	Thought         bool   `json:"thought,omitempty"`
 	TextInContent   bool   `json:"text_in_content,omitempty"`
 	InlineSHA256    string `json:"inline_sha256,omitempty"`
 	StepType        string `json:"step_type,omitempty"`
 	StepID          string `json:"step_id,omitempty"`
-	CompactionMode  string `json:"compaction_mode,omitempty"`
 	GeminiTextBytes *int   `json:"gemini_text_bytes,omitempty"`
 	GeminiCalls     *int   `json:"gemini_calls,omitempty"`
 }
@@ -171,12 +168,6 @@ func anchorMembers(a ReplayAnchor) map[string]any {
 	if a.MsgOrdinal != nil {
 		put("msg_ordinal", json.Number(strconv.Itoa(*a.MsgOrdinal)))
 	}
-	if a.NextCallID != "" {
-		put("next_call_id", a.NextCallID)
-	}
-	if a.PartRole != "" {
-		put("part_role", a.PartRole)
-	}
 	if a.HasText {
 		put("has_text", true)
 	}
@@ -194,9 +185,6 @@ func anchorMembers(a ReplayAnchor) map[string]any {
 	}
 	if a.StepID != "" {
 		put("step_id", a.StepID)
-	}
-	if a.CompactionMode != "" {
-		put("compaction_mode", a.CompactionMode)
 	}
 	if a.GeminiTextBytes != nil {
 		put("gemini_text_bytes", json.Number(strconv.Itoa(*a.GeminiTextBytes)))
@@ -229,29 +217,13 @@ func DecodeReplayAnchor(raw []byte) (ReplayAnchor, error) {
 	return a, nil
 }
 
-// ReplayProvenance records where a record's artifact came from.
-type ReplayProvenance string
-
-const (
-	// ProvenanceUpstreamIssued is an artifact the upstream itself issued.
-	ProvenanceUpstreamIssued ReplayProvenance = "upstream_issued"
-	// ProvenanceProxyCarried is a record the proxy re-sealed from a client carrier.
-	ProvenanceProxyCarried ReplayProvenance = "proxy_carried"
-	// ProvenanceSynthesizedMarker is the proxy's own thinking marker.
-	ProvenanceSynthesizedMarker ReplayProvenance = "synthesized_marker"
-	// ProvenancePlaceholder is a documented placeholder standing in for a lost signature.
-	ProvenancePlaceholder ReplayProvenance = "placeholder"
-)
-
-// ReplayUnit is one decoded replay record: its kind, the anchor that places it,
-// its fields (with each field's original base64 encoding tag), and where its
-// artifact came from.
+// ReplayUnit is one decoded replay record: its kind, the anchor that places
+// it, and its fields with each field's original base64 encoding tag.
 type ReplayUnit struct {
-	Kind       ReplayRecordKind
-	Anchor     ReplayAnchor
-	Fields     ReplayFields
-	EncTags    map[uint8]byte
-	Provenance ReplayProvenance
+	Kind    ReplayRecordKind
+	Anchor  ReplayAnchor
+	Fields  ReplayFields
+	EncTags map[uint8]byte
 }
 
 // field returns one field's bytes and encoding tag.

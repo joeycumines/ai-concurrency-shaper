@@ -105,11 +105,26 @@ func parseCodexRateLimits(raw []byte, now time.Time) (metrics.SubscriptionQuota,
 	return report, usable
 }
 
+// observeCodexRateLimits feeds one in-band codex.rate_limits frame to the
+// quota observer. It is the single observation path for both the WebSocket
+// generation stream and the HTTP SSE/JSON stream, so the two transports can
+// never disagree about what a frame means.
+func observeCodexRateLimits(observer SubscriptionQuotaObserver, raw []byte, now time.Time) {
+	if observer == nil {
+		return
+	}
+	if report, ok := parseCodexRateLimits(raw, now); ok {
+		observer.ObserveSubscriptionQuota(report, "stream")
+	}
+}
+
 // parseInBandWindow reads one window object. Both spellings of the window
 // length are accepted; resets_at is absolute Unix seconds here.
 func parseInBandWindow(raw json.RawMessage) metrics.SubscriptionWindow {
 	var members map[string]json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &members) != nil {
+	if len(raw) == 0 || json.Unmarshal(raw, &members) != nil || len(members) == 0 {
+		// An explicit null or an empty object carries nothing: it must not
+		// clobber the retained window as a known all-zero report.
 		return metrics.SubscriptionWindow{}
 	}
 	var wire struct {
@@ -145,7 +160,13 @@ func parseInBandCredits(raw json.RawMessage) metrics.SubscriptionCredits {
 		Unlimited  bool            `json:"unlimited"`
 		Balance    json.RawMessage `json:"balance"`
 	}
-	if len(raw) == 0 || json.Unmarshal(raw, &wire) != nil {
+	var members map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &members) != nil || len(members) == 0 {
+		// An explicit null or an empty object carries nothing: it must not
+		// clobber the retained credits as a known all-zero report.
+		return metrics.SubscriptionCredits{}
+	}
+	if json.Unmarshal(raw, &wire) != nil {
 		return metrics.SubscriptionCredits{}
 	}
 	credits := metrics.SubscriptionCredits{Known: true, HasCredits: wire.HasCredits, Unlimited: wire.Unlimited}

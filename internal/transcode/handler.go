@@ -172,6 +172,7 @@ func cloneMapping(m Mapping) Mapping {
 		m.ProfileMap.Profiles = profiles
 	}
 	m.AllowedClientQuery = cloneQuerySet(m.AllowedClientQuery)
+	m.ConsumedClientQuery = cloneQuerySet(m.ConsumedClientQuery)
 	return m
 }
 
@@ -331,16 +332,18 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// A decoded/rendered request that amplifies beyond the decoded-request
 		// body limit — or whose echo exceeds the echo bound — is a 413, not a
-		// generic conversion 400.
+		// generic conversion 400. Envelope work budget exhaustion is not a
+		// request error: resolveReasoning degrades it to an observable loss.
 		status := http.StatusBadRequest
-		if errors.Is(err, errDecodedRequestTooLarge) || errors.Is(err, errEchoTooLarge) ||
-			errors.Is(err, errEnvelopeBudgetExceeded) {
+		if errors.Is(err, errDecodedRequestTooLarge) || errors.Is(err, errEchoTooLarge) {
 			status = http.StatusRequestEntityTooLarge
 		}
 		h.logRequestError(r, fmt.Errorf("[%s] convert request: %s", ProvenanceLocalRequestConversionError, h.boundErrorMessage(err.Error())))
 		message := "convert request: " + h.boundErrorMessage(err.Error())
 		if extra, ok := errors.AsType[*messagesExtraInputError](err); ok {
 			message = h.boundErrorMessage(extra.Error())
+		} else if refusal, ok := errors.AsType[*messagesFieldRefusal](err); ok {
+			message = h.boundErrorMessage(refusal.Error())
 		}
 		h.writeLocalError(r, w, status, message, ProvenanceLocalRequestConversionError)
 		return
@@ -536,6 +539,9 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *TranscodeHandler) recordOutcome(r *http.Request, outcome Outcome) {
+	// One operator-visible line per failed upstream exchange, before the
+	// outcome is recorded so the first-outcome check still sees an empty sink.
+	h.logUpstreamFailure(r, outcome)
 	// Diagnostic tap: stash the outcome on the per-exchange flow capture.
 	if r != nil {
 		flowFromContext(r.Context()).setOutcome(outcome)
@@ -609,6 +615,14 @@ type HandlerConfig struct {
 	// behaves as an empty store.
 	GeminiSignatures     *GeminiSignatureStore
 	GeminiSignatureScope string
+
+	// RateLimitsObserver, when non-nil, receives each in-band
+	// codex.rate_limits telemetry frame a subscription stream consumes. The
+	// frame is transport telemetry outside the Responses model event stream:
+	// it never reaches the client, and the observer is how the vendor quota it
+	// reports reaches the metrics on the HTTP SSE and JSON paths exactly as
+	// the WebSocket generation stream already does.
+	RateLimitsObserver func(raw []byte)
 }
 
 // ClientProtocol returns the dialect this handler speaks to its client.

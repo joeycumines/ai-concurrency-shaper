@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -334,8 +335,10 @@ func (ex *exchange) interactionsRespond(req *interactionsRequest, b interactions
 		}
 		steps = append(steps, interactionsStep{Type: "model_output", Content: []interactionsContent{{Type: "text", Text: &text}}})
 	}
-	for _, providerType := range ex.turn.ProviderSteps {
-		step := interactionsStep{Type: providerType, ID: ex.simID("prov"), CallID: ex.simID("provcall")}
+	for i, providerType := range ex.turn.ProviderSteps {
+		// The step index keeps identities distinct when one turn carries
+		// several provider steps.
+		step := interactionsStep{Type: providerType, ID: ex.simID("prov", strconv.Itoa(i)), CallID: ex.simID("provcall", strconv.Itoa(i))}
 		step.Content = []interactionsContent{{Type: "text", Text: new("provider step output: " + providerType)}}
 		if b.emitProviderStepSignatures {
 			step.Signature = ex.sim.issueSignature(ex.profile, binding([]byte("provider"), []byte(providerType), []byte(stepText(step.Content))))

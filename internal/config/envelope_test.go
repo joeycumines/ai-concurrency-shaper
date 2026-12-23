@@ -262,9 +262,13 @@ func TestInitEnvelopeKeyFileCreatesOnce(t *testing.T) {
 }
 
 func TestConfigCloseClearsResolvedEnvelopeState(t *testing.T) {
-	cfg, codec, err := envelopeFixture(t)
+	cfg, codec, err := envelopeFixture(t, "-transcode-envelope-mode", "reference", "-transcode-envelope-store", "memory")
 	if err != nil || codec == nil {
 		t.Fatalf("resolve: %v, %+v", err, codec)
+	}
+	store := codec.Store
+	if store == nil {
+		t.Fatal("reference mode resolved no store")
 	}
 	cfg.Close()
 	if cfg.ephemeralReasoningCodec != nil {
@@ -281,6 +285,9 @@ func TestConfigCloseClearsResolvedEnvelopeState(t *testing.T) {
 	again := cfg.Providers[0].TranscodeMappings()[0].Mapping.ReasoningCodec
 	if again == nil || again == codec {
 		t.Fatal("re-resolve did not rebuild the codec")
+	}
+	if again.Store == nil || again.Store == store {
+		t.Fatal("re-resolve reused the reference store Close already closed")
 	}
 }
 
@@ -878,10 +885,10 @@ func (f envelopeObserverFunc) ObserveEnvelope(event transcode.EnvelopeEvent) { f
 // at server scope, are overridden per provider, and refuse negative values.
 func TestEnvelopeTuningDualFlags(t *testing.T) {
 	cfg, err := Parse([]string{
-		"-transcode-envelope-max-count", "9",
+		"-transcode-envelope-max-request-bytes", "9000000",
 		"-transcode-envelope-pad",
 		"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a", "-transcode-responses-messages",
-		"-transcode-envelope-max-count", "3",
+		"-transcode-envelope-max-request-bytes", "3000000",
 		"--provider=b", "-upstream", "https://b.example.com", "-prefix", "/b", "-transcode-responses-messages",
 	})
 	if err != nil {
@@ -895,11 +902,11 @@ func TestEnvelopeTuningDualFlags(t *testing.T) {
 	if a == nil || b == nil {
 		t.Fatal("a provider has no codec")
 	}
-	if a.MaxCount != 3 {
-		t.Errorf("provider a max count = %d, want the explicit 3", a.MaxCount)
+	if a.MaxRequestBytes != 3000000 {
+		t.Errorf("provider a max request bytes = %d, want the explicit 3000000", a.MaxRequestBytes)
 	}
-	if b.MaxCount != 9 {
-		t.Errorf("provider b max count = %d, want the inherited 9", b.MaxCount)
+	if b.MaxRequestBytes != 9000000 {
+		t.Errorf("provider b max request bytes = %d, want the inherited 9000000", b.MaxRequestBytes)
 	}
 	if !a.Pad || !b.Pad {
 		t.Errorf("the server-scope pad flag was not inherited: a=%v b=%v", a.Pad, b.Pad)
@@ -908,13 +915,13 @@ func TestEnvelopeTuningDualFlags(t *testing.T) {
 	bad, err := Parse([]string{
 		"-upstream", "https://api.example.com",
 		"-transcode-responses-messages",
-		"-transcode-envelope-max-count=-1",
+		"-transcode-envelope-max-request-bytes=-1",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bad.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "-transcode-envelope-max-count") {
-		t.Fatalf("negative max count: error = %v, want it to name the flag", err)
+	if err := bad.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "-transcode-envelope-max-request-bytes") {
+		t.Fatalf("negative max request bytes: error = %v, want it to name the flag", err)
 	}
 }
 
@@ -1103,5 +1110,32 @@ func TestEnvelopeInvalidStoreConfigurationRefusedBeforeDial(t *testing.T) {
 				t.Fatalf("got %v, want refusal naming %s", err, tc.flag)
 			}
 		})
+	}
+}
+
+// TestRepeatedResolveReusesReferenceStores proves a re-resolve with the same
+// store configuration reuses the live store instead of dialing a second pool:
+// in-flight requests may still hold the first, and Close closes each once.
+func TestRepeatedResolveReusesReferenceStores(t *testing.T) {
+	cfg, err := Parse([]string{
+		"--provider=a", "-upstream", "https://a.example.com", "-prefix", "/a",
+		"-transcode-responses-messages", "-transcode-envelope-mode", "reference",
+		"-transcode-envelope-store", "memory",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	first := len(cfg.referenceStores)
+	if first == 0 {
+		t.Fatal("no reference store resolved")
+	}
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(cfg.referenceStores); got != first {
+		t.Fatalf("reference stores accumulated across re-resolve without Close: %d then %d", first, got)
 	}
 }

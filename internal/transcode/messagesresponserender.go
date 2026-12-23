@@ -244,6 +244,14 @@ func RenderMessagesResponse(
 		}
 	}
 
+	// Sealed carriers keep the position they arrived at. A carrier's envelope
+	// is authenticated against the visible history that precedes it
+	// (prefix binding), so hoisting it ahead of earlier text would invalidate
+	// its own binding on replay - the Gemini signed-part replay is exactly
+	// that case. Anthropic's preference for thinking first is satisfied by
+	// the upstream's own ordering, never by rewriting the authenticated
+	// position here.
+
 	// stop_reason and stop_sequence are always present on the wire: the
 	// completed response carries the real values (stop_sequence is null
 	// unless a custom sequence was used).

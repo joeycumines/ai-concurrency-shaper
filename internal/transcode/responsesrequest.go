@@ -51,8 +51,8 @@ func probeUnsupportedResponsesFields(data []byte) (string, error) {
 // response envelope. The body is decoded through the pinned wire contract
 // (wire/openairesponses.Request): the stream field is presence-aware so the
 // handler can apply the documented precedence over the Accept header, and
-// tool entries must carry an explicit strict (a missing or null strict is a
-// malformed request, rejected client-dialect before any upstream request).
+// tool entries' strict flag is optional (a missing or null strict is not a
+// malformed request; the renderer decides what the target requires).
 func DecodeResponsesRequest(
 	body []byte,
 	policy LossPolicy,

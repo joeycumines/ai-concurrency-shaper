@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -316,6 +315,9 @@ func (s *interactionsUpstreamState) call() ([]ResponsesSSEEvent, error) {
 		}
 		if ok {
 			events = append(events, sealed...)
+		} else if err := s.items.report.Lose(s.items.ctx.lossPolicy(), FeatureGeminiThoughtSignature,
+			fmt.Sprintf("steps[%d]", s.next), "a step signature cannot be reproduced for this client"); err != nil {
+			return nil, err
 		}
 	}
 	return events, nil
@@ -514,7 +516,7 @@ func (e *interactionsEncoder) setContinuation(token string) {
 	if token == "" {
 		return
 	}
-	e.interaction.ContinuationToken = geminiinteractions.Raw(strconv.Quote(token))
+	e.interaction.ContinuationToken = rawJSONString(token)
 }
 
 // encode renders chunks. It changes the encoder only when all of them render.

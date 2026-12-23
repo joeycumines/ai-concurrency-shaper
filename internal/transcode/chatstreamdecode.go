@@ -77,16 +77,19 @@ func parseLegacyFunctionCallFragment(raw json.RawMessage) (name *string, args *s
 }
 
 // chatStreamChunkShadow is the presence-aware strict decode shadow of a Chat
-// streaming chunk: the pinned envelope fields (object,
-// id, model, created) and the choice fields (index, delta) are required and
-// must be explicitly present — absent fields are corrupt upstream wire,
-// never zero-defaulted. The upstream envelope is a subject-to-change
-// contract, so an unknown field is TOLERATED (never a failure); the
-// non-streaming message arm, by contrast, is a KNOWN field and a STRUCTURAL
-// rejection (a streaming chunk carries only deltas). The delta reuses
-// ChatStreamDelta (already pointer-based); usage reuses chatUsageShadow so an
-// omitted total is distinguishable from zero (the pinned contract requires
-// all three totals).
+// streaming chunk: the object discriminator and the choice fields (index,
+// delta) are checked for presence when the frame carries them, while the
+// chunk identity (id, model, created) is envelope metadata that real
+// gateways omit (observed on electronhub's leading chunk and on usage-only
+// tails). Identity is therefore optional: the stream state pins it from the
+// first chunk that carries it, compares it only when present, and records
+// the omission as one Note per stream. The upstream envelope is a
+// subject-to-change contract, so an unknown field is TOLERATED (never a
+// failure); the non-streaming message arm, by contrast, is a KNOWN field and
+// a STRUCTURAL rejection (a streaming chunk carries only deltas). The delta
+// reuses ChatStreamDelta (already pointer-based); usage reuses
+// chatUsageShadow so an omitted total is distinguishable from zero (the
+// pinned contract requires all three totals).
 type chatStreamChunkShadow struct {
 	ID                string                   `json:"id"`
 	Object            *string                  `json:"object"`
@@ -221,32 +224,16 @@ func chatStreamChunkFromSSE(frame SSEEvent) (ChatStreamResponse, error) {
 			),
 		)
 	}
-	// The optional usage-only tail chunk (stream_options.include_usage) carries
-	// only usage accounting with an empty choices list; some providers omit its
-	// id/model/created identity. Identity is meaningless on a content-less tail,
-	// so only content-bearing chunks require it.
-	usageOnlyTail := shadow.Usage != nil && len(shadow.Choices) == 0
-	if !usageOnlyTail && shadow.ID == "" {
-		return ChatStreamResponse{}, upstreamWireError(
-			UpstreamChatCompletions,
-			http.StatusOK,
-			errors.New("chat stream chunk id is empty"),
-		)
-	}
-	if !usageOnlyTail && shadow.Model == "" {
-		return ChatStreamResponse{}, upstreamWireError(
-			UpstreamChatCompletions,
-			http.StatusOK,
-			errors.New("chat stream chunk model is empty"),
-		)
-	}
-	if !usageOnlyTail && shadow.Created == nil {
-		return ChatStreamResponse{}, upstreamWireError(
-			UpstreamChatCompletions,
-			http.StatusOK,
-			errors.New("chat stream chunk created is missing"),
-		)
-	}
+	// Identity (id/model/created) is envelope metadata, not a semantic
+	// field: the client never sees the Chat chunk id (the proxy mints its own
+	// response ids), the client-facing model comes from the request, and the
+	// creation time defaults to the local exchange time. Real gateways omit
+	// it - electronhub's leading chunk is one empty choice with no identity
+	// at all - so an omitted value is absorbed and noted once by the stream
+	// state instead of failing the whole exchange here. What stays strict is
+	// everything that carries meaning: the object discriminator above, the
+	// not-a-chunk discriminator, the choice index/delta shape, the
+	// non-streaming message arm, and n=1.
 	// n=1: a chunk with more than one choice is an upstream protocol error.
 	if len(shadow.Choices) > 1 {
 		return ChatStreamResponse{}, upstreamWireError(

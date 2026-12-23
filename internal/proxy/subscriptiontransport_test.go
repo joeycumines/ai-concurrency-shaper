@@ -496,3 +496,44 @@ func TestSubscriptionSocketSupersededRevisionIsNotParked(t *testing.T) {
 		t.Errorf("%d upgrades, want 3", got)
 	}
 }
+
+// TestSubscriptionSocketConsumesTelemetryFrames proves a codex.rate_limits
+// frame is consumed at the socket layer - the single WebSocket observation
+// point for the quota - and never forwarded downstream as a model event, so a
+// frame can never be counted twice.
+func TestSubscriptionSocketConsumesTelemetryFrames(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer := acceptSocket(t, w, r)
+		if peer == nil {
+			return
+		}
+		defer peer.close()
+		if peer.read() == nil {
+			return
+		}
+		if !peer.write(`{"type":"response.completed","response":{"id":"warm"}}`) {
+			return
+		}
+		if peer.read() == nil {
+			return
+		}
+		if !peer.write(`{"type":"codex.rate_limits","plan_type":"plus","rate_limits":{"primary":{"used_percent":25}}}`) {
+			return
+		}
+		peer.write(`{"type":"response.completed","response":{"id":"real"}}`)
+	}))
+	defer server.Close()
+	recorder := &quotaRecorder{}
+	transport := &subscriptionTransport{inner: server.Client().Transport, quota: recorder}
+	data, err := sendSubscription(t, transport, server.URL, socketRequest, auth.SubscriptionRouting{WebSocket: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(data, "codex.rate_limits") {
+		t.Fatalf("the telemetry frame reached the downstream stream: %q", data)
+	}
+	reports, sources := recorder.snapshot()
+	if len(reports) != 1 || sources[0] != "stream" || reports[0].Primary.UsedPercent != 25 {
+		t.Fatalf("reports = %+v sources = %v, want exactly one stream report of 25", reports, sources)
+	}
+}

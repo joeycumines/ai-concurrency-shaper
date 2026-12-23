@@ -417,16 +417,21 @@ func sortedQueryNames(query url.Values) []string {
 }
 
 // mappedClientQuery selects the client parameters forwarded by this mapping
-// and reports any approved drops. GenerateContent and Interactions have no
-// mapping for client query controls; other targets forward allowed parameters.
-// The configured upstream base query is independent and is always retained.
+// and reports any approved drops. Forwarding is the default (the proxy is
+// transparent to request content, and the upstream owns its rules): an allowed
+// parameter reaches the target. Two things drop one observably instead:
+// GenerateContent and Interactions have no mapping for client query controls
+// at all (a scoped dialect invariant), and a parameter the operator configured
+// this provider to consume with -transcode-consume-client-query (for an
+// upstream that misreads it). The configured upstream base query is
+// independent and is always retained.
 func (h *TranscodeHandler) mappedClientQuery(r *http.Request) (url.Values, ConversionReport, error) {
 	var report ConversionReport
 	clientQuery, err := upstreamClientQuery(r, h.cfg.Mapping.ClientProtocol)
 	if err != nil {
 		return nil, report, err
 	}
-	drop := h.cfg.Mapping.UpstreamProtocol == UpstreamGemini || h.cfg.Mapping.UpstreamProtocol == UpstreamInteractions
+	dropAll := h.cfg.Mapping.UpstreamProtocol == UpstreamGemini || h.cfg.Mapping.UpstreamProtocol == UpstreamInteractions
 	for _, name := range sortedQueryNames(clientQuery) {
 		if _, allowed := h.cfg.Mapping.AllowedClientQuery[name]; !allowed {
 			return nil, report, fmt.Errorf(
@@ -435,21 +440,37 @@ func (h *TranscodeHandler) mappedClientQuery(r *http.Request) (url.Values, Conve
 				name,
 			)
 		}
-		if drop {
-			if err := report.Lose(
-				h.cfg.Mapping.LossPolicy,
-				FeatureGeminiClientQuery,
-				"?"+name,
-				"this allowed client query parameter has no target representation and is not forwarded to the "+string(h.cfg.Mapping.UpstreamProtocol)+" API",
-			); err != nil {
-				return nil, report, err
-			}
+		detail := ""
+		switch {
+		case h.consumedClientQuery(name):
+			detail = "consumed by operator configuration (-transcode-consume-client-query) instead of forwarded"
+			clientQuery.Del(name)
+		case dropAll:
+			detail = "this allowed client query parameter has no target representation and is not forwarded to the " + string(h.cfg.Mapping.UpstreamProtocol) + " API"
+		}
+		if detail == "" {
+			continue
+		}
+		if err := report.Lose(
+			h.cfg.Mapping.LossPolicy,
+			FeatureClientQuery,
+			"?"+name,
+			detail,
+		); err != nil {
+			return nil, report, err
 		}
 	}
-	if drop {
+	if dropAll {
 		clientQuery = nil
 	}
 	return clientQuery, report, nil
+}
+
+// consumedClientQuery reports whether this provider is configured to consume
+// the named client query parameter instead of forwarding it.
+func (h *TranscodeHandler) consumedClientQuery(name string) bool {
+	_, ok := h.cfg.Mapping.ConsumedClientQuery[name]
+	return ok
 }
 
 // buildUpstreamRequest builds the outbound request: hop-by-hop sanitization,
@@ -544,7 +565,7 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 	// Authentication strips Anthropic-Beta before this point, so the merge
 	// combines the exchange-required members with any a later stage set --
 	// it never forwards the client's own betas, which the auth policy removed.
-	mergeAnthropicBetas(outReq.Header, context.UpstreamAnthropicBetas)
+	MergeAnthropicBetas(outReq.Header, context.UpstreamAnthropicBetas)
 	if context.subscriptionLite {
 		// Set after authentication: the policy consumes any inbound value,
 		// so only this explicit configuration can enable Lite.
@@ -622,11 +643,11 @@ func resolveExchangeScope(context *ExchangeContext, mapping Mapping, accountDoma
 	)
 }
 
-// mergeAnthropicBetas merges members into every existing Anthropic-Beta value,
+// MergeAnthropicBetas merges members into every existing Anthropic-Beta value,
 // splitting on commas and deduplicating while preserving first occurrence. It
 // runs after authentication stripped the client's header, so the members it
 // preserves are those set by the exchange or a later stage.
-func mergeAnthropicBetas(header http.Header, betas []string) {
+func MergeAnthropicBetas(header http.Header, betas []string) {
 	if len(betas) == 0 || header == nil {
 		return
 	}

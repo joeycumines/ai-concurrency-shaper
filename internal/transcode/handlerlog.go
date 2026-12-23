@@ -160,13 +160,42 @@ func logSafeText(s string) string {
 	return b.String()
 }
 
-// logRequestError logs a local failure with its detail (never the client
-// message): local construction and conversion failures are logged,
-// sanitized, and reported neutrally (the conversion-failure path stays
-// observable to the operator).
+// logRequestError logs a failure with its detail: local construction and
+// conversion failures are logged, sanitized, and reported neutrally (the
+// conversion-failure path stays observable to the operator). The upstream
+// funnel caller passes the bounded outcome reason, which for an HTTP or body
+// error is the client-visible message.
 func (h *TranscodeHandler) logRequestError(r *http.Request, err error) {
 	log.Printf("transcode: %s %s: %v",
 		logSafeText(r.Method), logSafeText(r.URL.Path), logSafeText(err.Error()))
+}
+
+// logUpstreamFailure records exactly one bounded, sanitized line for an
+// upstream-side failure of the exchange's FIRST outcome. The provenance labels
+// the failure, the observed upstream status is included when there is one, and
+// the detail is the bounded reason carried on the outcome. Transport errors are
+// excluded: their site line already logs the URL-sanitized error. Local
+// conversion errors keep their own site-specific lines, and a later outcome
+// (the handler's default local-failure defer) is not the exchange's truth and
+// is never logged again.
+func (h *TranscodeHandler) logUpstreamFailure(r *http.Request, outcome Outcome) {
+	if r == nil || !outcome.UpstreamError() || outcome.Provenance == ProvenanceUpstreamTransportError {
+		return
+	}
+	if sink := OutcomeSinkFromContext(r.Context()); sink != nil {
+		if _, recorded := sink.Load(); recorded {
+			return
+		}
+	}
+	detail := outcome.ErrorDetail
+	if detail == "" {
+		detail = "the upstream exchange failed"
+	}
+	status := ""
+	if outcome.UpstreamStatus.Set {
+		status = fmt.Sprintf(" %d:", outcome.UpstreamStatus.Value)
+	}
+	h.logRequestError(r, fmt.Errorf("[%s]%s %s", outcome.Provenance, status, detail))
 }
 
 // logStreamConversionError records the operator-visible reason a live

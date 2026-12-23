@@ -322,20 +322,16 @@ func TestForeignAccountDropsEnvelope(t *testing.T) {
 // different resolved model does not restore the artifact.
 func TestTargetMismatchDropsEnvelope(t *testing.T) {
 	content, _ := sealTurn(t, "/a", "model-a")
-	// Same provider and account, but the model map resolves another model.
-	status, _, body := post(t, shaperURL+"/a/v1/messages", replayRequest("wire-other", content), nil)
-	if status == http.StatusOK {
-		if got := scripted.last("/a/v1/responses"); strings.Contains(got, upstreamSignature) {
-			t.Fatalf("a different target restored the envelope: %s", got)
-		}
-		if got := metricSeries(t, "shaper_reasoning_envelope_misses_total", `provider="envelopes-a"`, `reason="target_mismatch"`); got < 1 {
-			t.Fatalf("target_mismatch misses = %v, want at least 1", got)
-		}
-		return
+	// Same provider and account, but model-a2 resolves another upstream model.
+	status, _, body := post(t, shaperURL+"/a/v1/messages", replayRequest("model-a2", content), nil)
+	if status != http.StatusOK {
+		t.Fatalf("target-mismatch replay: %d %s", status, body)
 	}
-	// An unmapped model is a local client error: also a correct outcome.
-	if status != http.StatusBadRequest {
-		t.Fatalf("unexpected status for an unmapped model: %d %s", status, body)
+	if got := scripted.last("/a/v1/responses"); strings.Contains(got, upstreamSignature) {
+		t.Fatalf("a different target restored the envelope: %s", got)
+	}
+	if got := metricSeries(t, "shaper_reasoning_envelope_misses_total", `provider="envelopes-a"`, `reason="target_mismatch"`); got < 1 {
+		t.Fatalf("target_mismatch misses = %v, want at least 1", got)
 	}
 }
 
@@ -357,18 +353,24 @@ func TestNativeRouteScrubsEnvelope(t *testing.T) {
 	}
 }
 
-// TestBudgetRefusal proves the request-side budget is a 413 before any crypto.
-func TestBudgetRefusal(t *testing.T) {
-	_, signature := sealTurn(t, "/a", "model-a")
+// TestBudgetDegradesToLoss proves the request-side work budget stops opening
+// envelopes once exhausted: the first token restores, the second is dropped
+// under authenticated_thinking (size_limit_exceeded), and the exchange stays
+// servable instead of returning a 413.
+func TestBudgetDegradesToLoss(t *testing.T) {
+	_, signature := sealTurn(t, "/budget", "model-budget")
 	body := `{"model":"model-budget","max_tokens":64,"messages":[{"role":"user","content":"hi"},` +
 		`{"role":"assistant","content":[{"type":"thinking","thinking":"x","signature":"` + signature + `"},` +
 		`{"type":"thinking","thinking":"y","signature":"` + signature + `"}]},{"role":"user","content":"next"}]}`
 	status, _, reply := post(t, shaperURL+"/budget/v1/messages", body, nil)
-	if status != http.StatusRequestEntityTooLarge {
-		t.Fatalf("budget refusal status = %d, want 413: %s", status, reply)
+	if status != http.StatusOK {
+		t.Fatalf("over-budget status = %d, want 200 (servable): %s", status, reply)
 	}
-	if got := metricSeries(t, "shaper_reasoning_envelope_rejections_total", `provider="envelopes-budget"`, `reason="limit_exceeded"`); got != -1 && got < 1 {
-		t.Fatalf("limit_exceeded rejections = %v, want at least 1", got)
+	if got := strings.Count(scripted.last("/budget/v1/responses"), upstreamSignature); got != 1 {
+		t.Fatalf("restored upstream signatures = %d, want 1 (the first token): %s", got, scripted.last("/budget/v1/responses"))
+	}
+	if got := metricSeries(t, "shaper_reasoning_envelope_misses_total", `provider="envelopes-budget"`, `reason="size_limit_exceeded"`); got < 1 {
+		t.Fatalf("size_limit_exceeded misses = %v, want at least 1", got)
 	}
 }
 

@@ -20,6 +20,8 @@ import (
 var legacyLossNames = []string{
 	"conversation_state", "provider_reasoning", "service_tier",
 	"usage_timing", "tool_result_error", "phase", "reasoning_summary_request",
+	// Renamed to client_query: the old name must never be accepted (no alias).
+	"gemini_client_query",
 }
 
 // TestParseLossFeaturesRejectsLegacyNames proves the removed broad names are

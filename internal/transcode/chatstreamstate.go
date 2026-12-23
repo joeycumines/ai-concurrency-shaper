@@ -43,11 +43,14 @@ type chatResponsesStreamState struct {
 	started   bool
 	sawFinish bool
 
-	// chunkID and chunkModel pin the chunk identity from the first chunk;
-	// later chunks with a different id or model are an upstream protocol
-	// error.
-	chunkID    string
-	chunkModel string
+	// chunkID and chunkModel pin the chunk identity from the first chunk that
+	// carries it; later chunks with a different id or model are an upstream
+	// protocol error, while an omitted identity is absorbed (see
+	// pinChunkIdentity). chunkIdentityNoted gates the one Note per stream
+	// for an upstream that omits it.
+	chunkID            string
+	chunkModel         string
+	chunkIdentityNoted bool
 
 	// finishReason is recorded when the finish chunk arrives; the terminal
 	// envelope is built lazily at release so the optional usage tail is
@@ -125,8 +128,10 @@ type chatResponsesStreamState struct {
 	reasoningReportRecorded bool
 
 	// legacyFunctionCallNoted gates the legacy function_call synthesis note
-	// to exactly once per stream.
+	// to exactly once per stream, and legacyCallID caches the normalized id
+	// so every fragment of the call carries the same one.
 	legacyFunctionCallNoted bool
+	legacyCallID            string
 
 	// totalAccumulated bounds the exchange-wide sum of accumulated semantic
 	// bytes.

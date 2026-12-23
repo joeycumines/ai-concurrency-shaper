@@ -50,7 +50,8 @@ func ScrubNativeReasoning(protocol NativeProtocol, body []byte, onScrub func(kin
 					// own state: strip only the proxy-owned signature.
 					if scrubKind, owned := ownedSignatureKind(stringMember(block, "signature")); owned {
 						report(scrubKind)
-						return dropMember(block, "signature"), true
+						block, _ = dropMember(block, "signature")
+						return block, true
 					}
 				}
 				return block, true
@@ -81,7 +82,7 @@ func ScrubNativeReasoning(protocol NativeProtocol, body []byte, onScrub func(kin
 				}
 			} else if scrubKind, owned := ownedSignatureKind(stringMember(step, "signature")); owned {
 				report(scrubKind)
-				step = dropMember(step, "signature")
+				step, _ = dropMember(step, "signature")
 			}
 			return editNested(step, "content", scrubStep)
 		}
@@ -93,7 +94,7 @@ func ScrubNativeReasoning(protocol NativeProtocol, body []byte, onScrub func(kin
 				for _, name := range []string{"thoughtSignature", "thought_signature"} { // the API reads both
 					if scrubKind, owned := ownedSignatureKind(stringMember(rest, name)); owned {
 						report(scrubKind)
-						rest = dropMember(rest, name)
+						rest, _ = dropMember(rest, name)
 					}
 				}
 				if len(rest) == len(part) {
@@ -170,13 +171,20 @@ func editNested(element []byte, key string, each func([]byte) ([]byte, bool)) ([
 }
 
 // DropNativeMembers removes every top-level member with one of the names,
-// preserving all other bytes. It is the documented subscription-request scrub
-// applied to native paths the upstream serves directly.
-func DropNativeMembers(body []byte, names ...string) []byte {
+// preserving all other bytes, and returns the names that were actually
+// present so the caller reports only real drops. It is the documented
+// subscription-request scrub applied to native paths the upstream serves
+// directly.
+func DropNativeMembers(body []byte, names ...string) ([]byte, []string) {
+	var dropped []string
 	for _, name := range names {
-		body = dropMember(body, name)
+		var removed bool
+		body, removed = dropMember(body, name)
+		if removed {
+			dropped = append(dropped, name)
+		}
 	}
-	return body
+	return body, dropped
 }
 
 // dropMember removes EVERY member of an object with the given name,
@@ -185,12 +193,14 @@ func DropNativeMembers(body []byte, names ...string) []byte {
 // effective (last) member spliced in under a loss line claiming it was
 // removed. Dropping all occurrences keeps the splice honest under both
 // the first-wins and last-wins readings.
-func dropMember(object []byte, key string) []byte {
+func dropMember(object []byte, key string) ([]byte, bool) {
+	removed := false
 	for {
 		next, ok := dropMemberOnce(object, key)
 		if !ok {
-			return object
+			return object, removed
 		}
+		removed = true
 		object = next
 	}
 }

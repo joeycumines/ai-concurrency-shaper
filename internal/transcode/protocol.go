@@ -301,6 +301,13 @@ type Mapping struct {
 	// the transcoded route. Unknown client query parameters are rejected.
 	AllowedClientQuery map[string]struct{}
 
+	// ConsumedClientQuery is the set of client query parameters the operator
+	// configured this provider to consume instead of forwarding (for example
+	// an Anthropic `beta` selector an upstream rejects). A consumed parameter
+	// is still validated against AllowedClientQuery, then dropped with an
+	// observable loss. Empty means the request is forwarded transparently.
+	ConsumedClientQuery map[string]struct{}
+
 	// ReasoningCodec, when set, carries opaque upstream reasoning through the
 	// client (reasoningenvelope.go). The envelope's account and target axes
 	// come from ReasoningAccountDomain, ReasoningAccountSourceSpec, and

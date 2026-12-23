@@ -186,3 +186,20 @@ func TestScrubNativeReportsKinds(t *testing.T) {
 		}
 	}
 }
+
+// TestDropNativeMembersReportsOnlyPresentMembers proves the drop reports the
+// names actually removed so callers never note a rewrite that did not happen.
+func TestDropNativeMembersReportsOnlyPresentMembers(t *testing.T) {
+	body := []byte(`{"model":"m","prompt_cache_key":"cache","keep":true}`)
+	out, dropped := DropNativeMembers(body, "prompt_cache_key", "prompt_cache_retention")
+	if got, want := string(out), `{"model":"m","keep":true}`; got != want {
+		t.Fatalf("body = %s, want %s", got, want)
+	}
+	if len(dropped) != 1 || dropped[0] != "prompt_cache_key" {
+		t.Fatalf("dropped = %v, want only prompt_cache_key", dropped)
+	}
+	unchanged, none := DropNativeMembers(body, "prompt_cache_retention")
+	if string(unchanged) != string(body) || len(none) != 0 {
+		t.Fatalf("absent member changed the body or reported a drop: %s %v", unchanged, none)
+	}
+}

@@ -126,7 +126,7 @@ func (c *ExchangeContext) sealReasoningPaired(family reasoningFamily, data []byt
 // replay record. Opaque base64 strings are unpacked with their exact encoding
 // tag so restoration is bit-exact.
 func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, error) {
-	unit := ReplayUnit{Provenance: ProvenanceUpstreamIssued}
+	unit := ReplayUnit{}
 	switch family {
 	case reasoningAnthropicBlock:
 		var block struct {
@@ -285,7 +285,6 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			return unit, fmt.Errorf("responses compaction item: %w", err)
 		}
 		unit.Kind = ReplayResponsesCompaction
-		unit.Anchor.CompactionMode = "server"
 		if item.ID != "" {
 			unit.setField(1, EnvelopeEncodingUTF8, []byte(item.ID))
 		}
@@ -298,7 +297,6 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			return unit, fmt.Errorf("anthropic compaction block: %w", err)
 		}
 		unit.Kind = ReplayAnthropicCompaction
-		unit.Anchor.CompactionMode = "server"
 		// An absent content member encodes JSON null; it is never coerced to
 		// the empty string.
 		if trimmed := bytes.TrimSpace(block.CompactionContent); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {

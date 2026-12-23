@@ -60,11 +60,15 @@ func (h *TranscodeHandler) jsonResponse(
 		return
 	}
 	if err != nil {
+		// The error can embed the outbound URL (a *url.Error from a
+		// continuation hop), so the text that reaches the client, the journal
+		// detail and the log is sanitized exactly like the transport site.
+		safeErr := sanitizeUpstreamTransportError(err)
 		apiErr := CanonicalAPIError{
 			Status:  http.StatusBadGateway,
 			Type:    "api_error",
 			Code:    "response_conversion_error",
-			Message: "convert response: " + err.Error(),
+			Message: "convert response: " + safeErr.Error(),
 		}
 		// A typed upstream semantic failure (a 2xx envelope whose payload
 		// reports failure) classifies with the UPSTREAM status and
@@ -74,12 +78,16 @@ func (h *TranscodeHandler) jsonResponse(
 			h.writeUpstreamSemanticFailure(r, w, apiErr, resp.StatusCode)
 			return
 		}
-		// The conversion failure is logged server-side (
-		// a parse-failure cascade must be visible to the operator) in
-		// addition to the bounded client message below. Upstream-authored
-		// semantic-failure text is NOT logged: it is already echoed to the
-		// client and must not enter the server log unbounded.
-		h.logRequestError(r, err)
+		// The conversion failure is logged server-side (a parse-failure
+		// cascade must be visible to the operator) in addition to the bounded
+		// client message below - EXCEPT an upstream body failure, which the
+		// outcome funnel already logs once with its provenance and observed
+		// status; logging it here too would duplicate it. Upstream-authored
+		// semantic-failure text is not logged again here: the outcome funnel
+		// logs it once, bounded, with its provenance.
+		if provenance != ProvenanceUpstreamBodyError {
+			h.logRequestError(r, safeErr)
+		}
 		h.writeDialectHTTPError(r, w, apiErr, provenance)
 		return
 	}
@@ -151,6 +159,11 @@ func (h *TranscodeHandler) jsonResponse(
 // rendered to the client.
 var errContinuationHopReported = errors.New("continuation hop error reported")
 
+// errContinuationHopLocal marks a hop that failed before any upstream attempt
+// (re-rendering the retained request, or re-authenticating and building it).
+// Such a failure is local: it never feeds the circuit breaker.
+var errContinuationHopLocal = errors.New("continuation hop local failure")
+
 // continuationFetcher fetches the next hop's body for a continuation token.
 type continuationFetcher func(token string) ([]byte, error)
 
@@ -214,6 +227,12 @@ func (h *TranscodeHandler) convertResponseFollowing(
 				context.noteContinuationHop("upstream_error")
 				return nil, ProvenanceUpstreamHTTP, fetchErr
 			}
+			if errors.Is(fetchErr, errContinuationHopLocal) {
+				// Re-rendering or re-authenticating the hop failed before any
+				// upstream attempt: a local failure never feeds the breaker.
+				context.noteContinuationHop("local_error")
+				return nil, conversionProvenance(fetchErr), fetchErr
+			}
 			context.noteContinuationHop("upstream_error")
 			return nil, ProvenanceUpstreamTransportError, fetchErr
 		}
@@ -263,11 +282,11 @@ func (h *TranscodeHandler) fetchContinuation(
 	request.ContinuationToken = token
 	body, _, err := h.renderUpstream(request, context)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errContinuationHopLocal, err)
 	}
 	outReq, err := h.buildUpstreamRequest(r, body, context)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errContinuationHopLocal, err)
 	}
 	resp, err := h.roundTrip(outReq)
 	receivedAt := time.Now()

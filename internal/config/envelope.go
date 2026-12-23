@@ -39,7 +39,6 @@ import (
 type envelopeSettings struct {
 	Pad              bool
 	MaxAge           time.Duration
-	MaxCount         int
 	MaxArtifactBytes int
 	MaxRequestBytes  int
 	BindPrefix       bool
@@ -71,7 +70,6 @@ func (p *Provider) effectiveEnvelopeSettings(server envelopeSettings) envelopeSe
 	return envelopeSettings{
 		Pad:              dualScalar(p.sectionSet("transcode-envelope-pad"), own.Pad, server.Pad, false),
 		MaxAge:           dualScalar(p.sectionSet("transcode-envelope-max-age"), own.MaxAge, server.MaxAge, 0),
-		MaxCount:         dualScalar(p.sectionSet("transcode-envelope-max-count"), own.MaxCount, server.MaxCount, 0),
 		MaxArtifactBytes: dualScalar(p.sectionSet("transcode-envelope-max-artifact-bytes"), own.MaxArtifactBytes, server.MaxArtifactBytes, 0),
 		MaxRequestBytes:  dualScalar(p.sectionSet("transcode-envelope-max-request-bytes"), own.MaxRequestBytes, server.MaxRequestBytes, 0),
 		BindPrefix:       dualScalar(p.sectionSet("transcode-envelope-bind-prefix"), own.BindPrefix, server.BindPrefix, false),
@@ -96,8 +94,6 @@ func (e envelopeSettings) validate() error {
 	switch {
 	case e.MaxAge < 0:
 		return fmt.Errorf("-transcode-envelope-max-age must not be negative (got %s)", e.MaxAge)
-	case e.MaxCount < 0:
-		return fmt.Errorf("-transcode-envelope-max-count must not be negative (got %d)", e.MaxCount)
 	case e.MaxArtifactBytes < 0:
 		return fmt.Errorf("-transcode-envelope-max-artifact-bytes must not be negative (got %d)", e.MaxArtifactBytes)
 	case e.MaxRequestBytes < 0:
@@ -150,9 +146,6 @@ func (e envelopeSettings) apply(codec *transcode.ReasoningCodec) {
 	}
 	codec.Pad = e.Pad
 	codec.MaxAge = e.MaxAge
-	if e.MaxCount > 0 {
-		codec.MaxCount = e.MaxCount
-	}
 	if e.MaxArtifactBytes > 0 {
 		codec.MaxArtifactBytes = e.MaxArtifactBytes
 	}
@@ -193,24 +186,6 @@ type parsedEnvelopeScope struct {
 // minEnvelopeKeyBytes is the security level of the envelope's MAC.
 const minEnvelopeKeyBytes = 32
 
-// resolveReasoningEnvelopes validates, loads, and wires every provider's
-// envelope codec after all providers have resolved. Phasing syntax validation
-// and read-only source loading ahead of init-file creation ensures no key file
-// is written to disk when any flag, provider, or read-only source fails
-// validation. Parsed keys stay local to this function so Provider retains no
-// duplicate raw master-key copies after codecs are built, and startup mode
-// logging runs only after every codec succeeds.
-// loadEnvelopeCodecs runs the staged key load (pure validation, read-only
-// sources, active-scope init-files, sibling graph) and returns one codec per
-// provider plus the ephemeral codec. It never mutates live state: a reload that
-// fails here leaves the published snapshot untouched.
-// resolveReasoningEnvelopes validates, loads, and wires every provider's
-// envelope codec after all providers have resolved. Phasing syntax validation
-// and read-only source loading ahead of init-file creation ensures no key file
-// is written to disk when any flag, provider, or read-only source fails
-// validation. Parsed keys stay local to this function so Provider retains no
-// duplicate raw master-key copies after codecs are built, and startup mode
-// logging runs only after every codec succeeds.
 // loadEnvelopeCodecs runs the staged key load (pure validation, read-only
 // sources, active-scope init-files, sibling graph) and returns one codec per
 // provider plus the ephemeral codec. It never mutates live state: a reload that
@@ -464,10 +439,17 @@ func (c *Config) resolveReasoningEnvelopes() error {
 	}
 	c.ephemeralReasoningCodec = ephemeral
 
-	stores := make(map[string]transcode.ReasoningReferenceStore)
+	// Reuse the stores a previous resolve created: closing them here could
+	// break requests still holding the old snapshot, and Close already closes
+	// every accumulated store exactly once.
+	if c.referenceStoresByIdentity == nil {
+		c.referenceStoresByIdentity = make(map[string]transcode.ReasoningReferenceStore)
+		c.rawReferenceStoresByIdentity = make(map[string]transcode.ReasoningReferenceStore)
+	}
+	stores := c.referenceStoresByIdentity
 	// rawStores keeps the unwrapped instance so every provider sharing one
 	// store can still decide (for example) whether it is Redis-backed.
-	rawStores := make(map[string]transcode.ReasoningReferenceStore)
+	rawStores := c.rawReferenceStoresByIdentity
 	c.envelopeSettings = make([]envelopeSettings, len(c.Providers))
 	c.envelopeStores = make([]transcode.ReasoningReferenceStore, len(c.Providers))
 	for i, p := range c.Providers {

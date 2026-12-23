@@ -77,6 +77,7 @@ type proxyConfig struct {
 	limitAll               bool
 	transcodeMappings      []TranscodeMapping
 	nativeRoutes           []NativeRoute
+	nativeAnthropicBetas   []string
 	authPolicy             *auth.AuthPolicy
 	principalResolver      transcode.PrincipalResolver
 	modelCatalog           *transcode.CatalogConfig
@@ -675,5 +676,27 @@ var (
 	_ Option = (*AdaptiveHeadroomWindowOption)(nil)
 	_ Option = (*LimitAllOption)(nil)
 	_ Option = (*AuthPolicyOption)(nil)
+	_ Option = (*NativeAnthropicBetasOption)(nil)
 	_ Option = (*PrincipalResolverOption)(nil)
 )
+
+// NativeAnthropicBetasOption sets the Anthropic-Beta members every natively
+// served Messages exchange requires.
+type NativeAnthropicBetasOption struct {
+	value []string
+}
+
+// WithNativeAnthropicBetas returns an option that merges the given
+// Anthropic-Beta members into natively served Messages requests. The
+// configured members are added AFTER authentication stripped the client's own
+// beta header, exactly as a transcoded exchange merges its exchange-required
+// members - the strip invariant is unchanged, and an operator opts in by
+// configuring the feature that needs the beta.
+func WithNativeAnthropicBetas(betas []string) *NativeAnthropicBetasOption {
+	return &NativeAnthropicBetasOption{value: betas}
+}
+
+func (o *NativeAnthropicBetasOption) applyProxyOption(cfg *proxyConfig) error {
+	cfg.nativeAnthropicBetas = append([]string(nil), o.value...)
+	return nil
+}

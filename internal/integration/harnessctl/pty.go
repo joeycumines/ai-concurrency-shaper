@@ -81,8 +81,21 @@ func runPTY(args []string) error {
 		return err
 	}
 	var script ptyScript
-	if err := json.Unmarshal(raw, &script); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&script); err != nil {
 		return fmt.Errorf("parse script: %w", err)
+	}
+	for i, step := range script.Steps {
+		actions := 0
+		for _, present := range []bool{step.Send != "", step.Expect != "", step.CtrlC, step.SimWaitHeld != "", step.SimRelease != "", step.Sleep != ""} {
+			if present {
+				actions++
+			}
+		}
+		if actions != 1 {
+			return fmt.Errorf("step %d: exactly one action is required, got %d", i+1, actions)
+		}
 	}
 
 	sshCommand, err := sshArgs(true, *target, *command)
@@ -135,7 +148,8 @@ func runPTY(args []string) error {
 		})
 	}()
 	for i, step := range script.Steps {
-		if time.Now().After(deadline) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			return fmt.Errorf("script timed out before step %d", i+1)
 		}
 		started := time.Now()
@@ -159,6 +173,10 @@ func runPTY(args []string) error {
 					return fmt.Errorf("step %d timeout: %w", i+1, err)
 				}
 			}
+			// The script's own deadline bounds every step wait.
+			if remaining < timeout {
+				timeout = remaining
+			}
 			if err := transcript.waitFor(pattern, timeout); err != nil {
 				return fmt.Errorf("step %d: %w", i+1, err)
 			}
@@ -168,6 +186,9 @@ func runPTY(args []string) error {
 				if timeout, err = time.ParseDuration(step.Timeout); err != nil {
 					return fmt.Errorf("step %d timeout: %w", i+1, err)
 				}
+			}
+			if remaining < timeout {
+				timeout = remaining
 			}
 			if err := simWaitHeld(base, step.SimWaitHeld, timeout); err != nil {
 				return fmt.Errorf("step %d: %w", i+1, err)
@@ -180,6 +201,9 @@ func runPTY(args []string) error {
 			duration, err := time.ParseDuration(step.Sleep)
 			if err != nil {
 				return fmt.Errorf("step %d sleep: %w", i+1, err)
+			}
+			if remaining < duration {
+				duration = remaining
 			}
 			time.Sleep(duration)
 		}

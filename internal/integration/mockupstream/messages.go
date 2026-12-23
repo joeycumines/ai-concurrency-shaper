@@ -181,6 +181,7 @@ type anthropicInboundBlock struct {
 	Input     json.RawMessage `json:"input"`
 	ToolUseID string          `json:"tool_use_id"`
 	Encrypted string          `json:"encrypted_content"`
+	Content   json.RawMessage `json:"content"`
 }
 
 type anthropicBlockBinding struct {
@@ -470,7 +471,19 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 					if artifact.value == "" {
 						continue
 					}
-					bind := binding(prefix[:], []byte(artifact.kind))
+					// The content authenticates with the signature; an absent or
+					// null member is the canonical JSON null (the threshold
+					// compaction shape), while on-demand compaction binds its
+					// summary string.
+					var content any
+					if len(block.Content) > 0 {
+						if err := json.Unmarshal(block.Content, &content); err != nil {
+							ex.reject(http.StatusBadRequest, "malformed compaction content",
+								anthropicError(fmt.Sprintf("messages.%d.content.%d: malformed compaction content", i+1, j+1)))
+							return
+						}
+					}
+					bind := binding(prefix[:], []byte(artifact.kind), canonicalJSON(content))
 					if artifact.value == ex.sim.issueSignature(ex.profile, bind) {
 						continue
 					}
@@ -503,8 +516,12 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 					artifact = block.Data
 					kind = "redacted"
 				}
-				bind := binding(prefix[:], []byte(kind), []byte(strconv.Itoa(j)))
-				expected := ex.sim.issueSignature(ex.profile, bind)
+				bindArgs := [][]byte{prefix[:], []byte(kind), []byte(strconv.Itoa(j))}
+				if kind == "thinking" {
+					// The signature authenticates the thinking text it accompanies.
+					bindArgs = append(bindArgs, []byte(block.Thinking))
+				}
+				expected := ex.sim.issueSignature(ex.profile, binding(bindArgs...))
 				if artifact == expected {
 					continue
 				}
@@ -596,7 +613,7 @@ func (ex *exchange) anthropicContent(req *anthropicRequest, b anthropicBehavior,
 		} else if thinking.Display == "summarized" || (thinking.Type == "enabled" && thinking.Display != "omitted") {
 			text = "The simulator considered the request before answering."
 		}
-		bind := binding(prefix[:], []byte("thinking"), []byte(strconv.Itoa(ordinal)))
+		bind := binding(prefix[:], []byte("thinking"), []byte(strconv.Itoa(ordinal)), []byte(text))
 		sig := ""
 		if !b.emitUnsignedThinking {
 			sig = ex.sim.issueSignature(ex.profile, bind)
@@ -632,11 +649,11 @@ func (ex *exchange) anthropicContent(req *anthropicRequest, b anthropicBehavior,
 
 	switch ex.turn.Compaction {
 	case "threshold":
-		bind := binding(prefix[:], []byte("compaction"))
+		bind := binding(prefix[:], []byte("compaction"), canonicalJSON(nil))
 		sig := ex.sim.issueSignature(ex.profile, bind)
 		content = append(content, anthropicCompactionBlock{Type: "compaction", Content: nil, EncryptedContent: sig})
 	case "on_demand":
-		bind := binding(prefix[:], []byte("compaction-signed"))
+		bind := binding(prefix[:], []byte("compaction-signed"), canonicalJSON("Summary of the conversation so far."))
 		sig := ex.sim.issueSignature(ex.profile, bind)
 		content = append(content, anthropicCompactionBlock{Type: "compaction", Content: "Summary of the conversation so far.", Signature: sig})
 		stop = "compaction"

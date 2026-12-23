@@ -296,11 +296,14 @@ func decodeEnvelopeRecord(plain []byte, offset int) (EnvelopeRecord, int, error)
 		}
 		field := EnvelopeField{ID: plain[offset], EncTag: plain[offset+1]}
 		offset += 2
-		dataLen := int(binary.BigEndian.Uint32(plain[offset:]))
+		// Compare as unsigned before narrowing: a length over MaxInt would
+		// turn negative as an int on 32-bit platforms.
+		dataLen64 := uint64(binary.BigEndian.Uint32(plain[offset:]))
 		offset += 4
-		if dataLen > len(plain)-offset {
+		if dataLen64 > uint64(len(plain)-offset) {
 			return record, 0, errEnvelopeMalformed
 		}
+		dataLen := int(dataLen64)
 		if _, duplicate := seen[field.ID]; duplicate {
 			return record, 0, errEnvelopeMalformed
 		}

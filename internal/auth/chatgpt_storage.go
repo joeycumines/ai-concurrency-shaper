@@ -160,8 +160,16 @@ func (s *ChatGPTSource) save(path string, doc map[string]json.RawMessage, previo
 		return err
 	}
 	for k, v := range known {
-		if s.cfg.SharedCodex && (k == "expires_at" || k == "earliest_refresh_at" || k == "client_id") {
-			continue
+		if s.cfg.SharedCodex {
+			// The rest of the document belongs to Codex: its own members are
+			// never blanked by a value this source did not obtain (a token
+			// endpoint may omit id_token or scope).
+			if k == "expires_at" || k == "earliest_refresh_at" || k == "client_id" {
+				continue
+			}
+			if bytes.Equal(bytes.TrimSpace(v), []byte(`""`)) {
+				continue
+			}
 		}
 		values[k] = v
 	}

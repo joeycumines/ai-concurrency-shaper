@@ -493,6 +493,30 @@ func validClientQueryName(name string) error {
 	return nil
 }
 
+// parseConsumedQuery parses the consume list: positive names only. A consumed
+// parameter is an explicit operator choice, so the `!name` negation spelling
+// (which belongs to -transcode-allow-client-query) is a mistake here.
+func parseConsumedQuery(values []string) (map[string]struct{}, error) {
+	out := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		for _, name := range strings.FieldsFunc(value, func(r rune) bool {
+			return r == ',' || r == ' '
+		}) {
+			if strings.HasPrefix(name, "!") {
+				return nil, fmt.Errorf(
+					"invalid -transcode-consume-client-query %q: consumption is explicit; the !name negation belongs to -transcode-allow-client-query",
+					name,
+				)
+			}
+			if err := validClientQueryName(name); err != nil {
+				return nil, err
+			}
+			out[name] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
 func parseClientQuery(
 	values []string,
 ) (map[string]struct{}, map[string]struct{}, error) {
@@ -582,7 +606,7 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	transcode.FeatureGeminiRequestControls:             {},
 	transcode.FeatureGeminiThoughtSignature:            {},
 	transcode.FeatureGeminiPartMetadata:                {},
-	transcode.FeatureGeminiClientQuery:                 {},
+	transcode.FeatureClientQuery:                       {},
 	transcode.FeatureGeminiThoughtSignaturePlaceholder: {},
 	transcode.FeatureNamespaceReplayUndeclared:         {},
 	transcode.FeatureGeminiSafetyMetadata:              {},
@@ -690,6 +714,7 @@ type transcodeCLIOptions struct {
 	negatedCapabilities         map[string]struct{}
 	clientQuery                 map[string]struct{}
 	negatedQuery                map[string]struct{}
+	consumedQuery               map[string]struct{}
 	strictDefaults              bool
 	responsesMessages           bool
 }

@@ -164,6 +164,46 @@ func TestRenderNetworkMarksAbortedEntries(t *testing.T) {
 	}
 }
 
+// TestRenderNetworkMarksUpstreamErrors proves an upstream failure is marked in
+// the list and its reason is visible in the detail EVEN at 80x24, where the
+// ordinary header/body previews have no budget: the reason is what makes a
+// stuck client actionable.
+func TestRenderNetworkMarksUpstreamErrors(t *testing.T) {
+	m := NewModelForProviders([]ProviderMeta{{Concurrency: 4}})
+	m.width = 80
+	m.height = 24
+	m.tab = tabNetwork
+	j := journal.New(100, 1<<20)
+	e := &journal.Entry{
+		Method: "POST", URL: mustParseURL("/v1/messages"), StatusCode: 422,
+		ContentType: "application/json", UpstreamError: true,
+		ErrorDetail: "input rejected by content safety screening",
+	}
+	j.Record(e)
+	m.journal = j
+	m.networkFiltered = m.computeVisibleNetworkEntries()
+
+	s := stripANSI(m.renderNetwork())
+	if !strings.Contains(s, "error") {
+		t.Fatalf("Network tab should mark upstream errors, got: %s", s)
+	}
+	detail := stripANSI(m.renderNetworkDetail(e))
+	for _, want := range []string{"Outcome:  upstream error", "Error:    input rejected by content safety screening"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("Network detail at 80x24 lacks %q, got: %s", want, detail)
+		}
+	}
+
+	// A failure observed upstream but delivered as the committed 200 (an
+	// in-band or later-hop error) states the observed status beside the
+	// delivered one.
+	e.UpstreamStatus = 429
+	detail = stripANSI(m.renderNetworkDetail(e))
+	if !strings.Contains(detail, "upstream status 429") {
+		t.Fatalf("Network detail hides the observed upstream status, got: %s", detail)
+	}
+}
+
 func TestRenderNetwork_WithFilterIndicators(t *testing.T) {
 	m := NewModelForProviders([]ProviderMeta{{Concurrency: 4}})
 	m.width = 80

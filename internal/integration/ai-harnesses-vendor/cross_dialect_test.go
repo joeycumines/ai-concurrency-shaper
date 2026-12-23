@@ -2,6 +2,7 @@ package integration
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,6 +17,9 @@ type crossTarget struct {
 	// turns overrides the shared one-turn script when a direction needs a
 	// specific upstream reply shape (for example a continuation hop).
 	turns []map[string]any
+	// verify runs against the upstream requests the CLI produced, for
+	// directions whose proof is about how those requests were made.
+	verify func(*testing.T, []simRequest)
 }
 
 // crossTargets pins each CLI's cross-dialect directions: the client dialect is
@@ -75,6 +79,7 @@ var crossTargets = []crossTarget{
 		provider: "claude-code-gemini",
 		profile:  "gemini-gc-strict-v4",
 		command:  `ANTHROPIC_BASE_URL=http://shaper:8080/claude-code-gemini claude -p "Say hello" --model model-claude-code-gemini`,
+		verify:   verifyCredentialRotation,
 	},
 	{
 		name:     "claude-code_to_interactions",
@@ -205,7 +210,30 @@ func TestCLICrossDialects(t *testing.T) {
 			if reached != wantReached {
 				t.Errorf("PIN VENDOR %s reachedShaper=%v (pinned %v)", target.name, reached, wantReached)
 			}
+			if target.verify != nil {
+				target.verify(t, simRequests(t, target.profile))
+			}
 		})
+	}
+}
+
+// verifyCredentialRotation proves the auto-continue hops were authenticated
+// separately: the rotating exec: helper issued a distinct credential per hop.
+func verifyCredentialRotation(t *testing.T, requests []simRequest) {
+	t.Helper()
+	keys := map[string]struct{}{}
+	for _, request := range requests {
+		if key := request.Headers["X-Goog-Api-Key"]; key != "" {
+			keys[key] = struct{}{}
+		}
+	}
+	if len(keys) < 2 {
+		t.Fatalf("hop credentials = %v, want two distinct exec: values", keys)
+	}
+	for key := range keys {
+		if !strings.HasPrefix(key, "rotating-key-") {
+			t.Fatalf("unexpected hop credential %q", key)
+		}
 	}
 }
 

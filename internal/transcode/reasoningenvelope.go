@@ -91,8 +91,9 @@ type ReasoningCodec struct {
 	MaxAge time.Duration
 	// BindPrefix binds a sealed envelope to the preceding visible history.
 	BindPrefix bool
-	// MaxCount and MaxRequestBytes bound the proxy tokens one request carries.
-	MaxCount        int
+	// MaxRequestBytes bounds the envelope work one request may trigger, in
+	// byte-equivalents (decoded tokens, fetched store records, per-open
+	// overhead, and prefix-digest bytes).
 	MaxRequestBytes int
 	// MaxArtifactBytes bounds the decoded payload of one sealed artifact.
 	MaxArtifactBytes int
@@ -135,7 +136,6 @@ func newReasoningCodecFromRing(ring *EnvelopeKeys, siblingKeys [][]byte) *Reason
 	codec := &ReasoningCodec{
 		keyring:          *ring,
 		Mode:             EnvelopeModeInline,
-		MaxCount:         256,
 		MaxRequestBytes:  8 << 20,
 		MaxArtifactBytes: 1 << 20,
 	}
@@ -324,7 +324,7 @@ func (c *ReasoningCodec) sealReference(plain []byte, decoded int) (string, int, 
 // openReferenceRecord resolves and opens one reference handle for scope. The
 // single-use delete runs only after every scope check passed, so an
 // unauthorized or foreign-scope request can never destroy the owner's entry.
-func (c *ReasoningCodec) openReferenceRecord(scope ExchangeScope, prefixDigest []byte, token string, maxEncoded int) (EnvelopeInner, error) {
+func (c *ReasoningCodec) openReferenceRecord(scope ExchangeScope, prefixDigest []byte, token string, maxEncoded int, budget *EnvelopeBudget) (EnvelopeInner, error) {
 	if c.Store == nil {
 		return EnvelopeInner{}, errEnvelopeStore
 	}
@@ -346,6 +346,12 @@ func (c *ReasoningCodec) openReferenceRecord(scope ExchangeScope, prefixDigest [
 	}
 	if maxEncoded > 0 && len(stored) > maxEncoded {
 		return EnvelopeInner{}, errEnvelopeLimitExceeded
+	}
+	// The stored record, not the compact handle, is the work this token
+	// triggers: charge its bytes so a repeated handle cannot amplify one
+	// request past the work budget.
+	if err := budget.Inspect(len(stored)); err != nil {
+		return EnvelopeInner{}, err
 	}
 	plain, err := c.keyring.OpenReferenceRecord(kid, handle, stored)
 	if err != nil {
@@ -378,15 +384,20 @@ func (c *ReasoningCodec) openUnits(scope ExchangeScope, prefixDigest []byte, tok
 		return nil, errKeylessReasoning
 	}
 	maxEncoded := c.maxEncodedEnvelopeBytes()
+	var class EnvelopeClass
 	if budget != nil {
-		if _, err := budget.InspectToken(token, maxEncoded); err != nil {
+		var err error
+		class, err = budget.InspectToken(token, maxEncoded)
+		if err != nil {
 			return nil, err
 		}
+	} else {
+		class = ClassifyEnvelope(token, maxEncoded)
 	}
 	var inner EnvelopeInner
-	if ClassifyEnvelope(token, maxEncoded) == EnvelopeReference {
+	if class == EnvelopeReference {
 		var err error
-		inner, err = c.openReferenceRecord(scope, prefixDigest, token, maxEncoded)
+		inner, err = c.openReferenceRecord(scope, prefixDigest, token, maxEncoded, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -455,7 +466,7 @@ func replayUnitFromRecord(record EnvelopeRecord) (ReplayUnit, error) {
 	if err != nil {
 		return ReplayUnit{}, errEnvelopeMalformed
 	}
-	unit := ReplayUnit{Kind: record.Kind, Anchor: anchor, Fields: ReplayFields{}, EncTags: map[uint8]byte{}, Provenance: ProvenanceUpstreamIssued}
+	unit := ReplayUnit{Kind: record.Kind, Anchor: anchor, Fields: ReplayFields{}, EncTags: map[uint8]byte{}}
 	for _, field := range record.Fields {
 		unit.Fields[field.ID] = field.Data
 		unit.EncTags[field.ID] = field.EncTag
@@ -571,7 +582,8 @@ func resolvableReasoningError(err error) bool {
 		return true
 	}
 	_, ok := EnvelopeErrorReason(err)
-	return ok && !errors.Is(err, errEnvelopeMACMismatch) && !errors.Is(err, errEnvelopeMalformed) && !errors.Is(err, errEnvelopeInvalidKind)
+	return ok && !errors.Is(err, errEnvelopeMACMismatch) && !errors.Is(err, errEnvelopeMalformed) &&
+		!errors.Is(err, errEnvelopeInvalidKind) && !errors.Is(err, errEnvelopeLimitExceeded)
 }
 
 // resolveReasoning opens the envelopes of a request for the upstream that is
@@ -584,7 +596,7 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 	// A sealed artifact is bound to the history that will precede it on replay:
 	// the request's own turns, digested before resolution mutates them.
 	if context != nil && context.ReasoningCodec != nil && context.ReasoningCodec.BindPrefix {
-		digest, err := ComputePrefixDigest(request, len(request.Turns))
+		digest, _, err := ComputePrefixDigest(request, len(request.Turns))
 		if err != nil {
 			return err
 		}
@@ -600,20 +612,23 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 	cascadeRuns := make([]thinkingRun, 0, len(request.Turns))
 	var budget EnvelopeBudget
 	if context != nil && context.ReasoningCodec != nil {
-		budget.MaxCount = context.ReasoningCodec.MaxCount
 		budget.MaxBytes = context.ReasoningCodec.MaxRequestBytes
 	}
+	budgetExhausted := false
 	for i, turn := range request.Turns {
 		// The per-turn digest is O(history); compute it only when this turn
-		// actually carries an envelope to open, so the envelope budget bounds
-		// the expensive work.
+		// actually carries an envelope to open, and charge its hashed bytes to
+		// the same work budget so a long history cannot amplify a request.
 		var prefixDigest []byte
-		if context != nil && context.ReasoningCodec != nil && context.ReasoningCodec.BindPrefix && turnCarriesEnvelope(turn) {
-			digest, err := ComputePrefixDigest(request, i)
+		if context != nil && context.ReasoningCodec != nil && context.ReasoningCodec.BindPrefix && !budgetExhausted && turnCarriesEnvelope(turn) {
+			digest, work, err := ComputePrefixDigest(request, i)
 			if err != nil {
 				return err
 			}
 			prefixDigest = digest
+			if err := budget.Inspect(work); err != nil {
+				budgetExhausted = true
+			}
 		}
 		parts := make([]CanonicalPart, 0, len(turn.Parts))
 		run := thinkingRun{outputIndex: -1}
@@ -629,12 +644,32 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			// A Messages upstream carries only Anthropic thinking artifacts,
 			// so every envelope part is a thinking-run carrier.
 			run.carrier = true
+			if budgetExhausted {
+				run.dropped = true
+				blockStore = true
+				if err := recordEnvelopeBudgetLoss(context, report, path, reasoning.Token); err != nil {
+					return err
+				}
+				continue
+			}
 			var units []ReplayUnit
 			var err error
 			if context.ReasoningCodec != nil {
 				units, err = context.ReasoningCodec.openUnits(context.reasoningScope(), prefixDigest, reasoning.Token, &budget)
 			} else {
 				err = errKeylessReasoning
+			}
+			if errors.Is(err, errEnvelopeBudgetExceeded) {
+				// Over budget: stop opening envelopes and record the same
+				// observable loss as an oversized artifact; the exchange stays
+				// servable at the same bounded work.
+				budgetExhausted = true
+				run.dropped = true
+				blockStore = true
+				if err := recordEnvelopeBudgetLoss(context, report, path, reasoning.Token); err != nil {
+					return err
+				}
+				continue
 			}
 			switch {
 			case resolvableReasoningError(err):
@@ -758,6 +793,19 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 	}
 	request.Turns = turns
 	return nil
+}
+
+// recordEnvelopeBudgetLoss records one envelope dropped because the request
+// exhausted its work budget, using the observable size-limit loss.
+func recordEnvelopeBudgetLoss(context *ExchangeContext, report *ConversionReport, path, token string) error {
+	context.observeEnvelope(EnvelopeEvent{
+		Op:      EnvelopeOpOpen,
+		Outcome: EnvelopeOutcomeMiss,
+		Reason:  ReasoningEnvelopeMissSizeLimit,
+		Bytes:   len(token),
+	})
+	return report.loseWithCause(context.lossPolicy(), FeatureAuthenticatedThinking, path,
+		"the request exceeded the configured envelope work budget", ReasoningEnvelopeMissSizeLimit)
 }
 
 // thinkingRun is one input turn's Anthropic thinking bookkeeping.

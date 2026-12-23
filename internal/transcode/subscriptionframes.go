@@ -14,6 +14,10 @@ type subscriptionFrameState struct {
 	bytes int
 	// onErrorStatus receives the status an in-band error frame carries.
 	onErrorStatus func(int)
+	// onRateLimits receives each in-band codex.rate_limits telemetry frame the
+	// stream consumes, so vendor quota reaches the metrics on every transport
+	// (the WebSocket generation stream observes the same frames).
+	onRateLimits func([]byte)
 }
 
 func (s *subscriptionFrameState) process(frame SSEEvent) (SSEEvent, error) {
@@ -39,7 +43,12 @@ func (s *subscriptionFrameState) process(frame SSEEvent) (SSEEvent, error) {
 		s.onErrorStatus(*probe.Status)
 	}
 	switch probe.Type {
-	case "codex.rate_limits", "codex.response.metadata":
+	case "codex.rate_limits":
+		if s.onRateLimits != nil {
+			s.onRateLimits(frame.Data)
+		}
+		return SSEEvent{}, nil
+	case "codex.response.metadata":
 		return SSEEvent{}, nil
 	case "response.output_item.done":
 		if probe.Index == nil || *probe.Index < 0 || *probe.Index >= 4096 || len(probe.Item) == 0 {

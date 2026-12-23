@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -488,10 +489,12 @@ func TestReasoningEnvelopeDecodeBoundsAndStrictBase64(t *testing.T) {
 		}
 	}
 
-	// Oversized tokens are rejected before any decode work.
-	oversized := EnvelopeEncodedFamily + strings.Repeat("A", 4*((1<<20+2)/3))
-	if _, _, err := openArtifact(t, codec, scope, oversized); err == nil {
-		t.Fatal("oversized token accepted")
+	// Oversized tokens are rejected by the pre-decode size bound. The token
+	// must be valid base64 so only the size check can reject it, and the error
+	// must be the limit error, not a later grammar failure.
+	oversized := EnvelopeEncodedFamily + strings.Repeat("A", MaxEncodedBytes(1<<20, EnvelopeMaxRecordsPerEnvelope))
+	if _, _, err := openArtifact(t, codec, scope, oversized); !errors.Is(err, errEnvelopeLimitExceeded) {
+		t.Fatalf("oversized token error = %v, want the limit error", err)
 	}
 
 	baseRaw := strings.TrimRight(token, "=")
@@ -789,5 +792,76 @@ func TestGeminiInlineSignedPartRoundTrip(t *testing.T) {
 	}
 	if restored.InlineData != signed.InlineData || restored.InlineMimeType != signed.InlineMimeType {
 		t.Fatalf("restored = %+v, want the inline payload", restored)
+	}
+}
+
+// TestResolveReasoningBlocksSignatureStoreWhenEnvelopeUndecodable proves the
+// signature-store fallback is blocked for an envelope miss that is NOT a
+// documented degradation (here a prefix mismatch): the call is marked so the
+// renderer never consults the store, while the same envelope restores once the
+// history matches again.
+func TestResolveReasoningBlocksSignatureStoreWhenEnvelopeUndecodable(t *testing.T) {
+	codec := testReasoningCodec(t, "key")
+	codec.BindPrefix = true
+	scope := ExchangeScope{}
+	newRequest := func() *CanonicalRequest {
+		return &CanonicalRequest{Turns: []CanonicalTurn{
+			{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hello"}}},
+			{Role: CanonicalUser, Parts: []CanonicalPart{
+				CanonicalReasoning{},
+				CanonicalFunctionCall{CallID: "c1", Name: "f", Arguments: json.RawMessage(`{"a":1}`)},
+			}},
+		}}
+	}
+	request := newRequest()
+	digest, _, err := ComputePrefixDigest(request, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, ok := (&ExchangeContext{
+		ReasoningCodec:         codec,
+		ReasoningExchangeScope: scope,
+		sealPrefixDigest:       digest,
+	}).sealReasoning(reasoningGeminiCall, []byte(`{"sig":"stored-signature","call":"c1","function":"f","args_sha256":`+
+		strconv.Quote(canonicalArgsSHA256(json.RawMessage(`{"a":1}`)))+`}`))
+	if !ok {
+		t.Fatal("seal failed")
+	}
+	request.Turns[1].Parts[0] = CanonicalReasoning{Token: token}
+	context := &ExchangeContext{
+		ReasoningCodec:         codec,
+		ReasoningExchangeScope: scope,
+		LossPolicy:             allLossesPolicy(),
+	}
+	findCall := func(req *CanonicalRequest) CanonicalFunctionCall {
+		for _, part := range req.Turns[1].Parts {
+			if call, ok := part.(CanonicalFunctionCall); ok {
+				return call
+			}
+		}
+		t.Fatal("no function call after restore")
+		return CanonicalFunctionCall{}
+	}
+
+	// A changed visible history no longer matches the sealed prefix.
+	request.Turns[0].Parts[0] = CanonicalText{Text: "hello, changed"}
+	report := &ConversionReport{}
+	if err := resolveReasoning(request, context, report); err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if call := findCall(request); !call.BlockSignatureStore {
+		t.Fatalf("a prefix-mismatched envelope must block the signature-store fallback (losses %+v)", report.Losses)
+	}
+
+	// With the original history the envelope opens and its signature is
+	// restored, so the store is not blocked.
+	bound := newRequest()
+	bound.Turns[1].Parts[0] = CanonicalReasoning{Token: token}
+	report = &ConversionReport{}
+	if err := resolveReasoning(bound, context, report); err != nil {
+		t.Fatalf("resolve bound: %v", err)
+	}
+	if call := findCall(bound); call.BlockSignatureStore || call.ThoughtSignature == "" {
+		t.Fatalf("matching envelope: store blocked=%v signature=%q, want the restored signature", call.BlockSignatureStore, call.ThoughtSignature)
 	}
 }

@@ -40,6 +40,17 @@ func buildTranscodeMappings(
 	lossPolicy := mergedLossPolicy(opts.lossPolicy, opts.negatedLosses, opts.strictDefaults)
 	capabilities := mergedChatCapabilities(opts.capabilities, opts.negatedCapabilities, opts.strictDefaults)
 	allowedQuery := mergedAllowedQuery(opts.clientQuery, opts.negatedQuery, opts.strictDefaults)
+	// A consumed parameter is validated against the effective allowlist once:
+	// consuming a parameter that can never be accepted is a startup mistake,
+	// not a silently dead setting.
+	for name := range opts.consumedQuery {
+		if _, allowed := allowedQuery[name]; !allowed {
+			return nil, fmt.Errorf(
+				"invalid -transcode-consume-client-query %q: the parameter is not in the effective allowed client query set, so it would never be consumed",
+				name,
+			)
+		}
+	}
 
 	// mappingLossPolicy derives one mapping's effective loss policy from the
 	// merged CLI policy: a fresh copy plus the directional injections, unless
@@ -78,6 +89,7 @@ func buildTranscodeMappings(
 		m.LossPolicy = mappingLossPolicy(m)
 		m.ChatCapabilities = capabilities
 		m.AllowedClientQuery = allowedQuery
+		m.ConsumedClientQuery = opts.consumedQuery
 		return proxy.TranscodeMapping{Mapping: m}
 	}
 
@@ -86,6 +98,7 @@ func buildTranscodeMappings(
 		route.Mapping.LossPolicy = mappingLossPolicy(route.Mapping)
 		route.Mapping.ChatCapabilities = capabilities
 		route.Mapping.AllowedClientQuery = allowedQuery
+		route.Mapping.ConsumedClientQuery = opts.consumedQuery
 		if err := route.Mapping.Validate(); err != nil {
 			return nil, fmt.Errorf(
 				"invalid transcode route %s %s: %w",
@@ -392,6 +405,11 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		return err
 	}
 
+	consumedQuery, err := parseConsumedQuery(p.TranscodeConsumeClientQuery)
+	if err != nil {
+		return err
+	}
+
 	opts := transcodeCLIOptions{
 		nativeTruncateEnums:         p.NativeTruncateEnums,
 		nativeNormalizeAgentContext: p.NativeNormalizeAgentContext,
@@ -401,6 +419,7 @@ func (p *Provider) resolveTranscode(modelTable []modelTableEntry) error {
 		negatedCapabilities:         negatedCaps,
 		clientQuery:                 allowedQuery,
 		negatedQuery:                negatedQuery,
+		consumedQuery:               consumedQuery,
 		strictDefaults:              p.TranscodeStrictDefaults,
 		responsesMessages:           p.TranscodeResponsesMessages,
 		geminiPresets: geminiPresetFlags{

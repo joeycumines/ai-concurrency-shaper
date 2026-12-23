@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -99,6 +100,23 @@ func TestParseCodexRateLimits(t *testing.T) {
 	}
 	if _, ok := parseCodexRateLimits([]byte(`{"type":"response.completed"}`), now); ok {
 		t.Fatal("a non rate-limit frame was accepted")
+	}
+	// An explicit null (or empty object) window carries nothing: it must stay
+	// unknown so it can never clobber retained state with fabricated zeros.
+	if got := parseInBandWindow(json.RawMessage("null")); got.Known {
+		t.Fatalf("null window = %+v, want unknown", got)
+	}
+	if got := parseInBandWindow(json.RawMessage("{}")); got.Known {
+		t.Fatalf("empty window = %+v, want unknown", got)
+	}
+	if got := parseInBandCredits(json.RawMessage("null")); got.Known {
+		t.Fatalf("null credits = %+v, want unknown", got)
+	}
+	if got := parseInBandCredits(json.RawMessage("{}")); got.Known {
+		t.Fatalf("empty credits = %+v, want unknown", got)
+	}
+	if got := parseInBandCredits(json.RawMessage(`{"has_credits":false,"unlimited":false}`)); !got.Known {
+		t.Fatalf("a real all-false credits report = %+v, want known", got)
 	}
 }
 

@@ -225,7 +225,7 @@ var modeledCredentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Ap
 // modeled credential header (case-insensitively).
 func (p *Provider) validatePrincipalHeaderName(name string) error {
 	_, modeHeader, _ := strings.Cut(p.AuthMode, ":")
-	for _, other := range append(append([]string{}, modeledCredentialHeaders...), p.AuthHeader, modeHeader, p.TranscodeAuthHeader) {
+	for _, other := range append(append([]string{}, modeledCredentialHeaders...), p.AuthHeader, modeHeader, p.TranscodeAuthHeader, p.ChatGPTGatewayHeader) {
 		if other != "" && strings.EqualFold(name, other) {
 			return fmt.Errorf("principal header %q collides with the credential header %q", name, other)
 		}

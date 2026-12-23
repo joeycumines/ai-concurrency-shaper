@@ -75,8 +75,6 @@ type profileState struct {
 // conversationState remembers what a profile issued so replayed artifacts can
 // be verified the way a vendor verifies them.
 type conversationState struct {
-	// lastThinkingTurn tracks the unbroken-run rule per conversation digest.
-	lastThinkingTurn map[string]int
 	// pairs records the output items that immediately followed a reasoning
 	// item, and pairOwners the reverse relation.
 	pairs      map[string][]string
@@ -108,7 +106,6 @@ func newProfileState(name string, id byte) *profileState {
 
 func newConversationState() conversationState {
 	return conversationState{
-		lastThinkingTurn:  make(map[string]int),
 		pairs:             make(map[string][]string),
 		pairOwners:        make(map[string]string),
 		reasoningPrefixes: make(map[string][32]byte),

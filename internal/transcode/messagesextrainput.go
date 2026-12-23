@@ -15,9 +15,10 @@ import (
 // messagesExtraInputError refuses a request field outside the client contract
 // in the words the Messages API itself uses. Claude Code recovers from such a
 // refusal only when the message starts with the field's path: it stops sending
-// the field, and where the field asked the server for a safety check
-// (safeguards) it falls back to its own. Accepting and dropping such a field
-// would silently disable the check, and any other wording strands the session.
+// the field, and where the field asked the server for a safety check (a
+// classifier request) it falls back to its own. Accepting and dropping such a
+// field would silently disable the check, and any other wording strands the
+// session.
 type messagesExtraInputError struct {
 	path  string
 	cause error
@@ -28,6 +29,25 @@ func (e *messagesExtraInputError) Error() string {
 }
 
 func (e *messagesExtraInputError) Unwrap() error { return e.cause }
+
+// messagesFieldRefusal refuses a request field the target cannot serve in the
+// client's own recovery wording: Claude Code falls back to its local behaviour
+// (and stops sending the field) only when the refusal message starts with the
+// field's path - see messagesExtraInputError - while the generic
+// unsupported-feature rendering is prefixed by the handler, which defeats that
+// match and strands the session. The cause stays reachable through Unwrap for
+// classification.
+type messagesFieldRefusal struct {
+	path    string
+	message string
+	cause   error
+}
+
+func (e *messagesFieldRefusal) Error() string {
+	return e.path + ": " + e.message
+}
+
+func (e *messagesFieldRefusal) Unwrap() error { return e.cause }
 
 // messagesDecodeError names the request field a strict decode refused.
 func messagesDecodeError(body []byte, err error) error {

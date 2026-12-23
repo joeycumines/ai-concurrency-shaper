@@ -197,16 +197,56 @@ func (m Model) renderNetworkDetail(e *journal.Entry) string {
 	//   [blank], close
 	const fixedLines = 17
 
+	var b strings.Builder
+
+	// An upstream failure always states its outcome and its reason: the
+	// reason is what makes the entry actionable, so those lines are reserved
+	// from the budget up front instead of competing with the previews below.
+	var errorLines []string
+	var outcomes []string
+	if e.Aborted {
+		outcomes = append(outcomes, "aborted")
+	}
+	if e.UpstreamError {
+		outcomes = append(outcomes, "upstream error")
+	}
+	if e.UpstreamStatus != 0 && e.UpstreamStatus != e.StatusCode {
+		outcomes = append(outcomes, fmt.Sprintf("upstream status %d", e.UpstreamStatus))
+	}
+	if len(outcomes) > 0 {
+		errorLines = append(errorLines, " Outcome:  "+strings.Join(outcomes, ", "))
+	}
+	if e.ErrorDetail != "" {
+		wrapWidth := max(m.width-14, 20)
+		wrapped := wrapText(e.ErrorDetail, wrapWidth)
+		// The reason outranks the previews: keep at least one detail line even
+		// on a small terminal. The previews keep their own four-line floor
+		// below, the same pre-existing minimum the detail view already
+		// relies on.
+		detailCap := min(4, max(budget-fixedLines-1, 1))
+		if len(wrapped) > detailCap {
+			wrapped = wrapped[:detailCap]
+			// Say there is more: force the ellipsis even when the kept row
+			// already fills the width.
+			wrapped[detailCap-1] = truncateBytes([]byte(wrapped[detailCap-1]+"…"), wrapWidth)
+		}
+		for i, line := range wrapped {
+			if i == 0 {
+				errorLines = append(errorLines, " Error:    "+line)
+			} else {
+				errorLines = append(errorLines, "           "+line)
+			}
+		}
+	}
+
 	// Remaining budget for variable sections: headers and body previews.
-	varBudget := max(budget-fixedLines,
+	varBudget := max(budget-fixedLines-len(errorLines),
 		// at least 2 lines each for req/resp headers
 		4)
 
 	// Split the variable budget: half for request, half for response.
 	reqBudget := varBudget / 2
 	respBudget := varBudget - reqBudget
-
-	var b strings.Builder
 
 	b.WriteString(m.styles.sectionStyle.Render(" Request "))
 	b.WriteByte('\n')
@@ -247,15 +287,13 @@ func (m Model) renderNetworkDetail(e *journal.Entry) string {
 	b.WriteString(m.styles.sectionStyle.Render(" Response "))
 	b.WriteByte('\n')
 	fmt.Fprintf(&b, " Status:   %d\n", e.StatusCode)
-	if e.Aborted {
-		b.WriteString(" Outcome:  aborted\n")
+	for _, line := range errorLines {
+		b.WriteString(line)
+		b.WriteByte('\n')
 	}
 	fmt.Fprintf(&b, " Type:     %s\n", e.Type())
 	fmt.Fprintf(&b, " Size:     %s\n", e.SizeLabel())
 	usedResp := 4 // heading + status + type + size
-	if e.Aborted {
-		usedResp++
-	}
 
 	if len(e.ResponseHeaders) > 0 && usedResp < respBudget {
 		keys := sortedHeaderKeys(e.ResponseHeaders)

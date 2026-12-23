@@ -334,6 +334,10 @@ func EnvelopeErrorReason(err error) (string, bool) {
 // before any cipher is built or any byte decrypted, and an envelope naming a
 // key this ring does not hold is never decrypted.
 func (r *EnvelopeKeys) OpenInline(token string, maxEncodedBytes int) (plaintext []byte, flags byte, kid [8]byte, err error) {
+	if r == nil {
+		// A nil ring holds no key: the same answer as any unheld key.
+		return nil, 0, kid, errEnvelopeUnknownKey
+	}
 	raw, class, err := classifyEnvelopeRaw(token, maxEncodedBytes)
 	if err != nil {
 		return nil, 0, kid, err
@@ -390,7 +394,7 @@ func (r *EnvelopeKeys) SealReference(handle []byte, extraFlags byte) (string, er
 		return "", fmt.Errorf("a reference handle is %d bytes, got %d", EnvelopeHandleSize, len(handle))
 	}
 	key := &r.keys[0]
-	flags := (extraFlags | EnvelopeFlagReference) &^ 0
+	flags := extraFlags | EnvelopeFlagReference
 	if r.ephemeral {
 		flags |= EnvelopeFlagEphemeral
 	}
@@ -412,6 +416,10 @@ func (r *EnvelopeKeys) SealReference(handle []byte, extraFlags byte) (string, er
 // OpenReference verifies a reference handle's own MAC (never the store) and
 // returns the handle. It never touches the reference store.
 func (r *EnvelopeKeys) OpenReference(token string, maxEncodedBytes int) (handle []byte, flags byte, kid [8]byte, err error) {
+	if r == nil {
+		// A nil ring holds no key: the same answer as any unheld key.
+		return nil, 0, kid, errEnvelopeUnknownKey
+	}
 	raw, class, err := classifyEnvelopeRaw(token, maxEncodedBytes)
 	if err != nil {
 		return nil, 0, kid, err
@@ -761,10 +769,13 @@ func stripPadme(plain []byte, headerLen int) ([]byte, error) {
 	if len(plain) < headerLen+4 {
 		return nil, errEnvelopeMalformed
 	}
-	padLen := int(uint32(plain[len(plain)-4])<<24 | uint32(plain[len(plain)-3])<<16 | uint32(plain[len(plain)-2])<<8 | uint32(plain[len(plain)-1]))
-	if padLen+4 > len(plain)-headerLen {
+	// Compare as unsigned before narrowing: a value over MaxInt would turn
+	// negative as an int on 32-bit platforms.
+	padLen64 := uint64(plain[len(plain)-4])<<24 | uint64(plain[len(plain)-3])<<16 | uint64(plain[len(plain)-2])<<8 | uint64(plain[len(plain)-1])
+	if padLen64+4 > uint64(len(plain)-headerLen) {
 		return nil, errEnvelopeMalformed
 	}
+	padLen := int(padLen64)
 	unpadded := len(plain) - 4 - padLen
 	for _, b := range plain[unpadded : len(plain)-4] {
 		if b != 0 {

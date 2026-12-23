@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
+	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/circuitbreaker"
@@ -187,6 +188,7 @@ func New(opts ...Option) (*Proxy, error) {
 		authPolicy:             cfg.authPolicy,
 		principalResolver:      cfg.principalResolver,
 		opencode:               cfg.opencode,
+		nativeAnthropicBetas:   cfg.nativeAnthropicBetas,
 	}
 
 	// Build one transcode handler per mapping, each forwarding through the
@@ -201,6 +203,7 @@ func New(opts ...Option) (*Proxy, error) {
 		mapping.ProfileMap = cloneProfileMap(m.ProfileMap)
 		mapping.LossPolicy = cloneLossPolicy(m.LossPolicy)
 		mapping.AllowedClientQuery = cloneStringSet(m.AllowedClientQuery)
+		mapping.ConsumedClientQuery = cloneStringSet(m.ConsumedClientQuery)
 		if mapping.Auth.IsZero() {
 			if cfg.authPolicy != nil {
 				// Inherited provider auth adapts to the mapping's upstream
@@ -231,6 +234,11 @@ func New(opts ...Option) (*Proxy, error) {
 				EnvelopeObserver:       envelopeMetrics{p.m},
 				TransformationObserver: p.m.IncReasoningTransformation,
 				ContinuationObserver:   p.m.IncContinuationHop,
+				// In-band subscription telemetry on the HTTP SSE/JSON path
+				// feeds the same quota state as the WebSocket path.
+				RateLimitsObserver: func(raw []byte) {
+					observeCodexRateLimits(p.m, raw, time.Now())
+				},
 			},
 			p.RoundTrip,
 			nil,
@@ -343,6 +351,17 @@ func New(opts ...Option) (*Proxy, error) {
 				if err := auth.ApplyUpstreamAuthentication(pr.Out.Context(), pr.Out, effectiveAuth); err != nil {
 					slog.Error("upstream auth failed; forwarding stripped-only", "error", err)
 					auth.StripCredentials(pr.Out.Header)
+				}
+			}
+			if len(p.nativeAnthropicBetas) > 0 {
+				// Authentication (when configured) already stripped the
+				// client's own beta; the operator configured this upstream to
+				// understand these members, so they are merged exactly as a
+				// transcoded exchange does. The resolved native dialect
+				// decides: a beta is Anthropic wire, never sent to another
+				// vendor.
+				if alias, ok := nativeAliasFromContext(pr.In.Context()); ok && alias.protocol == transcode.NativeMessages {
+					transcode.MergeAnthropicBetas(pr.Out.Header, p.nativeAnthropicBetas)
 				}
 			}
 			if cfg.opencode.Enabled {

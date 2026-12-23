@@ -54,7 +54,7 @@ func (c *ServerCollector) RegisterReferenceStore(scope, backend string, stats Re
 
 // IncReferenceStoreOperation records one store operation outcome.
 func (c *ServerCollector) IncReferenceStoreOperation(scope, backend, op, outcome string) {
-	if c == nil || scope == "" || op == "" || outcome == "" {
+	if c == nil || scope == "" || backend == "" || op == "" || outcome == "" {
 		return
 	}
 	c.mu.Lock()

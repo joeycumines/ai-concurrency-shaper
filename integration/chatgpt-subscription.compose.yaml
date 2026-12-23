@@ -113,6 +113,13 @@ services:
       - "10ms"
       - "-cancel-cooldown"
       - "10ms"
+      # A short phantom penalty keeps the breaker-flow test fast: the hold is a
+      # product default, not the thing under test (the circuit's threshold,
+      # window and open timeout stay at their defaults).
+      - "-cb-penalty"
+      - "100ms"
+      - "-cb-max-penalty"
+      - "1s"
       - "-retry"
       - "0"
       - "-chatgpt-profile"

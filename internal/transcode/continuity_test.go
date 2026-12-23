@@ -791,3 +791,148 @@ func TestClientAuthoredMidConversationSystemTurnStillGated(t *testing.T) {
 			FeatureMidConversationSystem, err)
 	}
 }
+
+// TestContinuityRetainsCompaction proves a shared compaction item is retained
+// as a sealed carrier in the continuity chain (so a follow-up, possibly on
+// another replica, replays the compaction state) rather than being dropped
+// from the retained history.
+func TestContinuityRetainsCompaction(t *testing.T) {
+	codec := mustEphemeralCodec(t)
+	context := testExchangeContext()
+	context.ReasoningCodec = codec
+	response := CanonicalResponse{
+		Status: CanonicalResponseCompleted,
+		Items: []CanonicalResponseItem{
+			&CanonicalCompactionItem{ID: "cmp_1", EncryptedContent: "opaque-encrypted"},
+		},
+	}
+	turns, omitted := responseItemsToTurns(response, context)
+	if omitted != 0 {
+		t.Fatalf("omitted = %d, want 0", omitted)
+	}
+	var token string
+	for _, turn := range turns {
+		for _, part := range turn.Parts {
+			if reasoning, ok := part.(CanonicalReasoning); ok {
+				token = reasoning.Token
+			}
+		}
+	}
+	if token == "" {
+		t.Fatalf("compaction was not retained as a carrier: %+v", turns)
+	}
+	// The retained carrier is a sealed record, and it restores the item.
+	units, err := codec.openUnits(context.reasoningScope(), nil, token, nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	parts, _, err := restoreReasoningUnits(units)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if len(parts) != 1 {
+		t.Fatalf("restored %d parts, want 1", len(parts))
+	}
+	reasoning, ok := parts[0].(CanonicalReasoning)
+	if !ok {
+		t.Fatalf("restored %T, want CanonicalReasoning", parts[0])
+	}
+	var item struct {
+		ID               string `json:"id"`
+		Type             string `json:"type"`
+		EncryptedContent string `json:"encrypted_content"`
+	}
+	if err := json.Unmarshal(reasoning.Data, &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.ID != "cmp_1" || item.Type != "compaction" || item.EncryptedContent != "opaque-encrypted" {
+		t.Fatalf("restored %+v, want the retained compaction item", item)
+	}
+}
+
+// TestContinuityReplaysCompactionAcrossPreviousResponseID proves the whole
+// previous_response_id round trip for compaction state: the upstream issues a
+// signed compaction block, the emitted response id is sent back on the next
+// turn, and the upstream reads its own compaction block again ahead of the new
+// input - never the sealed carrier, and never nothing.
+func TestContinuityReplaysCompactionAcrossPreviousResponseID(t *testing.T) {
+	var direction modelDirection
+	found := false
+	for _, candidate := range modelDirections() {
+		if candidate.client.protocol == ClientResponses && candidate.upstream.protocol == UpstreamMessages {
+			direction, found = candidate, true
+		}
+	}
+	if !found {
+		t.Fatal("no Responses<-Messages direction is configured")
+	}
+	codec := mustEphemeralCodec(t)
+	mapping := direction.mapping()
+	mapping.ReasoningCodec = codec
+	store := NewContinuityStore(ContinuityConfig{})
+	var requests [][]byte
+	handler := NewTranscodeHandler(
+		HandlerConfig{
+			Mapping:       mapping,
+			Upstream:      mustParseURL(t, "https://upstream.example"),
+			Continuity:    store,
+			ContinuityKey: "route",
+			BodyLimits:    BodyLimits{AcceptedRequestBytes: 1 << 20, SuccessfulResponseBytes: 1 << 20},
+		},
+		func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			requests = append(requests, body)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(
+					`{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",` +
+						`"content":[{"type":"compaction","content":"summary so far","signature":"opaque-signature"}],` +
+						`"stop_reason":"compaction","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}`,
+				)),
+			}, nil
+		},
+		nil,
+	)
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body)))
+		return rec
+	}
+	first := post(`{"model":"m","max_output_tokens":64,"input":"first"}`)
+	if first.Code != http.StatusOK {
+		t.Fatalf("turn 1 status = %d: %s", first.Code, first.Body)
+	}
+	var envelope struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.ID == "" || store.Len() != 1 {
+		t.Fatalf("reply not retained: id %q, store entries %d", envelope.ID, store.Len())
+	}
+	second := post(`{"model":"m","max_output_tokens":64,"input":"second","previous_response_id":` + strconv.Quote(envelope.ID) + `}`)
+	if second.Code != http.StatusOK {
+		t.Fatalf("turn 2 status = %d: %s", second.Code, second.Body)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("upstream saw %d exchanges, want 2", len(requests))
+	}
+	replayed := string(requests[1])
+	if strings.Contains(replayed, EnvelopeEncodedFamily) {
+		t.Fatalf("the upstream received the sealed carrier: %s", replayed)
+	}
+	compaction := strings.Index(replayed, `"type":"compaction"`)
+	if compaction < 0 ||
+		!strings.Contains(replayed, `"content":"summary so far"`) ||
+		!strings.Contains(replayed, `"signature":"opaque-signature"`) {
+		t.Fatalf("the compaction block was not replayed: %s", replayed)
+	}
+	if next := strings.Index(replayed, `"second"`); next < 0 || next < compaction {
+		t.Fatalf("the replayed compaction does not precede the new input: %s", replayed)
+	}
+}

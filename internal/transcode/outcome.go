@@ -62,6 +62,27 @@ type Outcome struct {
 
 	// StreamOutcome is the stream classification for streaming exchanges.
 	StreamOutcome streamOutcome
+
+	// ErrorDetail is the bounded, operator-facing reason for a failed
+	// exchange: the upstream's own error message, or the local conversion
+	// cause. Diagnostic only - the breaker classification reads the named
+	// fields above, never this one.
+	ErrorDetail string
+}
+
+// UpstreamError reports an upstream-side failure fact for the exchange,
+// independent of the breaker classification: a 422 is not a breaker failure
+// but it is an upstream error. Local failures and circuit rejections are not
+// upstream errors, and an attempted upstream status >= 400 still counts when a
+// client abort or a downstream write failure rewrote the provenance.
+func (o Outcome) UpstreamError() bool {
+	if o.LocalFailure || o.CircuitRejected {
+		return false
+	}
+	if o.UpstreamFailure {
+		return true
+	}
+	return o.UpstreamAttempted && o.UpstreamStatus.Set && o.UpstreamStatus.Value >= 400
 }
 
 // OutcomeSink is the synchronous per-request outcome sink: Record stores the

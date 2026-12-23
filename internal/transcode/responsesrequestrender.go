@@ -283,6 +283,13 @@ func RenderResponsesRequest(
 		// turnPath names the canonical turn the operator sent, matching the
 		// path convention of every other render-side entry.
 		turnPath := fmt.Sprintf("turns[%d]", entry.index)
+		// A phase is only reproduced on assistant previous-output messages;
+		// every other role loses it observably.
+		if turn.Role != CanonicalAssistant {
+			if err := loseTurnPhase(context.lossPolicy(), &report, turn, turnPath); err != nil {
+				return nil, report, err
+			}
+		}
 		if turn.Role == CanonicalSystem || turn.Role == CanonicalDeveloper {
 			var parts []CanonicalPart
 			for partIndex, part := range turn.Parts {
@@ -926,6 +933,9 @@ func applyResponsesLite(
 		out.Input = &openairesponses.Input{}
 	}
 	out.Input.Items = append(prefix, out.Input.Items...)
+	// The Lite surface runs tool calls serially. Only an explicit parallel
+	// request is a loss: an unset field expresses no preference, so pinning it
+	// serial is a compatible restriction, not a drop of client intent.
 	if request.ParallelTools != nil && *request.ParallelTools {
 		if err := report.Lose(context.lossPolicy(), FeatureParallelToolCalls, "parallel_tool_calls",
 			"Responses-Lite upstreams run tool calls serially"); err != nil {

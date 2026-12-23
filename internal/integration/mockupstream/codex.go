@@ -183,7 +183,7 @@ func (w *wsStreamWriter) Write(p []byte) (int, error) {
 		block := string(raw[:end])
 		w.pending.Next(end + 2)
 		var data []string
-		for _, line := range strings.Split(block, "\n") {
+		for line := range strings.SplitSeq(block, "\n") {
 			if payload, ok := strings.CutPrefix(line, "data: "); ok {
 				data = append(data, payload)
 			}
@@ -241,7 +241,10 @@ func (ex *exchange) codexWebSocket() {
 		if kind != websocket.MessageText {
 			continue
 		}
-		ex.profile.recordRequest(requestRecord{
+		// Every frame is its own request record: verdicts, completion and the
+		// derived ids must be attributed to the frame that produced them, not to
+		// the HTTP upgrade that opened the socket.
+		ex.index = ex.profile.recordRequest(requestRecord{
 			Method: "WS", Path: "/responses",
 			BodyBase64: base64.StdEncoding.EncodeToString(raw),
 		})
@@ -256,11 +259,13 @@ func (ex *exchange) codexWebSocket() {
 			Include   []string        `json:"include"`
 		}
 		if json.Unmarshal(raw, &frame) != nil || frame.Type != "response.create" {
+			ex.profile.finishRequest(ex.index, "invalid websocket frame")
 			send(`{"type":"error","status":400,"error":{"message":"invalid websocket frame"}}`)
 			return
 		}
 		items, err := parseResponsesInput(frame.Input)
 		if err != nil {
+			ex.profile.finishRequest(ex.index, "invalid input")
 			send(`{"type":"error","status":400,"error":{"message":"invalid input"}}`)
 			return
 		}
@@ -303,10 +308,17 @@ func (ex *exchange) codexWebSocket() {
 			handleResponses(ex, responsesBehavior{})
 		case frame.Previous != lastID:
 			ex.w = original
+			ex.profile.finishRequest(ex.index, "unknown previous_response_id")
 			send(`{"type":"error","status":400,"error":{"message":"unknown previous_response_id"}}`)
 			return
 		default:
-			// Tool-loop continuation: only new input under the socket's state.
+			// Tool-loop continuation: only new input under the socket's state,
+			// held to the same item contract as a full request.
+			if _, _, ok := validateResponsesItems(ex, items); !ok {
+				ex.w = original
+				send(`{"type":"error","status":400,"error":{"message":"invalid input"}}`)
+				return
+			}
 			t := &responsesTurnRequest{
 				req:             &responsesRequest{Model: frame.Model, Input: frame.Input, Tools: frame.Tools, Reasoning: frame.Reasoning, Include: frame.Include},
 				items:           items,

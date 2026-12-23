@@ -327,3 +327,232 @@ func TestDecodeMessagesResponseRejectsResultBlock(t *testing.T) {
 		t.Fatal("a request-only result block on the response surface must fail")
 	}
 }
+
+// TestDecodeMessagesResponseToleratesSafeguardResults proves the server's
+// safeguard verdicts are an upstream extension this proxy tolerates: a
+// Messages upstream response carrying safeguard_results converts without
+// failing and without filing a loss (only a Messages-serving upstream can
+// produce them, and there they pass through natively byte-identically).
+func TestDecodeMessagesResponseToleratesSafeguardResults(t *testing.T) {
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",` +
+		`"content":[{"type":"text","text":"a"}],` +
+		`"safeguard_results":[{"type":"dangerous_tool_use","status":{"type":"available","tool_uses":{"toolu_1":{"type":"evaluated","outcome":"not_flagged"}}}}],` +
+		`"stop_reason":"end_turn","stop_sequence":null,` +
+		`"usage":{"input_tokens":3,"output_tokens":2}}`
+	_, report, err := decodeMessagesBody(t, body, LossPolicy{})
+	if err != nil {
+		t.Fatalf("safeguard_results failed the conversion: %v", err)
+	}
+	if len(report.Losses) != 0 {
+		t.Fatalf("safeguard_results filed a loss: %+v", report.Losses)
+	}
+}
+
+// TestRedactedThinkingRoundTrips proves a Messages upstream's redacted
+// thinking block is sealed into the replay carrier and restored with its exact
+// opaque data, so a cross-dialect replay never loses a redacted thought.
+func TestRedactedThinkingRoundTrips(t *testing.T) {
+	const data = "emVkYWN0ZWQtb3BhcXVl"
+	codec := mustEphemeralCodec(t)
+	context := testExchangeContext()
+	context.ReasoningCodec = codec
+	context.LossPolicy = allLossesPolicy()
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",` +
+		`"content":[{"type":"redacted_thinking","data":"` + data + `"}],` +
+		`"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}`
+	response, _, err := decodeMessagesResponse([]byte(body), context)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var token string
+	for _, item := range response.Items {
+		reasoning, ok := item.(*CanonicalReasoningItem)
+		if !ok {
+			continue
+		}
+		var probe struct {
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if err := json.Unmarshal(reasoning.Raw, &probe); err != nil {
+			t.Fatal(err)
+		}
+		if probe.EncryptedContent != "" {
+			token = probe.EncryptedContent
+		}
+	}
+	if token == "" {
+		t.Fatalf("no sealed carrier in %d items", len(response.Items))
+	}
+	units, err := codec.openUnits(context.reasoningScope(), nil, token, nil)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	parts, _, err := restoreReasoningUnits(units)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if len(parts) != 1 {
+		t.Fatalf("restored %d parts, want 1", len(parts))
+	}
+	reasoning, ok := parts[0].(CanonicalReasoning)
+	if !ok {
+		t.Fatalf("restored %T, want CanonicalReasoning", parts[0])
+	}
+	var block struct {
+		Type string `json:"type"`
+		Data string `json:"data"`
+	}
+	if err := json.Unmarshal(reasoning.Data, &block); err != nil {
+		t.Fatal(err)
+	}
+	if block.Type != "redacted_thinking" || block.Data != data {
+		t.Fatalf("restored %+v, want redacted_thinking %q", block, data)
+	}
+}
+
+// TestOnDemandCompactionRestoredFirst proves the SIGNED (on-demand) compaction
+// shape - a string content plus a signature, not the JSON-null threshold shape -
+// survives the carrier round trip and is rendered FIRST in the replayed
+// assistant message, which is the position the upstream requires.
+func TestOnDemandCompactionRestoredFirst(t *testing.T) {
+	body := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",` +
+		`"content":[{"type":"compaction","content":"summary so far","signature":"opaque-signature"}],` +
+		`"stop_reason":"compaction","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}`
+	codec := mustEphemeralCodec(t)
+	context := testExchangeContext()
+	context.ReasoningCodec = codec
+	response, _, err := decodeMessagesResponse([]byte(body), context)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var token string
+	for _, item := range response.Items {
+		if reasoning, ok := item.(*CanonicalReasoningItem); ok {
+			var carrier struct {
+				EncryptedContent string `json:"encrypted_content"`
+			}
+			if err := json.Unmarshal(reasoning.Raw, &carrier); err == nil {
+				token = carrier.EncryptedContent
+			}
+		}
+	}
+	if token == "" {
+		t.Fatalf("no sealed carrier in %+v", response.Items)
+	}
+	family, restored, err := openArtifact(t, codec, ExchangeScope{}, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if family != reasoningAnthropicCompaction {
+		t.Fatalf("family = %q, want the compaction family", family)
+	}
+	var block struct {
+		Type      string  `json:"type"`
+		Content   *string `json:"content"`
+		Signature *string `json:"signature"`
+	}
+	if err := json.Unmarshal(restored, &block); err != nil {
+		t.Fatal(err)
+	}
+	if block.Type != "compaction" || block.Content == nil || *block.Content != "summary so far" ||
+		block.Signature == nil || *block.Signature != "opaque-signature" {
+		t.Fatalf("restored %s, want the signed on-demand block", restored)
+	}
+
+	// Replayed first: the carrier precedes the visible text in the turn.
+	request := CanonicalRequest{MaxOutputTokens: new(64), Turns: []CanonicalTurn{
+		{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}},
+		{Role: CanonicalAssistant, Parts: []CanonicalPart{
+			CanonicalReasoning{Kind: reasoningAnthropicBlock, Data: restored},
+			CanonicalText{Text: "after"},
+		}},
+		{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "go on"}}},
+	}}
+	rendered, _, err := RenderMessagesRequest(request, context)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	var doc struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type      string  `json:"type"`
+				Content   *string `json:"content"`
+				Signature *string `json:"signature"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(rendered, &doc); err != nil {
+		t.Fatalf("rendered: %v: %s", err, rendered)
+	}
+	var assistant []struct {
+		Type      string  `json:"type"`
+		Content   *string `json:"content"`
+		Signature *string `json:"signature"`
+	}
+	for _, message := range doc.Messages {
+		if message.Role == "assistant" {
+			assistant = message.Content
+		}
+	}
+	if len(assistant) < 2 || assistant[0].Type != "compaction" ||
+		assistant[0].Content == nil || *assistant[0].Content != "summary so far" ||
+		assistant[0].Signature == nil || *assistant[0].Signature != "opaque-signature" {
+		t.Fatalf("replayed content = %+v, want the signed compaction block first", assistant)
+	}
+}
+
+// TestMessagesResponseCarrierKeepsItsPosition proves a sealed reasoning carrier
+// stays where its canonical item arrived. Its envelope is authenticated against
+// the visible history preceding it, so hoisting it ahead of earlier text would
+// invalidate its own prefix binding on replay (the Gemini signed-part replay
+// is exactly that case). A vendor-signed thinking block keeps its position too.
+func TestMessagesResponseCarrierKeepsItsPosition(t *testing.T) {
+	context := testExchangeContext()
+	context.ReasoningCodec = mustEphemeralCodec(t)
+	context.RequestedClientModel = "m"
+	context.LossPolicy = allLossesPolicy()
+	response := CanonicalResponse{
+		Model:  "m",
+		Status: CanonicalResponseCompleted,
+		Stop:   CanonicalStop{Reason: CanonicalStopEndTurn},
+		Items: []CanonicalResponseItem{
+			&CanonicalMessageItem{Role: CanonicalAssistant, Parts: []CanonicalPart{
+				CanonicalThinkingPart{Text: "vendor", Signature: "vendor-signature"},
+				CanonicalText{Text: "answer"},
+			}},
+			&CanonicalReasoningItem{Raw: json.RawMessage(`{"type":"reasoning","summary":[],"encrypted_content":"vendor-opaque"}`)},
+			&CanonicalFunctionCallItem{CallID: "call_1", Name: "lookup", Arguments: ParseToolArguments(`{}`)},
+		},
+	}
+	rendered, _, err := RenderMessagesResponse(response, context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply AnthropicMessageResponse
+	if err := json.Unmarshal(rendered, &reply); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, block := range reply.Content {
+		switch {
+		case block.Type == AnthropicContentBlockTypeThinking && block.Thinking != nil && *block.Thinking == "":
+			if block.Signature == nil || *block.Signature == "" {
+				t.Fatalf("empty-thinking block without a carrier signature: %+v", block)
+			}
+			got = append(got, "carrier")
+		case block.Type == AnthropicContentBlockTypeThinking:
+			got = append(got, "thinking")
+		case block.Type == AnthropicContentBlockTypeText:
+			got = append(got, "text")
+		case block.Type == AnthropicContentBlockTypeToolUse:
+			got = append(got, "tool_use")
+		default:
+			got = append(got, string(block.Type))
+		}
+	}
+	want := []string{"thinking", "text", "carrier", "tool_use"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("content order = %v, want %v (a carrier must never be hoisted across visible content): %s", got, want, rendered)
+	}
+}

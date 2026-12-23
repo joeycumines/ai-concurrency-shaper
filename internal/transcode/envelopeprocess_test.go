@@ -122,23 +122,15 @@ func TestDecodedEnvelopeLen(t *testing.T) {
 }
 
 func TestEnvelopeBudget(t *testing.T) {
-	budget := &EnvelopeBudget{MaxCount: 2, MaxBytes: 100}
-	if err := budget.Inspect(40); err != nil {
+	budget := &EnvelopeBudget{MaxBytes: 100}
+	if err := budget.Inspect(60); err != nil {
 		t.Fatal(err)
 	}
 	if err := budget.Inspect(40); err != nil {
-		t.Fatal(err)
+		t.Fatalf("exactly at the budget was refused: %v", err)
 	}
 	if err := budget.Inspect(1); !errors.Is(err, errEnvelopeBudgetExceeded) {
-		t.Fatalf("count breach err = %v", err)
-	}
-
-	bytesBudget := &EnvelopeBudget{MaxCount: 10, MaxBytes: 50}
-	if err := bytesBudget.Inspect(40); err != nil {
-		t.Fatal(err)
-	}
-	if err := bytesBudget.Inspect(20); !errors.Is(err, errEnvelopeBudgetExceeded) {
-		t.Fatalf("bytes breach err = %v", err)
+		t.Fatalf("budget breach err = %v", err)
 	}
 
 	ring := testRing(t)
@@ -146,17 +138,25 @@ func TestEnvelopeBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	counting := &EnvelopeBudget{MaxCount: 10, MaxBytes: 1 << 20}
-	if class, err := counting.InspectToken("ordinary prose", 0); err != nil || class != EnvelopeOutside {
+	outside := &EnvelopeBudget{MaxBytes: 1 << 20}
+	if class, err := outside.InspectToken("ordinary prose", 0); err != nil || class != EnvelopeOutside {
 		t.Fatalf("outside token: class %v err %v", class, err)
 	}
-	if counting.count != 0 {
+	if outside.bytes != 0 {
 		t.Fatal("an outside token was budgeted")
 	}
-	if class, err := counting.InspectToken(token, 0); err != nil || class != EnvelopeCurrent {
-		t.Fatalf("current token: class %v err %v", class, err)
+
+	decoded := decodedEnvelopeLen(token)
+	// A token under budget with no room for the fixed open overhead is over.
+	tooSmall := &EnvelopeBudget{MaxBytes: decoded}
+	if class, err := tooSmall.InspectToken(token, 0); !errors.Is(err, errEnvelopeBudgetExceeded) || class != EnvelopeMalformed {
+		t.Fatalf("overhead-free budget: class %v err %v, want the budget breach", class, err)
 	}
-	if counting.count != 1 {
-		t.Fatalf("count = %d, want 1", counting.count)
+	exact := &EnvelopeBudget{MaxBytes: decoded + EnvelopeOpenOverheadBytes}
+	if class, err := exact.InspectToken(token, 0); err != nil || class != EnvelopeCurrent {
+		t.Fatalf("token: class %v err %v", class, err)
+	}
+	if want := decoded + EnvelopeOpenOverheadBytes; exact.bytes != want {
+		t.Fatalf("charged %d byte-equivalents, want %d", exact.bytes, want)
 	}
 }

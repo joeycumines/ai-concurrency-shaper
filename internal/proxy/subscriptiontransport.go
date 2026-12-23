@@ -41,12 +41,7 @@ func (t *subscriptionTransport) observeQuota(header http.Header) {
 
 // observeRateLimits retains the vendor quota one in-band frame reports.
 func (t *subscriptionTransport) observeRateLimits(raw []byte) {
-	if t.quota == nil {
-		return
-	}
-	if report, ok := parseCodexRateLimits(raw, time.Now()); ok {
-		t.quota.ObserveSubscriptionQuota(report, "stream")
-	}
+	observeCodexRateLimits(t.quota, raw, time.Now())
 }
 
 type turnAffinity struct {
@@ -309,39 +304,48 @@ func (s *socketStream) Read(p []byte) (int, error) {
 	if s.pending.Len() != 0 {
 		return s.pending.Read(p)
 	}
-	if s.terminal {
-		return 0, io.EOF
-	}
-	event, raw, err := readSocketEvent(s.ctx, s.conn)
-	if err != nil {
-		return 0, err
-	}
-	switch event.Type {
-	case "response.completed", "response.failed", "response.incomplete", "error":
-		s.terminal = true
-	case "codex.response.metadata":
-		s.metadata(event.State)
-	case "codex.rate_limits":
-		s.quota(raw)
-	case "response.output_item.done":
-		if !s.recordItem(event) {
-			s.invalid = true // A duplicate, gap or over-bound snapshot cannot be trusted.
+	for {
+		if s.terminal {
+			return 0, io.EOF
 		}
-	}
-	s.pending.WriteString("event: " + event.Type + "\ndata: ")
-	if err := json.Compact(&s.pending, raw); err != nil {
-		return 0, err
-	}
-	s.pending.WriteString("\n\n")
-	if event.Type == "response.completed" && s.reuse != nil && s.ctx.Err() == nil {
-		output, ok := s.completedOutput(event)
-		s.once.Do(func() {
-			if !ok || !s.reuse(event.Response.ID, output) {
-				_ = s.conn.CloseNow()
+		event, raw, err := readSocketEvent(s.ctx, s.conn)
+		if err != nil {
+			return 0, err
+		}
+		switch event.Type {
+		case "response.completed", "response.failed", "response.incomplete", "error":
+			s.terminal = true
+		case "codex.response.metadata":
+			s.metadata(event.State)
+		case "codex.rate_limits":
+			// Transport telemetry, not a model event. The socket owns it: it
+			// is the single WebSocket quota observation point (the prewarm
+			// loop observes the same frames before any reader exists), and
+			// consuming it here means no downstream consumer can ever see it.
+			// The HTTP path has no socket layer and observes the same frame
+			// in the subscription frame state instead.
+			s.quota(raw)
+			continue
+		case "response.output_item.done":
+			if !s.recordItem(event) {
+				s.invalid = true // A duplicate, gap or over-bound snapshot cannot be trusted.
 			}
-		})
+		}
+		s.pending.WriteString("event: " + event.Type + "\ndata: ")
+		if err := json.Compact(&s.pending, raw); err != nil {
+			return 0, err
+		}
+		s.pending.WriteString("\n\n")
+		if event.Type == "response.completed" && s.reuse != nil && s.ctx.Err() == nil {
+			output, ok := s.completedOutput(event)
+			s.once.Do(func() {
+				if !ok || !s.reuse(event.Response.ID, output) {
+					_ = s.conn.CloseNow()
+				}
+			})
+		}
+		return s.pending.Read(p)
 	}
-	return s.pending.Read(p)
 }
 func (s *socketStream) Close() error {
 	var err error

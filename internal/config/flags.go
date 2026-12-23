@@ -219,9 +219,8 @@ func (r *registrar) registerPrincipalFlags(settings *principalSettings, server b
 var envelopeFlagUsages = map[string]string{
 	"transcode-envelope-pad":                  "pad reasoning envelopes to a length-class bucket (authenticated Padme padding; hides exact artifact sizes)",
 	"transcode-envelope-max-age":              "maximum accepted envelope age (default 0 = unlimited); older envelopes are lost as expired",
-	"transcode-envelope-max-count":            "maximum proxy tokens inspected per request (default 256)",
 	"transcode-envelope-max-artifact-bytes":   "maximum decoded payload of one sealed artifact (default 1048576)",
-	"transcode-envelope-max-request-bytes":    "maximum decoded envelope bytes per request (default 8388608)",
+	"transcode-envelope-max-request-bytes":    "maximum envelope work per request in byte-equivalents: decoded tokens, fetched store records, per-open overhead, and prefix digests (default 8388608)",
 	"transcode-envelope-bind-prefix":          "bind each envelope to the visible history preceding it (rejects replay against altered history)",
 	"transcode-envelope-mode":                 "envelope transport: inline | reference | hybrid (reference/hybrid require -transcode-envelope-store)",
 	"transcode-envelope-spill-bytes":          "hybrid mode: spill an envelope to the reference store when its encoded inline size exceeds this many bytes (default 8192)",
@@ -259,9 +258,6 @@ func (r *registrar) registerEnvelopeFlags(settings *envelopeSettings, server boo
 	})
 	register("transcode-envelope-max-age", func() {
 		r.durationVar(&settings.MaxAge, "transcode-envelope-max-age", 0, envelopeFlagUsages["transcode-envelope-max-age"])
-	})
-	register("transcode-envelope-max-count", func() {
-		r.intVar(&settings.MaxCount, "transcode-envelope-max-count", 0, envelopeFlagUsages["transcode-envelope-max-count"])
 	})
 	register("transcode-envelope-max-artifact-bytes", func() {
 		r.intVar(&settings.MaxArtifactBytes, "transcode-envelope-max-artifact-bytes", 0, envelopeFlagUsages["transcode-envelope-max-artifact-bytes"])
@@ -453,6 +449,7 @@ func registerProviderFlags(r *registrar, p *Provider) {
 	r.stringListVar(&p.TranscodeAllowLosses, "transcode-allow-loss", "approved non-portable feature or !name to deny (repeatable)")
 	r.stringListVar(&p.TranscodeChatCapabilities, "transcode-chat-capability", "enable chat upstream capability or !name to deny (repeatable)")
 	r.stringListVar(&p.TranscodeAllowClientQuery, "transcode-allow-client-query", "forward client query parameter or !name to deny (repeatable)")
+	r.stringListVar(&p.TranscodeConsumeClientQuery, "transcode-consume-client-query", "consume (drop with an observable loss) an allowed client query parameter instead of forwarding it (repeatable)")
 	r.stringListVar(&p.TranscodeModelMap, "transcode-model", "map client model to upstream model: client=upstream (repeatable)")
 	r.stringListVar(&p.TranscodeProfiles, "transcode-profile", "map profile name to upstream model and reasoning tier: name=model:tier (repeatable; tier optional, omit for model-only mapping)")
 	r.int64Var(&p.TranscodeMaxRequestMB, "transcode-max-request-mb", defaultTranscodeMaxRequestMB, "max request body size retained for transcoding, in MiB")

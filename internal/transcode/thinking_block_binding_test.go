@@ -89,7 +89,7 @@ func TestRenderMessagesBlockBinding(t *testing.T) {
 			if tc.rendered && !strings.Contains(string(rendered), `"prefix_mismatch_behavior":"`+tc.want+`"`) {
 				t.Fatalf("rendered binding = %s, want %q", rendered, tc.want)
 			}
-			beta := strings.Contains(strings.Join(context.UpstreamAnthropicBetas, ","), anthropicThinkingBindingBeta)
+			beta := strings.Contains(strings.Join(context.UpstreamAnthropicBetas, ","), ThinkingBindingBeta)
 			if beta != tc.rendered {
 				t.Fatalf("beta recorded = %v, want %v", beta, tc.rendered)
 			}
@@ -131,7 +131,7 @@ func TestMergeAnthropicBetas(t *testing.T) {
 	header := http.Header{}
 	header.Add("Anthropic-Beta", "existing-beta, second-beta")
 	header.Add("Anthropic-Beta", "third-beta")
-	mergeAnthropicBetas(header, []string{"second-beta", "thinking-binding-controls-2026-08-01"})
+	MergeAnthropicBetas(header, []string{"second-beta", "thinking-binding-controls-2026-08-01"})
 	values := header.Values("Anthropic-Beta")
 	if len(values) != 1 {
 		t.Fatalf("header values = %v, want one merged value", values)
@@ -143,7 +143,7 @@ func TestMergeAnthropicBetas(t *testing.T) {
 	// Nothing to merge leaves the header untouched.
 	header2 := http.Header{}
 	header2.Set("Anthropic-Beta", "keep")
-	mergeAnthropicBetas(header2, nil)
+	MergeAnthropicBetas(header2, nil)
 	if got := header2.Get("Anthropic-Beta"); got != "keep" {
 		t.Fatalf("header changed without exchange betas: %q", got)
 	}

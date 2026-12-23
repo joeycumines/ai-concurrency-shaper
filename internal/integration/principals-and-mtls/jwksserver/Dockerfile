@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # HTTPS JWKS mirror for the principals-and-mTLS suite.
-FROM golang:1.27.4 AS build
+FROM golang:1.27.5 AS build
 
 WORKDIR /src
 

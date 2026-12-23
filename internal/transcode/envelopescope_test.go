@@ -3,6 +3,7 @@ package transcode
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"testing"
 )
 
@@ -70,7 +71,7 @@ func prefixRequest() *CanonicalRequest {
 func TestComputePrefixDigest(t *testing.T) {
 	digest := func(t *testing.T, request *CanonicalRequest, k int) []byte {
 		t.Helper()
-		out, err := ComputePrefixDigest(request, k)
+		out, _, err := ComputePrefixDigest(request, k)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,6 +96,13 @@ func TestComputePrefixDigest(t *testing.T) {
 		changed.Turns[3].Parts[0] = CanonicalText{Text: "different second question"}
 		if !bytes.Equal(digest(t, base, 3), digest(t, changed, 3)) {
 			t.Fatal("history after turn k affected the digest")
+		}
+		// A mid-conversation system turn after k is history after k too.
+		midSystem := prefixRequest()
+		midSystem.Turns = append(midSystem.Turns[:3],
+			append([]CanonicalTurn{{Role: CanonicalSystem, Parts: []CanonicalPart{CanonicalText{Text: "mid"}}}}, midSystem.Turns[3:]...)...)
+		if !bytes.Equal(digest(t, base, 3), digest(t, midSystem, 3)) {
+			t.Fatal("a system turn after turn k affected the digest")
 		}
 	})
 
@@ -142,8 +150,48 @@ func TestComputePrefixDigest(t *testing.T) {
 	})
 
 	t.Run("out of range turn is refused", func(t *testing.T) {
-		if _, err := ComputePrefixDigest(base, 5); err == nil {
+		if _, _, err := ComputePrefixDigest(base, 5); err == nil {
 			t.Fatal("out-of-range turn accepted")
 		}
 	})
+
+	t.Run("hashed work grows with the prefix", func(t *testing.T) {
+		_, early, err := ComputePrefixDigest(base, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, later, err := ComputePrefixDigest(base, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if early <= 0 || later <= early {
+			t.Fatalf("prefix work = %d then %d, want a positive increasing count", early, later)
+		}
+	})
+}
+
+// TestSubscriptionAccountDomainStability proves the subscription account
+// domain is stable across an access-token refresh (the revision is deliberately
+// omitted) and separates different accounts, users, mounts and bases.
+func TestSubscriptionAccountDomainStability(t *testing.T) {
+	base := auth.ChatGPTCredential{AccountID: "acct-1", UserID: "user-1", Revision: "rev-1"}
+	refreshed := base
+	refreshed.Revision = "rev-2"
+	refreshed.AccessToken = "rotated"
+	if got, want := subscriptionAccountDomain("https://api.example", "mount-a", refreshed), subscriptionAccountDomain("https://api.example", "mount-a", base); got != want {
+		t.Fatalf("domain changed across a refresh: %q vs %q", got, want)
+	}
+	for name, other := range map[string]struct {
+		base, mount string
+		cred        auth.ChatGPTCredential
+	}{
+		"another account": {base: "https://api.example", mount: "mount-a", cred: auth.ChatGPTCredential{AccountID: "acct-2", UserID: "user-1"}},
+		"another user":    {base: "https://api.example", mount: "mount-a", cred: auth.ChatGPTCredential{AccountID: "acct-1", UserID: "user-2"}},
+		"another mount":   {base: "https://api.example", mount: "mount-b", cred: base},
+		"another base":    {base: "https://other.example", mount: "mount-a", cred: base},
+	} {
+		if got, want := subscriptionAccountDomain(other.base, other.mount, other.cred), subscriptionAccountDomain("https://api.example", "mount-a", base); got == want {
+			t.Errorf("%s shares the account domain", name)
+		}
+	}
 }

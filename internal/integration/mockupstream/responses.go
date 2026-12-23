@@ -268,6 +268,34 @@ var knownResponsesInputTypes = map[string]bool{
 	"additional_tools": true,
 }
 
+// validateResponsesItems decodes the input items and validates their types,
+// rejecting the exchange on the first violation. It reports whether a
+// compaction trigger was seen and whether the request survived.
+func validateResponsesItems(ex *exchange, items []json.RawMessage) ([]responsesInputItem, bool, bool) {
+	decoded := make([]responsesInputItem, len(items))
+	hasCompactionTrigger := false
+	for i, raw := range items {
+		var item responsesInputItem
+		if err := json.Unmarshal(raw, &item); err != nil {
+			ex.reject(http.StatusBadRequest, "malformed input item", responsesError("Invalid input item: "+err.Error(), "invalid_request_error", new(fmt.Sprintf("input[%d]", i)), new("invalid_value")))
+			return nil, false, false
+		}
+		if !knownResponsesInputTypes[item.Type] {
+			if item.Type == "compaction_trigger" {
+				hasCompactionTrigger = true
+			} else if item.Type == "configuration_update" {
+				// Accepted: the scripted mid-conversation change is recorded
+				// by the request log itself.
+			} else {
+				ex.reject(http.StatusBadRequest, "unknown input item type", responsesError(fmt.Sprintf("Invalid value: '%s'. Supported values are ...", item.Type), "invalid_request_error", new(fmt.Sprintf("input[%d].type", i)), new("invalid_value")))
+				return nil, false, false
+			}
+		}
+		decoded[i] = item
+	}
+	return decoded, hasCompactionTrigger, true
+}
+
 func handleResponses(ex *exchange, b responsesBehavior) {
 	if ex.turn.isError() {
 		status := ex.turn.statusOr(http.StatusTooManyRequests)
@@ -321,25 +349,9 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 	hasCompactionTrigger := false
 
 	// First pass: validate item types.
-	decoded := make([]responsesInputItem, len(items))
-	for i, raw := range items {
-		var item responsesInputItem
-		if err := json.Unmarshal(raw, &item); err != nil {
-			ex.reject(http.StatusBadRequest, "malformed input item", responsesError("Invalid input item: "+err.Error(), "invalid_request_error", new(fmt.Sprintf("input[%d]", i)), new("invalid_value")))
-			return
-		}
-		if !knownResponsesInputTypes[item.Type] {
-			if item.Type == "compaction_trigger" {
-				hasCompactionTrigger = true
-			} else if item.Type == "configuration_update" {
-				// Accepted: the scripted mid-conversation change is recorded
-				// by the request log itself.
-			} else {
-				ex.reject(http.StatusBadRequest, "unknown input item type", responsesError(fmt.Sprintf("Invalid value: '%s'. Supported values are ...", item.Type), "invalid_request_error", new(fmt.Sprintf("input[%d].type", i)), new("invalid_value")))
-				return
-			}
-		}
-		decoded[i] = item
+	decoded, hasCompactionTrigger, ok := validateResponsesItems(ex, items)
+	if !ok {
+		return
 	}
 
 	// Safety identifier consistency: a changed identifier invalidates every
@@ -352,6 +364,9 @@ func handleResponses(ex *exchange, b responsesBehavior) {
 			}
 			if prior != current {
 				dropReplayedReasoning = true
+				// The new identifier becomes the conversation's identity, so
+				// reasoning issued under it is not invalidated forever.
+				ex.profile.recordSafetyIdentifier(convDigest, current)
 				transformations = append(transformations, responsesTransformation{Type: "reasoning_removed", Reason: "end_user_mismatch"})
 			}
 		} else {
@@ -712,6 +727,19 @@ func (ex *exchange) responsesRespond(t *responsesTurnRequest) {
 	inProgress.Usage = nil
 	emit(responsesEvent{Type: "response.created", Response: &inProgress})
 	emit(responsesEvent{Type: "response.in_progress", Response: &inProgress})
+	if ex.turn.RateLimits {
+		// Transport telemetry, not a model event: the proxy consumes it and
+		// the client must never see it.
+		emitPayload("codex.rate_limits", map[string]any{
+			"type": "codex.rate_limits", "plan_type": "plus",
+			"rate_limits": map[string]any{
+				"limit_id":  "codex",
+				"primary":   map[string]any{"used_percent": 33.7, "window_minutes": 300},
+				"secondary": map[string]any{"used_percent": 6.2, "window_minutes": 10080},
+			},
+			"credits": map[string]any{"has_credits": false, "unlimited": false, "balance": "0"},
+		})
+	}
 	if ex.turn.InBandStatus != 0 {
 		emitPayload("error", map[string]any{
 			"type":   "error",

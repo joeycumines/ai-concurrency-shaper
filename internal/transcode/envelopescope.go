@@ -169,20 +169,25 @@ const prefixDigestDomain = "acs-prefix-v2\x00"
 // re-sealing, synthetic markers, and cache-breakpoint moves never alter the
 // digest of the same visible history. Binding only history BEFORE turn k keeps
 // retries and post-turn forks valid while an altered preceding history loses.
-func ComputePrefixDigest(request *CanonicalRequest, k int) ([]byte, error) {
+// The second return is the number of bytes hashed, the work a caller charges to
+// the envelope work budget so repeated digests cannot amplify a request.
+func ComputePrefixDigest(request *CanonicalRequest, k int) ([]byte, int, error) {
 	if request == nil {
-		return nil, fmt.Errorf("prefix digest: no request")
+		return nil, 0, fmt.Errorf("prefix digest: no request")
 	}
 	if k < 0 || k > len(request.Turns) {
-		return nil, fmt.Errorf("prefix digest: turn %d out of range (%d turns)", k, len(request.Turns))
+		return nil, 0, fmt.Errorf("prefix digest: turn %d out of range (%d turns)", k, len(request.Turns))
 	}
 
 	system := make([]any, 0)
-	for _, turn := range request.Turns {
+	// Only history before turn k: a mid-conversation system turn after the
+	// envelope's position must not invalidate it (retries and post-turn forks
+	// stay valid).
+	for _, turn := range request.Turns[:k] {
 		if turn.Role == CanonicalSystem || turn.Role == CanonicalDeveloper {
 			projected, err := projectTurnForPrefix(turn)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			system = append(system, projected)
 		}
@@ -211,21 +216,25 @@ func ComputePrefixDigest(request *CanonicalRequest, k int) ([]byte, error) {
 	for _, turn := range request.Turns[:k] {
 		projected, err := projectTurnForPrefix(turn)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		turns = append(turns, projected)
 	}
 
 	h := sha256.New()
-	h.Write([]byte(prefixDigestDomain))
+	domain := []byte(prefixDigestDomain)
+	h.Write(domain)
+	work := len(domain)
 	for _, section := range []any{system, tools, turns} {
 		encoded, err := CanonicalJSONValue(section)
 		if err != nil {
-			return nil, fmt.Errorf("prefix digest: %w", err)
+			return nil, 0, fmt.Errorf("prefix digest: %w", err)
 		}
-		h.Write(lenPrefixed(string(encoded)))
+		prefixed := lenPrefixed(string(encoded))
+		h.Write(prefixed)
+		work += len(prefixed)
 	}
-	return h.Sum(nil), nil
+	return h.Sum(nil), work, nil
 }
 
 // projectTurnForPrefix encodes one turn for the prefix digest.

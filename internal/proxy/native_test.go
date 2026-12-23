@@ -27,6 +27,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/queue"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/route"
@@ -39,6 +40,7 @@ type nativeUpstream struct {
 	path     string
 	model    string
 	session  string
+	beta     string
 	body     string
 	response string
 	sse      string
@@ -54,6 +56,7 @@ func (u *nativeUpstream) handler(w http.ResponseWriter, r *http.Request) {
 	u.path = r.URL.Path
 	u.model = probe.Model
 	u.session = r.Header.Get("x-opencode-session")
+	u.beta = r.Header.Get("Anthropic-Beta")
 	u.body = string(body)
 	u.mu.Unlock()
 	if u.sse != "" {
@@ -71,6 +74,12 @@ func (u *nativeUpstream) got() (path, model, session string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.path, u.model, u.session
+}
+
+func (u *nativeUpstream) gotBeta() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.beta
 }
 
 func (u *nativeUpstream) gotBody() string {
@@ -107,6 +116,10 @@ func nativeTestModelMap() transcode.ModelMap {
 }
 
 func newNativeProxy(t *testing.T, up *nativeUpstream, routes ...NativeRoute) (*Proxy, *httptest.Server) {
+	return newNativeProxyWith(t, up, nil, routes...)
+}
+
+func newNativeProxyWith(t *testing.T, up *nativeUpstream, extra []Option, routes ...NativeRoute) (*Proxy, *httptest.Server) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(up.handler))
 	t.Cleanup(srv.Close)
@@ -126,6 +139,7 @@ func newNativeProxy(t *testing.T, up *nativeUpstream, routes ...NativeRoute) (*P
 		WithMetrics(metrics.NewCollector()),
 		WithNativeRoutes(routes...),
 	}
+	opts = append(opts, extra...)
 	p, err := New(opts...)
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
@@ -949,5 +963,41 @@ func TestProxyNativeMismatch404RemedyIsActionable(t *testing.T) {
 	}
 	if strings.Contains(body, "add -native-route") {
 		t.Fatalf("body = %s, must not advise a duplicate native route for the same path", body)
+	}
+}
+
+// TestNativeMessagesMergesConfiguredBetas proves a natively served Messages
+// exchange re-states the operator's Anthropic-Beta members after
+// authentication stripped the client's own header, and that another native
+// dialect receives no Anthropic beta.
+func TestNativeMessagesMergesConfiguredBetas(t *testing.T) {
+	up := &nativeUpstream{response: `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"hi"}],"model":"wire-msg","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`}
+	policy := &auth.AuthPolicy{Mode: auth.AuthBearer, Secret: auth.NewStaticSecretSource("cfg-bearer")}
+	p, _ := newNativeProxyWith(t, up, []Option{
+		WithAuthPolicy(policy),
+		WithNativeAnthropicBetas([]string{transcode.ThinkingBindingBeta}),
+	},
+		nativeRoute(t, transcode.NativeMessages, "/v1/messages"),
+		nativeRoute(t, transcode.NativeResponses, "/v1/responses"),
+	)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"msg-model","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Anthropic-Beta", "client-beta")
+	p.ServeHTTP(httptest.NewRecorder(), req)
+	beta := up.gotBeta()
+	if !strings.Contains(beta, transcode.ThinkingBindingBeta) {
+		t.Fatalf("Anthropic-Beta = %q, want the configured beta", beta)
+	}
+	if strings.Contains(beta, "client-beta") {
+		t.Fatalf("the client's own beta survived authentication: %q", beta)
+	}
+
+	// A Responses exchange never carries an Anthropic beta.
+	req = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"resp-model","input":[]}`))
+	req.Header.Set("Anthropic-Beta", "client-beta")
+	p.ServeHTTP(httptest.NewRecorder(), req)
+	beta = up.gotBeta()
+	if strings.Contains(beta, "client-beta") || strings.Contains(beta, transcode.ThinkingBindingBeta) {
+		t.Fatalf("Anthropic-Beta = %q on a Responses exchange", beta)
 	}
 }

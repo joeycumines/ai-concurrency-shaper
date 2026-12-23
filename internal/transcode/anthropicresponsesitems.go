@@ -36,8 +36,14 @@ func (s *anthropicResponsesStreamState) outputItemAdded(
 	switch item := event.Item.(type) {
 	case *ResponsesOutputMessage:
 		// Message items open their content blocks via content_part.added.
-		// The output-message phase has no Messages representation: it
-		// enters the loss decision.
+		// The output-message phase has no Messages representation: it enters
+		// the loss decision - unless the exchange seals reasoning, in which
+		// case the phase crosses in its own sealed carrier at output_item.done
+		// and recording a loss here would be false (and would refuse a
+		// carriageable exchange under '!output_phase').
+		if s.ctx.sealsReasoning() {
+			return nil, nil
+		}
 		if err := s.losePhaseOnce(item); err != nil {
 			return nil, err
 		}
@@ -324,7 +330,12 @@ func (s *anthropicResponsesStreamState) outputItemDone(
 				return s.sealedThinkingBlock(token)
 			}
 			// A keyless exchange already gated the phase when the item was
-			// added; recording it twice would double-count one loss.
+			// added; only a sealing failure with a codec present is a new loss.
+			if s.ctx.sealsReasoning() {
+				if err := s.losePhaseOnce(item); err != nil {
+					return nil, err
+				}
+			}
 		}
 		s.doneItems[item.ID] = struct{}{}
 		return nil, nil

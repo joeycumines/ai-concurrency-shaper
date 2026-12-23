@@ -84,6 +84,11 @@ type Proxy struct {
 	// transcodeHandlers serves transcoded routes, one per mapping.
 	transcodeHandlers []*transcode.TranscodeHandler
 
+	// nativeAnthropicBetas are the Anthropic-Beta members every natively
+	// served Messages exchange requires, merged after authentication stripped
+	// the client's own header.
+	nativeAnthropicBetas []string
+
 	// nativeRoutes owns the natively served route declarations; the map
 	// below points into this slice.
 	nativeRoutes []NativeRoute
@@ -191,6 +196,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// explicit outcome signal for the TUI/network log.
 		if entry != nil {
 			entry.Aborted = aborted
+			if recPtr != nil && recPtr.transcodeOutcome != nil {
+				// The upstream-side failure fact and its bounded reason,
+				// independent of the delivery state above (an in-band error
+				// frame is delivered but not clean).
+				entry.UpstreamError = recPtr.transcodeOutcome.UpstreamError()
+				entry.ErrorDetail = recPtr.transcodeOutcome.ErrorDetail
+				if recPtr.transcodeOutcome.UpstreamStatus.Set {
+					entry.UpstreamStatus = recPtr.transcodeOutcome.UpstreamStatus.Value
+				}
+			}
 			if recPtr != nil && recPtr.hijacked && recPtr.status == http.StatusSwitchingProtocols {
 				entry.StatusCode = http.StatusSwitchingProtocols
 				entry.ResponseHeaders = recPtr.ResponseWriter.Header().Clone()

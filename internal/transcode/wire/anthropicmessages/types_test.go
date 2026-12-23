@@ -173,6 +173,31 @@ func TestRequestShape(t *testing.T) {
 	}
 }
 
+// TestRequestSafeguardsShape pins the safeguard envelope: it is an array of
+// vendor-owned objects whose members stay opaque (a new classifier or context
+// member is accepted, never a client-dialect error), while a malformed
+// envelope is still refused.
+func TestRequestSafeguardsShape(t *testing.T) {
+	base := `{"model":"m","max_tokens":10,"messages":[{"role":"user","content":"hi"}]`
+	var request Request
+	if err := json.Unmarshal([]byte(base+`,"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1},"future_member":true}]}`), &request); err != nil {
+		t.Fatalf("safeguards with a vendor extension rejected: %v", err)
+	}
+	if len(request.Safeguards) != 1 || request.Safeguards[0]["type"] != "dangerous_tool_use" {
+		t.Fatalf("safeguards = %+v", request.Safeguards)
+	}
+	for _, body := range []string{
+		`,"safeguards":{"type":"dangerous_tool_use"}`, // not an array
+		`,"safeguards":["x"]`,                         // element is not an object
+		`,"safeguards":null`,                          // explicit null, not absence
+		`,"safeguards":[null]`,                        // null element
+	} {
+		if err := json.Unmarshal([]byte(base+body+"}"), &request); err == nil {
+			t.Fatalf("malformed safeguards accepted: %s", body)
+		}
+	}
+}
+
 // TestThinkingBlockCacheControlRejected pins that cache_control on a
 // thinking-family block is a typed unknown-field rejection, matching the
 // official prompt-caching contract ("Thinking blocks cannot be cached

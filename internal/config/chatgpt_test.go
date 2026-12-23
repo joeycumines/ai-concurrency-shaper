@@ -50,6 +50,7 @@ func TestChatGPTGatewayModeConfiguration(t *testing.T) {
 		{"with stored credential", []string{"-chatgpt-profile", "codex", "-chatgpt-gateway-inference-header", "X-Inference-Authorization", "-chatgpt-credentials", "/tmp/auth.json"}, "cannot be combined"},
 		{"with shared codex", []string{"-chatgpt-profile", "codex", "-chatgpt-gateway-inference-header", "X-Inference-Authorization", "-chatgpt-shared-codex"}, "cannot be combined"},
 		{"with siwc", []string{"-chatgpt-profile", "siwc", "-chatgpt-gateway-inference-header", "X-Inference-Authorization", "-chatgpt-host-id-file", "/tmp/host"}, "Codex profile"},
+		{"with login", []string{"-chatgpt-profile", "codex", "-chatgpt-gateway-inference-header", "X-Inference-Authorization", "-chatgpt-login", "device"}, "cannot be combined with -chatgpt-login"},
 		{"invalid header", []string{"-chatgpt-profile", "codex", "-chatgpt-gateway-inference-header", "Bad Header"}, "header name"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

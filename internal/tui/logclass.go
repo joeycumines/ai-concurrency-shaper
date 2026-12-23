@@ -171,6 +171,14 @@ func parseSlogRecord(line string) (*slogRecord, bool) {
 // stems and every inflected form common failure prose actually uses are listed
 // explicitly: token matching never matches a prefix of a longer word, so
 // "fail" alone cannot catch "failed", "fails", or "failing".
+// startupLossSummaryRe matches the per-route loss-profile summary the transcode
+// handler prints at startup (behind the stdlib date prefix). It is a
+// configuration report, not an incident, but the loss descriptions it quotes
+// contain words like "error" ("tool_result_error_status: the tool result error
+// status ..."), so the keyword scan below would raise a toast on every TUI
+// start of a transcoding route.
+var startupLossSummaryRe = regexp.MustCompile(`^(?:\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} )?transcode: \S+ \S+: loss policy approves: `)
+
 var errWarnKeywords = []string{
 	"error", "errors",
 	"fail", "fails", "failing", "failed", "failure", "failures",
@@ -230,6 +238,9 @@ func logLineIsActionable(line string) bool {
 				break
 			}
 		}
+	}
+	if startupLossSummaryRe.MatchString(strings.TrimSpace(line)) {
+		return false
 	}
 	for _, kw := range errWarnKeywords {
 		if wordContains(keywordScope, kw) {

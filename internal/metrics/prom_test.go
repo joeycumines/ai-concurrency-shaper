@@ -561,6 +561,9 @@ func TestWritePrometheusReferenceStoreFamilies(t *testing.T) {
 	server.RegisterReferenceStore("p", "memory", func() (int, int64, int64, int, int) {
 		return 3, 120, 1, 0, 0
 	})
+	server.RegisterReferenceStore("q", "memory", func() (int, int64, int64, int, int) {
+		return 4, 240, 2, 0, 0
+	})
 	server.RegisterReferenceStore("p", "redis", func() (int, int64, int64, int, int) {
 		return 0, 0, 0, 2, 5
 	})
@@ -576,11 +579,18 @@ func TestWritePrometheusReferenceStoreFamilies(t *testing.T) {
 		`shaper_reasoning_reference_store_entries{scope="p",backend="memory"} 3`,
 		`shaper_reasoning_reference_store_bytes{scope="p",backend="memory"} 120`,
 		`shaper_reasoning_reference_store_evictions_total{scope="p",backend="memory"} 1`,
+		`shaper_reasoning_reference_store_entries{scope="q",backend="memory"} 4`,
 		`shaper_reasoning_reference_store_connections{scope="p",backend="redis",state="idle"} 2`,
 		`shaper_reasoning_reference_store_connections{scope="p",backend="redis",state="open"} 5`,
 	} {
 		if !strings.Contains(got, want+"\n") {
 			t.Errorf("missing line %q in output:\n%s", want, got)
+		}
+	}
+	// Two stores of one backend must not split a family into interleaved runs.
+	for name, runs := range familyRunCounts(t, got) {
+		if runs != 1 {
+			t.Errorf("family %s forms %d runs, want 1:\n%s", name, runs, got)
 		}
 	}
 }

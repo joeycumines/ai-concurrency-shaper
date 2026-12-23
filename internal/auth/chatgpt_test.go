@@ -33,7 +33,7 @@ func testChatGPTJWT(t *testing.T, account, user string, expiry time.Time) string
 func testChatGPTFile(t *testing.T, access, refresh string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "auth.json")
-	data, err := json.Marshal(map[string]any{"auth_mode": "chatgpt", "tokens": map[string]any{"access_token": access, "refresh_token": refresh, "oauth_provenance": "preserved"}, "other_sessions": []string{"keep"}})
+	data, err := json.Marshal(map[string]any{"auth_mode": "chatgpt", "tokens": map[string]any{"access_token": access, "refresh_token": refresh, "oauth_provenance": "preserved", "scope": "codex-scope"}, "other_sessions": []string{"keep"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +108,21 @@ func TestChatGPTConcurrentRefreshAndDetachedCommit(t *testing.T) {
 	close(release)
 	if err = <-first; err != nil {
 		t.Fatal(err)
+	}
+	// The shared document is Codex's: a member this source did not obtain is
+	// never blanked by the save.
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shared struct {
+		Tokens map[string]any `json:"tokens"`
+	}
+	if err = json.Unmarshal(saved, &shared); err != nil {
+		t.Fatal(err)
+	}
+	if shared.Tokens["scope"] != "codex-scope" {
+		t.Fatalf("shared save blanked Codex-owned members: %+v", shared.Tokens)
 	}
 	wg.Wait()
 	if calls.Load() != 1 {
@@ -370,5 +385,59 @@ func TestChatGPTDeviceLoginPollsPendingAndCommitsGrant(t *testing.T) {
 	got, err := source.Snapshot(ctx)
 	if err != nil || got.AccessToken != token || polls.Load() != 2 {
 		t.Fatalf("headless grant not installed: %v", err)
+	}
+}
+
+// TestChatGPTStaleSaveRefusesAnExternalWriter proves the shared document is
+// never clobbered: when its other owner rotates the grant while a refresh is in
+// flight, the save re-reads, sees the change and refuses, leaving the external
+// grant intact.
+func TestChatGPTStaleSaveRefusesAnExternalWriter(t *testing.T) {
+	old := testChatGPTJWT(t, "workspace", "user", time.Now().Add(-time.Hour))
+	fresh := testChatGPTJWT(t, "workspace", "user", time.Now().Add(time.Hour))
+	path := testChatGPTFile(t, old, "old-refresh")
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oauth/token" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		entered <- struct{}{}
+		<-release
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": fresh, "refresh_token": "new-refresh"})
+	}))
+	defer server.Close()
+	src, err := NewChatGPTSource(ChatGPTConfig{Profile: ChatGPTCodex, CredentialFile: path, SharedCodex: true, Issuer: server.URL, HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := src.Snapshot(context.Background())
+		done <- err
+	}()
+	<-entered
+	// The other owner rotates its own grant while the refresh is in flight.
+	external := testChatGPTJWT(t, "workspace", "user", time.Now().Add(2*time.Hour))
+	data, err := json.Marshal(map[string]any{
+		"auth_mode": "chatgpt",
+		"tokens":    map[string]any{"access_token": external, "refresh_token": "external-refresh"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = atomicChatGPTWrite(path, data); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err = <-done; err == nil || !strings.Contains(err.Error(), "grant changed before save") {
+		t.Fatalf("Snapshot = %v, want the grant-changed refusal", err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(saved), "external-refresh") || strings.Contains(string(saved), "new-refresh") {
+		t.Fatalf("the external grant was overwritten: %s", saved)
 	}
 }

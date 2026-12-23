@@ -191,6 +191,7 @@ func buildProvider(p *config.Provider) (*proxy.Proxy, *metrics.Collector, *journ
 		opts = append(opts, proxy.WithNativeRoutes(nr))
 	}
 	opts = append(opts, proxy.WithOpencodePreset(p.OpencodePreset()))
+	opts = append(opts, proxy.WithNativeAnthropicBetas(nativeAnthropicBetas(p)))
 	if catalog, ok := p.ModelCatalog(); ok {
 		opts = append(opts, proxy.WithModelCatalog(catalog))
 	}
@@ -200,6 +201,17 @@ func buildProvider(p *config.Provider) (*proxy.Proxy, *metrics.Collector, *journ
 		return nil, nil, nil, fmt.Errorf("proxy config: %w", err)
 	}
 	return prx, met, j, nil
+}
+
+// nativeAnthropicBetas names the Anthropic-Beta members a natively served
+// Messages exchange on this provider requires. Authentication strips the
+// client's own beta header, so a configured thinking block_binding would be
+// unusable on a native Messages route without re-stating its beta.
+func nativeAnthropicBetas(p *config.Provider) []string {
+	if p.TranscodeAnthropicBlockBinding == "" || p.TranscodeAnthropicBlockBinding == "off" {
+		return nil
+	}
+	return []string{transcode.ThinkingBindingBeta}
 }
 
 // logProviderConfig prints the resolved startup configuration for one provider.

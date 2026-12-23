@@ -2,7 +2,7 @@
 
 # Test driver for the ChatGPT subscription suite. It also carries harnessctl,
 # which the certificate, credential and OAuth seed services run.
-FROM golang:1.27.4 AS build
+FROM golang:1.27.5 AS build
 
 WORKDIR /src
 

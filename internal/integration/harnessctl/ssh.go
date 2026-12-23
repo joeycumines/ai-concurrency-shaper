@@ -13,33 +13,34 @@ import (
 )
 
 // sshKeyPath copies the ephemeral per-run agent key out of the shared volume
-// into a private 0600 file (the volume is mounted read-only).
+// into a private 0600 file (the volume is mounted read-only). Only a success is
+// cached: a transient failure (the volume not yet populated) is retried by the
+// next caller instead of becoming permanent.
 var (
-	sshKeyOnce sync.Once
+	sshKeyMu   sync.Mutex
 	sshKeyFile string
-	sshKeyErr  error
 )
 
 func sshKeyPath() (string, error) {
-	sshKeyOnce.Do(func() {
-		data, err := os.ReadFile("/run/ssh-auth/id_ed25519")
-		if err != nil {
-			sshKeyErr = fmt.Errorf("read agent SSH key: %w", err)
-			return
-		}
-		dir, err := os.MkdirTemp("", "harnessctl-ssh")
-		if err != nil {
-			sshKeyErr = err
-			return
-		}
-		path := filepath.Join(dir, "id_ed25519")
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			sshKeyErr = err
-			return
-		}
-		sshKeyFile = path
-	})
-	return sshKeyFile, sshKeyErr
+	sshKeyMu.Lock()
+	defer sshKeyMu.Unlock()
+	if sshKeyFile != "" {
+		return sshKeyFile, nil
+	}
+	data, err := os.ReadFile("/run/ssh-auth/id_ed25519")
+	if err != nil {
+		return "", fmt.Errorf("read agent SSH key: %w", err)
+	}
+	dir, err := os.MkdirTemp("", "harnessctl-ssh")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", err
+	}
+	sshKeyFile = path
+	return sshKeyFile, nil
 }
 
 // sshArgs builds the standard non-interactive SSH invocation.

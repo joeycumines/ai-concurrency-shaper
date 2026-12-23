@@ -8,6 +8,39 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openairesponses"
 )
 
+// pinChunkIdentity adopts the chunk identity the first time an upstream
+// supplies it and refuses a later DIFFERENT value. Identity (id/model) is
+// envelope metadata, so an upstream may omit it entirely or on some chunks
+// (electronhub's leading chunk carries none); the first value seen wins, and a
+// comparison only happens when the incoming chunk actually carries one. This
+// is the same contract the usage-only tail and phase-2 accounting frames
+// already follow.
+func (s *chatResponsesStreamState) pinChunkIdentity(chunk ChatStreamResponse) error {
+	if chunk.ID != "" {
+		if s.chunkID == "" {
+			s.chunkID = chunk.ID
+		} else if chunk.ID != s.chunkID {
+			return s.wireError(fmt.Errorf(
+				"chat stream chunk id %q does not match the pinned chunk id %q",
+				chunk.ID,
+				s.chunkID,
+			))
+		}
+	}
+	if chunk.Model != "" {
+		if s.chunkModel == "" {
+			s.chunkModel = chunk.Model
+		} else if chunk.Model != s.chunkModel {
+			return s.wireError(fmt.Errorf(
+				"chat stream chunk model %q does not match the pinned chunk model %q",
+				chunk.Model,
+				s.chunkModel,
+			))
+		}
+	}
+	return nil
+}
+
 // convertChunk converts one chunk, leaving failure latching to Convert.
 func (s *chatResponsesStreamState) convertChunk(
 	chunk ChatStreamResponse,
@@ -45,40 +78,53 @@ func (s *chatResponsesStreamState) convertChunk(
 
 	var events []ResponsesSSEEvent
 
+	// Identity is envelope metadata pinned lazily from the first chunk that
+	// carries it; a later DIFFERENT value is still an upstream protocol error.
+	if err := s.pinChunkIdentity(chunk); err != nil {
+		return nil, err
+	}
+	if !s.chunkIdentityNoted {
+		// Note only what is genuinely missing at this point: a field the stream
+		// already pinned is not substituted again, and `created` matters only
+		// on the first chunk (the envelopes are committed with it; a later
+		// value is ignored because it could never reconcile them).
+		var missing []string
+		if chunk.ID == "" && s.chunkID == "" {
+			missing = append(missing, "id")
+		}
+		if chunk.Model == "" && s.chunkModel == "" {
+			missing = append(missing, "model")
+		}
+		if !s.started && chunk.Created == 0 {
+			missing = append(missing, "created")
+		}
+		if len(missing) > 0 {
+			if err := s.report.Note(
+				FeatureChatStreamIdentity,
+				strings.Join(missing, "/"),
+				"the upstream omitted the chunk identity; the proxy response id, the requested model and the local creation time were used where needed",
+			); err != nil {
+				return nil, err
+			}
+			s.chunkIdentityNoted = true
+		}
+	}
+
 	if !s.started {
-		// Pin the chunk identity and apply the upstream creation time BEFORE
-		// building the created/in_progress envelopes, so response.created,
+		// Apply the upstream creation time BEFORE building the
+		// created/in_progress envelopes, so response.created,
 		// response.in_progress, and the terminal envelope share one
-		// created_at.
+		// created_at. Only the first chunk can set it: the earlier envelopes
+		// are already written, so a later value could never reconcile them.
 		if chunk.Created != 0 {
 			s.createdAt = float64(chunk.Created)
 		}
-		s.chunkID = chunk.ID
-		s.chunkModel = chunk.Model
 		envelope := s.baseEnvelope("in_progress")
 		events = append(events,
 			s.builder.Created(envelope),
 			s.builder.InProgress(envelope),
 		)
 		s.started = true
-	} else {
-		// Stable chunk identity across the stream: the strict chunk decode
-		// guarantees id and model are always present, so a mismatch is an
-		// upstream protocol error.
-		if chunk.ID != s.chunkID {
-			return nil, s.wireError(fmt.Errorf(
-				"chat stream chunk id %q does not match the first chunk id %q",
-				chunk.ID,
-				s.chunkID,
-			))
-		}
-		if chunk.Model != s.chunkModel {
-			return nil, s.wireError(fmt.Errorf(
-				"chat stream chunk model %q does not match the first chunk model %q",
-				chunk.Model,
-				s.chunkModel,
-			))
-		}
 	}
 
 	if chunk.MissingObject && !s.chunkObjectNoted {

@@ -30,8 +30,7 @@ func runScrape(args []string) error {
 	if *url == "" || *family == "" {
 		return fmt.Errorf("-url and -family are required")
 	}
-	client := &http.Client{}
-	resp, err := client.Get(*url)
+	resp, err := controlHTTPClient.Get(*url)
 	if err != nil {
 		return err
 	}
@@ -143,8 +142,7 @@ func runPromQL(args []string) error {
 	if *base == "" || *query == "" {
 		return fmt.Errorf("-url and -query are required")
 	}
-	client := &http.Client{}
-	resp, err := client.Get(strings.TrimRight(*base, "/") + "/api/v1/query?query=" + url.QueryEscape(*query))
+	resp, err := controlHTTPClient.Get(strings.TrimRight(*base, "/") + "/api/v1/query?query=" + url.QueryEscape(*query))
 	if err != nil {
 		return err
 	}
