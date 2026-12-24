@@ -51,14 +51,25 @@ func (b *EnvelopeBudget) Inspect(workBytes int) error {
 // arithmetically from the encoded length, so no decode allocation runs before
 // the bound is enforced) plus the fixed per-open overhead. It returns the
 // classification for the caller's open or scrub path.
+//
+// Structural refusals take precedence over the work budget: a token over the
+// per-artifact encoded ceiling is the hard limit_exceeded error before any
+// charge, and a malformed or unsupported-version token keeps its typed open
+// refusal rather than being hidden as a budget drop. Only a structurally valid
+// envelope is dropped when its charge exceeds the budget.
 func (b *EnvelopeBudget) InspectToken(token string, maxEncodedBytes int) (EnvelopeClass, error) {
 	if !strings.HasPrefix(token, EnvelopeEncodedFamily) {
 		return EnvelopeOutside, nil
 	}
-	if err := b.Inspect(decodedEnvelopeLen(token) + EnvelopeOpenOverheadBytes); err != nil {
-		return EnvelopeMalformed, err
+	if maxEncodedBytes > 0 && len(token) > maxEncodedBytes {
+		return EnvelopeMalformed, errEnvelopeLimitExceeded
 	}
-	return ClassifyEnvelope(token, maxEncodedBytes), nil
+	budgetErr := b.Inspect(decodedEnvelopeLen(token) + EnvelopeOpenOverheadBytes)
+	class := ClassifyEnvelope(token, maxEncodedBytes)
+	if budgetErr != nil && (class == EnvelopeCurrent || class == EnvelopeReference) {
+		return class, budgetErr
+	}
+	return class, nil
 }
 
 // decodedEnvelopeLen is the exact decoded byte length of a base64 token

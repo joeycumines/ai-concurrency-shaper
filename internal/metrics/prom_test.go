@@ -550,6 +550,13 @@ func TestWritePrometheusEnvelopeFamilies(t *testing.T) {
 			t.Errorf("missing line %q in output:\n%s", want, got)
 		}
 	}
+	// Each metric family must form one contiguous block across every provider
+	// and op (the envelope histogram has open and seal series in this output).
+	for name, runs := range familyRunCounts(t, got) {
+		if runs != 1 {
+			t.Errorf("metric %s forms %d contiguous blocks, want 1:\n%s", name, runs, got)
+		}
+	}
 }
 
 // TestWritePrometheusReferenceStoreFamilies proves the reference-store

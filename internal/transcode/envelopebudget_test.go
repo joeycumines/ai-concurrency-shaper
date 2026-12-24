@@ -173,26 +173,63 @@ func TestEnvelopeBudgetChargesPrefixDigest(t *testing.T) {
 
 // TestEnvelopeLimitExceededIsRejectedNotLost proves a token over the per-token
 // encoded ceiling is a hard limit_exceeded refusal, matching the documented
-// contract, rather than a policy-gated loss.
+// contract, rather than a policy-gated loss even when its size would also
+// exceed the request work budget.
 func TestEnvelopeLimitExceededIsRejectedNotLost(t *testing.T) {
 	scope := testEnvelopeScope()
+	for name, tc := range map[string]struct {
+		budget int
+		extra  int
+	}{
+		"default budget":         {budget: 8 << 20},
+		"budget below the token": {budget: 1 << 20, extra: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			codec := testEnvelopeCodec(t, strings.Repeat("k", 32))
+			codec.MaxRequestBytes = tc.budget
+			oversized := EnvelopeEncodedFamily + strings.Repeat("A", MaxEncodedBytes(1<<20, EnvelopeMaxRecordsPerEnvelope)+tc.extra)
+			observer := &captureEnvelopeObserver{}
+			context := budgetTestContext(codec, scope, observer, allLossesPolicy())
+			request := &CanonicalRequest{Turns: []CanonicalTurn{{
+				Role:  CanonicalAssistant,
+				Parts: []CanonicalPart{CanonicalReasoning{Token: oversized}},
+			}}}
+			var report ConversionReport
+			err := resolveReasoning(request, context, &report)
+			if err == nil {
+				t.Fatal("an over-encoded token was silently dropped")
+			}
+			if len(report.Losses) != 0 {
+				t.Fatalf("an over-encoded token recorded losses: %+v", report.Losses)
+			}
+			if len(observer.events) != 1 || observer.events[0].Outcome != EnvelopeOutcomeReject || observer.events[0].Reason != EnvelopeReasonLimitExceeded {
+				t.Fatalf("events = %+v, want one limit_exceeded rejection", observer.events)
+			}
+		})
+	}
+}
+
+// TestEnvelopeMalformedOverBudgetStaysRefused proves a malformed token keeps
+// its structural refusal even when the work budget is already exhausted; the
+// budget must not turn a client-dialect error into a policy-gated loss.
+func TestEnvelopeMalformedOverBudgetStaysRefused(t *testing.T) {
+	scope := testEnvelopeScope()
 	codec := testEnvelopeCodec(t, strings.Repeat("k", 32))
-	oversized := EnvelopeEncodedFamily + strings.Repeat("A", MaxEncodedBytes(1<<20, EnvelopeMaxRecordsPerEnvelope))
+	codec.MaxRequestBytes = 1
 	observer := &captureEnvelopeObserver{}
 	context := budgetTestContext(codec, scope, observer, allLossesPolicy())
 	request := &CanonicalRequest{Turns: []CanonicalTurn{{
 		Role:  CanonicalAssistant,
-		Parts: []CanonicalPart{CanonicalReasoning{Token: oversized}},
+		Parts: []CanonicalPart{CanonicalReasoning{Token: EnvelopeEncodedFamily}},
 	}}}
 	var report ConversionReport
-	err := resolveReasoning(request, context, &report)
-	if err == nil {
-		t.Fatal("an over-encoded token was silently dropped")
+	if err := resolveReasoning(request, context, &report); err == nil {
+		t.Fatal("a malformed token was silently dropped as a budget loss")
 	}
 	if len(report.Losses) != 0 {
-		t.Fatalf("an over-encoded token recorded losses: %+v", report.Losses)
+		t.Fatalf("a malformed token recorded losses: %+v", report.Losses)
 	}
-	if len(observer.events) != 1 || observer.events[0].Outcome != EnvelopeOutcomeReject || observer.events[0].Reason != EnvelopeReasonLimitExceeded {
-		t.Fatalf("events = %+v, want one limit_exceeded rejection", observer.events)
+	if len(observer.events) != 1 || observer.events[0].Outcome != EnvelopeOutcomeReject || observer.events[0].Reason != EnvelopeReasonMalformed {
+		t.Fatalf("events = %+v, want one malformed rejection", observer.events)
 	}
 }

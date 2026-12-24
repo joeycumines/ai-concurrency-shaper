@@ -18,7 +18,7 @@ func (p *Provider) chatGPTConfig() auth.ChatGPTConfig {
 	if p.ChatGPTProfile == "codex-fedramp" {
 		profile = auth.ChatGPTCodex
 	}
-	return auth.ChatGPTConfig{
+	cfg := auth.ChatGPTConfig{
 		Profile:                profile,
 		CredentialFile:         p.ChatGPTCredentialFile,
 		SharedCodex:            p.ChatGPTSharedCodex,
@@ -29,6 +29,11 @@ func (p *Provider) chatGPTConfig() auth.ChatGPTConfig {
 		UserID:                 p.ChatGPTUserID,
 		GatewayInferenceHeader: p.ChatGPTGatewayHeader,
 	}
+	if p.ChatGPTProfile == "codex" || p.ChatGPTProfile == "codex-fedramp" {
+		expected := p.ChatGPTProfile == "codex-fedramp"
+		cfg.ExpectedFedRAMP = &expected
+	}
+	return cfg
 }
 
 func (p *Provider) validateChatGPT() error {
@@ -133,12 +138,8 @@ func (p *Provider) validateChatGPTCredential() error {
 	if !ok {
 		return errors.New("ChatGPT subscription authentication was not resolved")
 	}
-	credential, err := source.Snapshot(context.Background())
-	if err != nil {
+	if _, err := source.Snapshot(context.Background()); err != nil {
 		return fmt.Errorf("ChatGPT subscription credentials: %w", err)
-	}
-	if p.ChatGPTProfile != "siwc" && credential.FedRAMP != (p.ChatGPTProfile == "codex-fedramp") {
-		return errors.New("ChatGPT credential FedRAMP identity does not match the configured profile")
 	}
 	return nil
 }

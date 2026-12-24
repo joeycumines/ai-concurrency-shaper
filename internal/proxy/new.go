@@ -204,6 +204,7 @@ func New(opts ...Option) (*Proxy, error) {
 		mapping.LossPolicy = cloneLossPolicy(m.LossPolicy)
 		mapping.AllowedClientQuery = cloneStringSet(m.AllowedClientQuery)
 		mapping.ConsumedClientQuery = cloneStringSet(m.ConsumedClientQuery)
+		mapping.SubscriptionLiteModels = cloneStringSet(mapping.SubscriptionLiteModels)
 		if mapping.Auth.IsZero() {
 			if cfg.authPolicy != nil {
 				// Inherited provider auth adapts to the mapping's upstream

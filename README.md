@@ -129,7 +129,7 @@ The circuit breaker treats 5xx, 429, transport errors, and rate-limit-signaled 4
 
 #### Metrics Export
 
-Pass `-metrics-bind 127.0.0.1:2112` to expose a Prometheus text-format `/metrics` endpoint on a dedicated listener — it never shares the proxy port, so a bare-root provider keeps every path and scraping is never mistaken for proxied traffic. Every series carries a `provider` label (an unnamed single provider exports as `provider="default"`): `shaper_active`, `shaper_queued`, `shaper_oldest_queued_seconds` (age of the oldest limited request waiting on either limiter — per-route or global — `0.000` when no limited request is waiting; passthrough requests blocked in the global limiter count toward `shaper_queued` but carry no queue age), `shaper_retries_in_flight`, `shaper_clean_proxied_total`, `shaper_clean_passthrough_total`, `shaper_aborted_total`, `shaper_circuit_rejected_total`, `shaper_queue_rejected_total` (requests rejected by a `-queue-depth` bound with `429`), `shaper_requests_total{status="1xx"…"5xx"}`, `shaper_breaker_state` (0 closed / 1 half-open / 2 open; omitted when the provider's breaker is disabled), `shaper_reasoning_envelope_misses_total{provider,reason}` (dropped reasoning envelopes by cause: `keyless`, `ephemeral_key_mismatch`, `sibling_key_hint`, `principal_mismatch`, `account_mismatch`, `target_mismatch`, `expired`, `prefix_mismatch`, `foreign_scope`, `thinking_run_gap_pruned`, or `size_limit_exceeded`; only non-zero causes appear), `shaper_reasoning_envelope_operations_total{provider,op,outcome}`, `shaper_reasoning_envelope_rejections_total{provider,reason}`, `shaper_reasoning_native_scrubbed_total{provider,kind}`, `shaper_reasoning_envelope_bytes_{bucket,sum,count}{provider,op}`, `shaper_principal_auth_rejections_total{provider,mode,reason}`, and the server-scope `shaper_principal_jwks_refresh_total{scope,result}`. While requests are waiting in a provider's per-route queues, two further families appear with `method` and `path` labels: `shaper_route_queued` (waiters per route) and `shaper_route_oldest_queued_seconds` (oldest waiter age per route). The `path` label is the **concrete in-flight path** (so a Gemini waiter exports e.g. `path="/v1beta/models/gemini-2.5-flash:generateContent"`), not a template; the TUI route-stats view aggregates by the configured route key instead. Routes with no waiters export no series, and a route whose `method` or `path` label value is not valid UTF-8 exports no series either — the text parser rejects the whole document on an invalid label value, so the series is skipped (fail-closed), never sanitized, because sanitizing could collide two distinct routes into duplicate series. Series are grouped by metric name — each family forms one contiguous block across all providers — as the exposition format's grouping rule requires. The endpoint is off by default and binds after the proxy listener — a bad `-metrics-bind` address fails at startup after the proxy listener is released, and a proxy bind failure never leaves a metrics listener behind. Bind it to loopback unless you know what you are exposing.
+Pass `-metrics-bind 127.0.0.1:2112` to expose a Prometheus text-format `/metrics` endpoint on a dedicated listener — it never shares the proxy port, so a bare-root provider keeps every path and scraping is never mistaken for proxied traffic. Every series carries a `provider` label (an unnamed single provider exports as `provider="default"`): `shaper_active`, `shaper_queued`, `shaper_oldest_queued_seconds` (age of the oldest limited request waiting on either limiter — per-route or global — `0.000` when no limited request is waiting; passthrough requests blocked in the global limiter count toward `shaper_queued` but carry no queue age), `shaper_retries_in_flight`, `shaper_clean_proxied_total`, `shaper_clean_passthrough_total`, `shaper_aborted_total`, `shaper_circuit_rejected_total`, `shaper_queue_rejected_total` (requests rejected by a `-queue-depth` bound with `429`), `shaper_requests_total{status="1xx"…"5xx"}`, `shaper_breaker_state` (0 closed / 1 half-open / 2 open; omitted when the provider's breaker is disabled), `shaper_reasoning_envelope_misses_total{provider,reason}` (dropped reasoning envelopes by cause: `keyless`, `ephemeral_key_mismatch`, `sibling_key_hint`, `principal_mismatch`, `account_mismatch`, `target_mismatch`, `expired`, `prefix_mismatch`, `reference_missing`, `reference_store_error`, `unsupported_version`, `foreign_scope`, `thinking_run_gap_pruned`, or `size_limit_exceeded`; only non-zero causes appear), `shaper_reasoning_envelope_operations_total{provider,op,outcome}`, `shaper_reasoning_envelope_rejections_total{provider,reason}`, `shaper_reasoning_native_scrubbed_total{provider,kind}`, `shaper_reasoning_envelope_bytes_{bucket,sum,count}{provider,op}`, `shaper_principal_auth_rejections_total{provider,mode,reason}`, and the server-scope `shaper_principal_jwks_refresh_total{scope,result}`. While requests are waiting in a provider's per-route queues, two further families appear with `method` and `path` labels: `shaper_route_queued` (waiters per route) and `shaper_route_oldest_queued_seconds` (oldest waiter age per route). The `path` label is the **concrete in-flight path** (so a Gemini waiter exports e.g. `path="/v1beta/models/gemini-2.5-flash:generateContent"`), not a template; the TUI route-stats view aggregates by the configured route key instead. Routes with no waiters export no series, and a route whose `method` or `path` label value is not valid UTF-8 exports no series either — the text parser rejects the whole document on an invalid label value, so the series is skipped (fail-closed), never sanitized, because sanitizing could collide two distinct routes into duplicate series. Series are grouped by metric name — each family forms one contiguous block across all providers — as the exposition format's grouping rule requires. The endpoint is off by default and binds after the proxy listener — a bad `-metrics-bind` address fails at startup after the proxy listener is released, and a proxy bind failure never leaves a metrics listener behind. Bind it to loopback unless you know what you are exposing.
 
 #### Observability Semantics
 
@@ -519,11 +519,13 @@ Transcoding is **off by default** — no mapping, no interception.
 
 ### Transcoding Flags
 
-All transcoding flags are **provider-scope** except
-`-transcode-envelope-key`, which is server scope with an optional per-provider
-override. In sectioned mode (`--provider`), a provider flag configures that
-provider's transcode mappings; the envelope key may also appear before the
-first marker to set the server default.
+The transcode route and preset flags are **provider-scope**. The envelope
+tuning flags and principal-authentication flags in the table below are server
+scope with a per-provider override (except the server-only key-helper timeout
+and reload-interval flags), and `-transcode-envelope-key` is server scope with
+an optional per-provider override. In sectioned mode (`--provider`), a provider
+flag configures that provider's transcode mappings; server-scope flags may
+also appear before the first marker to set the default.
 
 | Flag | Scope | Default | Description |
 |------|-------|---------|-------------|
@@ -1418,7 +1420,7 @@ model or host name.
 | Profile | Surface |
 |---|---|
 | `codex` | The Codex backend (`chatgpt.com/backend-api/codex`) with Codex OAuth. |
-| `codex-fedramp` | The same backend on the FedRAMP boundary (`gov.chatgpt.com`); the credential's FedRAMP identity must agree with the profile. |
+| `codex-fedramp` | The same backend on the FedRAMP boundary (`gov.chatgpt.com`); the credential's FedRAMP identity must agree with the profile (`codex` requires non-FedRAMP, `codex-fedramp` requires FedRAMP, for stored credentials and gateway-delivered caller tokens alike). |
 | `siwc` | OpenAI's official Sign in with ChatGPT plan surface (`api.openai.com/v1`); requires `-chatgpt-host-id-file`. |
 
 - **Credentials:** `-chatgpt-credentials PATH` names an isolated mount
@@ -1492,10 +1494,10 @@ By default, request transcoding is stateless: each exchange is converted and for
 
 The same holds for an Interactions client's `previous_interaction_id`.
 
-`-transcode-continuity` (provider scope) enables an in-memory conversation continuity store for the provider's transcoded routes:
-- When enabled, the proxy stores canonical conversation turns indexed by emitted Responses IDs (`response.id`).
+`-transcode-continuity` (provider scope) enables a conversation continuity store for the provider's transcoded routes:
+- When enabled, the proxy stores canonical conversation turns indexed by emitted Responses IDs (`response.id`), in process memory by default or in the configured shared Redis envelope store when one is configured (chains sealed with the envelope keyring, so replicas resolve each other's response ids).
 - When a subsequent client request supplies `previous_response_id`, the store reconstructs the previous conversation chain and prepends it to the upstream chat request.
-- Store bounds are configured via `-transcode-continuity-capacity` (default 1024 chains) and `-transcode-continuity-ttl` (default 30m).
+- In-memory bounds are configured via `-transcode-continuity-capacity` (default 1024 chains) and `-transcode-continuity-ttl` (default 30m); the shared Redis backend uses the continuity TTL and the store's own bounds, not the in-memory capacity.
 - If a referenced ID has expired, was evicted, or is unknown, the request does not fail; it degrades to the standard observable loss.
 
 ### Principal authentication
@@ -1587,7 +1589,8 @@ On converted requests, recognized envelope values follow these rules:
 | MAC verifies, but the target tag differs | Drop under `authenticated_thinking` (`target_mismatch`). |
 | MAC verifies, but the envelope is older than `-transcode-envelope-max-age` or issued in the future | Drop under `authenticated_thinking` (`expired`). |
 | MAC verifies, but a prefix-bound envelope's preceding history differs | Drop under `authenticated_thinking` (`prefix_mismatch`). |
-| The request exhausts the envelope work budget (`-transcode-envelope-max-request-bytes`) | Stop opening envelopes; drop the remaining ones under `authenticated_thinking` (`size_limit_exceeded`), so the exchange stays servable. |
+| The request exhausts the envelope work budget (`-transcode-envelope-max-request-bytes`) | Stop opening structurally valid envelopes; drop the remaining ones under `authenticated_thinking` (`size_limit_exceeded`), so the exchange stays servable. |
+| The envelope carries a version other than `0x02` | Refused by default; approve `unsupported_envelope_version` with `-transcode-allow-loss` to drop it observably (`unsupported_version`). |
 | Unknown key id matching a configured sibling provider's key-id hint | Drop under `authenticated_thinking` (`sibling_key_hint`). |
 | Other unknown key id, with either an ephemeral codec or the incoming ephemeral flag | Drop under `authenticated_thinking` (`ephemeral_key_mismatch`). |
 | Other unknown key id under an explicit codec | Refuse with 400 (`unknown_explicit_key`). |
@@ -1831,9 +1834,11 @@ off (the default), native serving remains byte-identical and the upstream's
 own rejection is relayed unchanged.
 
 On a ChatGPT subscription mount, a natively served `/alpha/search` request
-has the Responses-only `prompt_cache_key` and `prompt_cache_retention`
-members removed before forwarding (the search backend rejects them with a
-400); every other byte is preserved.
+has any Responses-only `prompt_cache_key` and `prompt_cache_retention` members
+removed before forwarding under the default-approved `responses_controls` loss
+(the search backend rejects them with a 400; deny it with
+`-transcode-allow-loss '!responses_controls'` or `-transcode-strict-defaults`
+to refuse locally); every other byte is preserved.
 
 Some strict Responses upstreams require `call_id` on every
 `function_call_output`. Codex's untrusted agent context (such as a `/goal`

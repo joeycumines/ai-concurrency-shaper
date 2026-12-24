@@ -222,6 +222,8 @@ func (t *subscriptionTransport) socket(req *http.Request, key auth.SubscriptionR
 
 type socketWriteError struct{ error }
 
+func (e socketWriteError) Unwrap() error { return e.error }
+
 func (socketWriteError) IsNonRetryable() bool { return true }
 
 type socketEvent struct {

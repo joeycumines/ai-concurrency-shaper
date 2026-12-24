@@ -68,6 +68,9 @@ func TestNativeSubscriptionSearchScrubsCacheControls(t *testing.T) {
 			ModelMap: transcode.ModelMap{AllowIdentity: true, Exact: map[string]transcode.ModelMapping{
 				"model-search": {UpstreamModel: "wire-search", Via: transcode.NativeResponses},
 			}},
+			LossPolicy: transcode.LossPolicy{Allowed: map[transcode.Feature]struct{}{
+				transcode.FeatureResponsesControls: {},
+			}},
 		}),
 	)
 	if err != nil {
@@ -125,5 +128,57 @@ func TestNativeSubscriptionSearchScrubsCacheControls(t *testing.T) {
 	}
 	if !strings.Contains(received, `"prompt_cache_key":"cache"`) {
 		t.Errorf("a non-subscription mount lost the cache control: %s", received)
+	}
+}
+
+// TestNativeSubscriptionSearchCacheControlLossIsPolicyGated proves the
+// subscription-search cache-control rewrite is a default-approved loss that a
+// denied policy refuses locally with a dialect error, never reaching upstream.
+func TestNativeSubscriptionSearchCacheControlLossIsPolicyGated(t *testing.T) {
+	var requests int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"output":"ok"}`))
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routeKey, err := transcode.NewRouteKey(http.MethodPost, "/alpha/search")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(
+		WithUpstream(target),
+		WithMatcher(route.NewMatcher(nil)),
+		WithLimiter(queue.NewLimiterWithCooldown(1, 0)),
+		WithMetrics(metrics.NewCollector()),
+		WithAuthPolicy(subscriptionAuthPolicy(t)),
+		WithNativeRoutes(NativeRoute{
+			RouteKey: routeKey,
+			Protocol: transcode.NativeResponses,
+			ModelMap: transcode.ModelMap{AllowIdentity: true, Exact: map[string]transcode.ModelMapping{
+				"model-search": {UpstreamModel: "wire-search", Via: transcode.NativeResponses},
+			}},
+			LossPolicy: transcode.LossPolicy{Allowed: map[transcode.Feature]struct{}{}},
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/alpha/search",
+		strings.NewReader(`{"model":"model-search","input":"query","prompt_cache_key":"cache"}`))
+	p.ServeHTTP(rec, request)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (denied responses_controls); body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "responses_controls") {
+		t.Fatalf("refusal body does not name the loss key: %s", rec.Body.String())
+	}
+	if requests != 0 {
+		t.Fatalf("upstream received %d requests, want 0", requests)
 	}
 }

@@ -415,8 +415,9 @@ func WritePrometheusFleet(w io.Writer, providers []ProviderSnapshot) error {
 	if len(nativeScrubLines) > 0 {
 		families = append(families, nativeScrubLines)
 	}
-	// Envelope bytes histograms, one per provider and op.
-	var envelopeBytesLines []string
+	// Envelope bytes histograms: every provider/op bucket series forms one
+	// contiguous family block, followed by all sum lines and all count lines.
+	var envelopeBytesBucketLines, envelopeBytesSumLines, envelopeBytesCountLines []string
 	for i, p := range providers {
 		snap := &p.Snapshot
 		ops := make([]string, 0, len(snap.EnvelopeBytes))
@@ -434,24 +435,30 @@ func WritePrometheusFleet(w io.Writer, providers []ProviderSnapshot) error {
 			var cumulative int64
 			for bucket, bound := range EnvelopeBytesBuckets {
 				cumulative += histogram.Counts[bucket]
-				envelopeBytesLines = append(envelopeBytesLines, fmt.Sprintf(
+				envelopeBytesBucketLines = append(envelopeBytesBucketLines, fmt.Sprintf(
 					"shaper_reasoning_envelope_bytes_bucket{%s,op=\"%s\",le=\"%s\"} %d\n",
 					labels[i], escapeLabelValue(op), strconv.FormatFloat(bound, 'f', -1, 64), cumulative,
 				))
 			}
 			cumulative += histogram.Counts[len(EnvelopeBytesBuckets)]
-			envelopeBytesLines = append(envelopeBytesLines,
-				fmt.Sprintf("shaper_reasoning_envelope_bytes_bucket{%s,op=\"%s\",le=\"+Inf\"} %d\n",
-					labels[i], escapeLabelValue(op), cumulative),
-				fmt.Sprintf("shaper_reasoning_envelope_bytes_sum{%s,op=\"%s\"} %g\n",
-					labels[i], escapeLabelValue(op), histogram.Sum),
-				fmt.Sprintf("shaper_reasoning_envelope_bytes_count{%s,op=\"%s\"} %d\n",
-					labels[i], escapeLabelValue(op), histogram.Count),
-			)
+			envelopeBytesBucketLines = append(envelopeBytesBucketLines, fmt.Sprintf(
+				"shaper_reasoning_envelope_bytes_bucket{%s,op=\"%s\",le=\"+Inf\"} %d\n",
+				labels[i], escapeLabelValue(op), cumulative,
+			))
+			envelopeBytesSumLines = append(envelopeBytesSumLines, fmt.Sprintf(
+				"shaper_reasoning_envelope_bytes_sum{%s,op=\"%s\"} %g\n",
+				labels[i], escapeLabelValue(op), histogram.Sum,
+			))
+			envelopeBytesCountLines = append(envelopeBytesCountLines, fmt.Sprintf(
+				"shaper_reasoning_envelope_bytes_count{%s,op=\"%s\"} %d\n",
+				labels[i], escapeLabelValue(op), histogram.Count,
+			))
 		}
 	}
-	if len(envelopeBytesLines) > 0 {
-		families = append(families, envelopeBytesLines)
+	for _, lines := range [][]string{envelopeBytesBucketLines, envelopeBytesSumLines, envelopeBytesCountLines} {
+		if len(lines) > 0 {
+			families = append(families, lines)
+		}
 	}
 	// Upstream reasoning transformations by dialect and reason.
 	var transformationLines []string

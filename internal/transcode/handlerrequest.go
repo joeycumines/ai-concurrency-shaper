@@ -26,6 +26,18 @@ var errDecodedRequestTooLarge = errors.New("decoded request exceeds the decoded-
 // renders as 413 like the decoded-request bound.
 var errEchoTooLarge = errors.New("responses request echo exceeds the echo body limit")
 
+// subscriptionAuthenticationError marks a local subscription credential-source
+// failure (a missing or unreadable credential file, a failed refresh): the
+// client request is not at fault, and the underlying cause - which may name a
+// local path - is logged but never rendered to the client.
+type subscriptionAuthenticationError struct{ err error }
+
+func (e *subscriptionAuthenticationError) Error() string {
+	return "subscription authentication: " + e.err.Error()
+}
+
+func (e *subscriptionAuthenticationError) Unwrap() error { return e.err }
+
 func (h *TranscodeHandler) readRequestBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	limit := h.cfg.BodyLimits.AcceptedRequestBytes
 	if limit <= 0 {
@@ -78,7 +90,7 @@ func (h *TranscodeHandler) convertRequest(
 		var err error
 		subscription, err = source.ExchangeCredential(r.Context(), r)
 		if err != nil {
-			return nil, nil, fmt.Errorf("subscription authentication: %w", err)
+			return nil, nil, &subscriptionAuthenticationError{err: err}
 		}
 		accountDomain = subscriptionAccountDomain(accountDomain, mapping.ReasoningAccountSourceSpec, subscription)
 	}

@@ -149,7 +149,7 @@ func TestEnvelopeBudget(t *testing.T) {
 	decoded := decodedEnvelopeLen(token)
 	// A token under budget with no room for the fixed open overhead is over.
 	tooSmall := &EnvelopeBudget{MaxBytes: decoded}
-	if class, err := tooSmall.InspectToken(token, 0); !errors.Is(err, errEnvelopeBudgetExceeded) || class != EnvelopeMalformed {
+	if class, err := tooSmall.InspectToken(token, 0); !errors.Is(err, errEnvelopeBudgetExceeded) || class != EnvelopeCurrent {
 		t.Fatalf("overhead-free budget: class %v err %v, want the budget breach", class, err)
 	}
 	exact := &EnvelopeBudget{MaxBytes: decoded + EnvelopeOpenOverheadBytes}

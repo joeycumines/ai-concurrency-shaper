@@ -36,7 +36,11 @@ type ChatGPTConfig struct {
 	// uses to deliver the caller's inference credential. When set, every
 	// request authenticates with that caller credential instead of a stored
 	// one, and the header is consumed before forwarding.
-	GatewayInferenceHeader      string
+	GatewayInferenceHeader string
+	// ExpectedFedRAMP, when non-nil, requires every credential this source
+	// resolves (stored or gateway-delivered) to carry this FedRAMP identity, so
+	// a profile such as codex-fedramp cannot accept a different caller token.
+	ExpectedFedRAMP             *bool
 	HTTPClient                  *http.Client
 	RefreshTimeout, RefreshSkew time.Duration
 }
@@ -307,6 +311,9 @@ func (s *ChatGPTSource) identity(t chatGPTTokens) (ChatGPTCredential, error) {
 		return ChatGPTCredential{}, err
 	}
 	c := ChatGPTCredential{AccessToken: t.AccessToken, AccountID: firstNonempty(id.Auth.Account, access.Auth.Account, t.AccountID), UserID: firstNonempty(id.Auth.AccountUser, access.Auth.AccountUser, id.Auth.User, access.Auth.User, id.Auth.UserFallback, access.Auth.UserFallback, id.Subject, access.Subject), Plan: firstNonempty(id.Auth.Plan, access.Auth.Plan), FedRAMP: id.Auth.FedRAMP || access.Auth.FedRAMP, ExpiresAt: t.ExpiresAt}
+	if s.cfg.ExpectedFedRAMP != nil && c.FedRAMP != *s.cfg.ExpectedFedRAMP {
+		return ChatGPTCredential{}, errors.New("ChatGPT credential FedRAMP identity does not match the configured profile")
+	}
 	if id.Issuer != "" && id.Issuer != s.cfg.Issuer || access.Issuer != "" && access.Issuer != s.cfg.Issuer {
 		return ChatGPTCredential{}, errors.New("ChatGPT token issuer differs from configured issuer")
 	}

@@ -91,3 +91,59 @@ func TestSubscriptionJSONClientUsesUpstreamSSE(t *testing.T) {
 		})
 	}
 }
+
+// TestSubscriptionCredentialFailureIsLocalServiceError proves a credential
+// source failure after construction (the file disappears before the request)
+// is a local service failure: the client gets a sanitized 502 api_error
+// without local paths, and the exchange is neither an upstream attempt nor an
+// upstream error.
+func TestSubscriptionCredentialFailureIsLocalServiceError(t *testing.T) {
+	credentialPath := filepath.Join(t.TempDir(), "credential.json")
+	document := []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"e30.eyJzdWIiOiJ1c2VyIiwiZXhwIjo0MTAyNDQ0ODAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdCIsImNoYXRncHRfdXNlcl9pZCI6InVzZXIifX0.test","refresh_token":"rt"}}`)
+	if err := os.WriteFile(credentialPath, document, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := auth.NewChatGPTSource(auth.ChatGPTConfig{Profile: auth.ChatGPTCodex, CredentialFile: credentialPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := messagesMapping(t, UpstreamResponses)
+	mapping.ModelMap = ModelMap{AllowIdentity: true}
+	mapping.Auth = AuthPolicy{Mode: AuthBearer, Secret: source}
+	mapping.LossPolicy = allLossesPolicy()
+	handler := NewTranscodeHandler(HandlerConfig{
+		Mapping:  mapping,
+		Upstream: mustParseURL(t, "https://upstream.example"),
+	}, func(req *http.Request) (*http.Response, error) {
+		t.Fatal("the upstream must not be called when subscription authentication fails")
+		return nil, nil
+	}, nil)
+	if err := os.Remove(credentialPath); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages",
+		strings.NewReader(`{"model":"mock","max_tokens":100,"messages":[{"role":"user","content":"Weather?"}]}`))
+	ctx, sink := WithOutcomeSink(req.Context())
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req.WithContext(ctx))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502; body = %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, credentialPath) || strings.Contains(body, filepath.Dir(credentialPath)) || strings.Contains(body, "no such file") {
+		t.Fatalf("client error leaked local credential detail: %s", body)
+	}
+	if !strings.Contains(body, "subscription authentication failed") {
+		t.Fatalf("client error = %s, want the sanitized authentication failure", body)
+	}
+	if !strings.Contains(body, `"type":"api_error"`) {
+		t.Fatalf("client error = %s, want api_error type", body)
+	}
+	outcome, ok := sink.Load()
+	if !ok {
+		t.Fatal("no outcome recorded")
+	}
+	if !outcome.LocalFailure || outcome.UpstreamAttempted || outcome.UpstreamError() {
+		t.Fatalf("outcome = %+v, want a local failure with no upstream attempt", outcome)
+	}
+}

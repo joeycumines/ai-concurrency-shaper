@@ -202,8 +202,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				// frame is delivered but not clean).
 				entry.UpstreamError = recPtr.transcodeOutcome.UpstreamError()
 				entry.ErrorDetail = recPtr.transcodeOutcome.ErrorDetail
-				if recPtr.transcodeOutcome.UpstreamStatus.Set {
-					entry.UpstreamStatus = recPtr.transcodeOutcome.UpstreamStatus.Value
+				// Only an upstream status actually observed belongs in the
+				// journal. A local conversion error carries the rendered
+				// gateway status in the outcome for classification, never as
+				// an upstream observation.
+				if outcome := recPtr.transcodeOutcome; outcome.UpstreamAttempted &&
+					!outcome.LocalFailure && outcome.UpstreamStatus.Set &&
+					outcome.UpstreamStatus.Value != status {
+					entry.UpstreamStatus = outcome.UpstreamStatus.Value
 				}
 			}
 			if recPtr != nil && recPtr.hijacked && recPtr.status == http.StatusSwitchingProtocols {

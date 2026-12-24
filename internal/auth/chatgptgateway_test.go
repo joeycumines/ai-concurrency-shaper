@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -102,6 +104,68 @@ func TestChatGPTGatewayConfigValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := NewChatGPTSource(tc.cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error = %v, want it to name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func testChatGPTGatewayJWT(t *testing.T, account, user string, fedramp bool) string {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"sub": user,
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"https://api.openai.com/auth": map[string]any{
+			"chatgpt_account_id":         account,
+			"chatgpt_user_id":            user,
+			"chatgpt_account_is_fedramp": fedramp,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "e30." + base64.RawURLEncoding.EncodeToString(payload) + ".test"
+}
+
+func TestChatGPTGatewayCredentialMustMatchProfileFedRAMP(t *testing.T) {
+	sourceFor := func(expected bool) *ChatGPTSource {
+		t.Helper()
+		source, err := NewChatGPTSource(ChatGPTConfig{
+			Profile:                ChatGPTCodex,
+			GatewayInferenceHeader: "X-Inference-Authorization",
+			ExpectedFedRAMP:        &expected,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return source
+	}
+	for _, tc := range []struct {
+		name     string
+		expected bool
+		token    string
+		wantErr  bool
+		wantHead string
+	}{
+		{"fedramp profile refuses non-fedramp token", true, testChatGPTGatewayJWT(t, "acct", "user", false), true, ""},
+		{"plain profile refuses fedramp token", false, testChatGPTGatewayJWT(t, "acct", "user", true), true, ""},
+		{"fedramp profile accepts fedramp token", true, testChatGPTGatewayJWT(t, "acct", "user", true), false, "true"},
+		{"plain profile accepts plain token", false, testChatGPTGatewayJWT(t, "acct", "user", false), false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/v1/responses", nil)
+			req.Header.Set("X-Inference-Authorization", "Bearer "+tc.token)
+			err := ApplySubscriptionAuthentication(context.Background(), req, sourceFor(tc.expected))
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "FedRAMP identity") {
+					t.Fatalf("error = %v, want the FedRAMP identity refusal", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ApplySubscriptionAuthentication: %v", err)
+			}
+			if got := req.Header.Get("X-OpenAI-Fedramp"); got != tc.wantHead {
+				t.Fatalf("X-OpenAI-Fedramp = %q, want %q", got, tc.wantHead)
 			}
 		})
 	}

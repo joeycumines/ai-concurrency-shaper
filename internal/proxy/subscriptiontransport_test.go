@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -217,6 +218,19 @@ func TestSubscriptionGenerateWriteFailureIsNotRetryable(t *testing.T) {
 	defer pingCancel()
 	if err := conn.Ping(pingCtx); err == nil {
 		t.Error("failed generation left the connection owned and open")
+	}
+}
+
+// TestSocketWriteErrorUnwrapsCancellation proves a WebSocket generation write
+// failure keeps the cancellation cause visible, so a client abort during the
+// write is classified as a client abort rather than an upstream failure.
+func TestSocketWriteErrorUnwrapsCancellation(t *testing.T) {
+	err := socketWriteError{fmt.Errorf("failed to write msg: %w", context.Canceled)}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("errors.Is(%v, context.Canceled) = false, want true", err)
+	}
+	if !retry.IsNonRetryable(err) {
+		t.Fatalf("socket write failure is retryable: %v", err)
 	}
 }
 

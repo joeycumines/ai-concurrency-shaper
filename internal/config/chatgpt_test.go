@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 )
 
 func TestChatGPTOptionsRequireValidProfile(t *testing.T) {
@@ -171,5 +174,65 @@ func TestChatGPTRouteValidationPrecedesCredentialRead(t *testing.T) {
 	defer cfg.Close()
 	if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "credentials") {
 		t.Fatalf("ResolveAndValidate=%v, want the credential error once routing is valid", err)
+	}
+}
+
+// TestChatGPTGatewayFedRAMPProfileEnforcesCallerIdentity proves a gateway
+// mount configured as codex-fedramp rejects a non-FedRAMP caller token and
+// accepts a FedRAMP one, while a plain codex mount does the opposite.
+func TestChatGPTGatewayFedRAMPProfileEnforcesCallerIdentity(t *testing.T) {
+	token := func(fedramp bool) string {
+		payload, err := json.Marshal(map[string]any{
+			"sub": "user",
+			"exp": 4102444800,
+			"https://api.openai.com/auth": map[string]any{
+				"chatgpt_account_id":         "acct",
+				"chatgpt_user_id":            "user",
+				"chatgpt_account_is_fedramp": fedramp,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "e30." + base64.RawURLEncoding.EncodeToString(payload) + ".test"
+	}
+	for _, tc := range []struct {
+		profile     string
+		acceptToken bool
+		rejectToken bool
+	}{
+		{"codex-fedramp", true, false},
+		{"codex", false, true},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			cfg, err := Parse([]string{
+				"-upstream", "https://gov.chatgpt.com",
+				"-chatgpt-profile", tc.profile,
+				"-chatgpt-gateway-inference-header", "X-Inference-Authorization",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cfg.Close()
+			if err := cfg.ResolveAndValidate(); err != nil {
+				t.Fatalf("ResolveAndValidate: %v", err)
+			}
+			source, ok := cfg.Providers[0].authPolicy.Secret.(*auth.ChatGPTSource)
+			if !ok {
+				t.Fatal("gateway provider has no ChatGPT source")
+			}
+			check := func(fedramp bool) error {
+				req := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				req.Header.Set("X-Inference-Authorization", "Bearer "+token(fedramp))
+				_, _, err := source.GatewayInbound(req)
+				return err
+			}
+			if err := check(tc.acceptToken); err != nil {
+				t.Fatalf("matching FedRAMP identity refused: %v", err)
+			}
+			if err := check(tc.rejectToken); err == nil || !strings.Contains(err.Error(), "FedRAMP identity") {
+				t.Fatalf("mismatched FedRAMP identity error = %v, want the refusal", err)
+			}
+		})
 	}
 }

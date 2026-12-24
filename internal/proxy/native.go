@@ -445,14 +445,16 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 	if subscriptionSearchPath(p.authPolicy, nr.RouteKey.Path) {
 		// The subscription search backend rejects the Responses-only cache
 		// controls a Codex client attaches to its shared request builder.
-		// Only a member actually present is dropped and recorded, so the
-		// report never claims a rewrite that did not happen.
+		// Only a member actually present is dropped and recorded, under the
+		// default-approved responses_controls loss so the rewrite is
+		// observable and a strict/denied policy refuses it locally.
 		var dropped []string
 		out, dropped = transcode.DropNativeMembers(out, "prompt_cache_key", "prompt_cache_retention")
 		for _, member := range dropped {
-			if err := nativeReport.Note(transcode.FeatureResponsesControls, member,
+			if err := nativeReport.Lose(nr.LossPolicy, transcode.FeatureResponsesControls, member,
 				"the subscription search backend rejects the Responses-only cache control"); err != nil {
-				writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
+				writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest,
+					transcode.BoundErrorMessage("natively served request: "+err.Error(), limits.ErrorMessageBytes))
 				return r, nativeError
 			}
 		}

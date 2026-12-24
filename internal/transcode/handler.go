@@ -171,8 +171,9 @@ func cloneMapping(m Mapping) Mapping {
 		maps.Copy(profiles, m.ProfileMap.Profiles)
 		m.ProfileMap.Profiles = profiles
 	}
-	m.AllowedClientQuery = cloneQuerySet(m.AllowedClientQuery)
-	m.ConsumedClientQuery = cloneQuerySet(m.ConsumedClientQuery)
+	m.AllowedClientQuery = cloneStringSet(m.AllowedClientQuery)
+	m.ConsumedClientQuery = cloneStringSet(m.ConsumedClientQuery)
+	m.SubscriptionLiteModels = cloneStringSet(m.SubscriptionLiteModels)
 	return m
 }
 
@@ -207,9 +208,9 @@ func cloneModelMappings(m map[string]ModelMapping) map[string]ModelMapping {
 	return out
 }
 
-// cloneQuerySet deep-copies the allowed-client-query set.
+// cloneStringSet deep-copies a string set.
 
-func cloneQuerySet(s map[string]struct{}) map[string]struct{} {
+func cloneStringSet(s map[string]struct{}) map[string]struct{} {
 	if s == nil {
 		return nil
 	}
@@ -328,6 +329,15 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Return normally: the proxy classifies the abort from the
 			// recorded outcome, and the net/http server tolerates a handler
 			// that returns without writing to a dead connection.
+			return
+		}
+		// A local subscription credential-source failure is a service-side
+		// error, not a client request error: log the bounded cause
+		// server-side and render a sanitized dialect error without local
+		// filesystem or credential detail.
+		if authErr, ok := errors.AsType[*subscriptionAuthenticationError](err); ok {
+			h.logRequestError(r, fmt.Errorf("[%s] convert request: %s", ProvenanceLocalRequestConversionError, h.boundErrorMessage(authErr.Error())))
+			h.writeLocalError(r, w, http.StatusBadGateway, "subscription authentication failed", ProvenanceLocalRequestConversionError)
 			return
 		}
 		// A decoded/rendered request that amplifies beyond the decoded-request
