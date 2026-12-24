@@ -233,15 +233,11 @@ func TestNativeCancelledAuthFailureIsAborted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var rec *httptest.ResponseRecorder
 			var writer http.ResponseWriter
 			if committed {
-				fd := &fullDuplexRecorder{ResponseRecorder: httptest.NewRecorder()}
-				rec = fd.ResponseRecorder
-				writer = fd
+				writer = &fullDuplexRecorder{ResponseRecorder: httptest.NewRecorder()}
 			} else {
-				rec = httptest.NewRecorder()
-				writer = rec
+				writer = httptest.NewRecorder()
 			}
 			req := httptest.NewRequest(http.MethodPost, "/v1/responses",
 				strings.NewReader(`{"model":"model-native","input":"hi"}`)).WithContext(ctx)
