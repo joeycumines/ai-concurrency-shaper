@@ -64,6 +64,20 @@ func (s *ChatGPTSource) ExchangeCredential(ctx context.Context, req *http.Reques
 	return s.Snapshot(ctx)
 }
 
+// stripSubscriptionRequestHeaders removes every inbound credential and
+// gateway-managed header from a subscription request. It runs on the success
+// and failure paths alike so a gateway inference token or cookie never survives
+// an authentication error.
+func stripSubscriptionRequestHeaders(h http.Header, gateway string) {
+	StripCredentials(h)
+	for _, name := range []string{"Authorization", "ChatGPT-Account-Id", "X-Inference-Authorization", "Cookie", "OpenAI-Organization", "OpenAI-Project", "X-OpenAI-Fedramp", "X-OpenAI-Internal-Codex-Residency", "X-OpenAI-Account-Routing-Override", "X-OpenAI-Internal-Codex-Responses-Lite"} {
+		h.Del(name)
+	}
+	if gateway != "" {
+		h.Del(gateway)
+	}
+}
+
 // ApplySubscriptionAuthentication installs the exact credential associated with
 // the exchange, or acquires a snapshot for an unconverted request.
 func ApplySubscriptionAuthentication(ctx context.Context, req *http.Request, source *ChatGPTSource) error {
@@ -71,15 +85,12 @@ func ApplySubscriptionAuthentication(ctx context.Context, req *http.Request, sou
 	if !ok {
 		var err error
 		credential, err = source.ExchangeCredential(ctx, req)
+		stripSubscriptionRequestHeaders(req.Header, source.cfg.GatewayInferenceHeader)
 		if err != nil {
 			return err
 		}
-	}
-	for _, name := range []string{"ChatGPT-Account-Id", "X-Inference-Authorization", "Cookie", "OpenAI-Organization", "OpenAI-Project", "X-OpenAI-Fedramp", "X-OpenAI-Internal-Codex-Residency", "X-OpenAI-Account-Routing-Override", "X-OpenAI-Internal-Codex-Responses-Lite"} {
-		req.Header.Del(name)
-	}
-	if gateway := source.cfg.GatewayInferenceHeader; gateway != "" {
-		req.Header.Del(gateway)
+	} else {
+		stripSubscriptionRequestHeaders(req.Header, source.cfg.GatewayInferenceHeader)
 	}
 	req.Header.Set("Authorization", "Bearer "+credential.AccessToken)
 	if source.cfg.Profile == ChatGPTCodex {

@@ -170,3 +170,34 @@ func TestChatGPTGatewayCredentialMustMatchProfileFedRAMP(t *testing.T) {
 		})
 	}
 }
+
+// TestSubscriptionAuthFailureConsumesGatewayHeaders proves an authentication
+// failure still strips the gateway inference header, cookie, and managed
+// identity headers from the request before returning.
+func TestSubscriptionAuthFailureConsumesGatewayHeaders(t *testing.T) {
+	source := gatewaySource(t, "", "")
+	req := httptest.NewRequest("POST", "/v1/responses", nil)
+	for name, value := range map[string]string{
+		"X-Inference-Authorization": "Bearer not-a-jwt",
+		"Cookie":                    "session=secret",
+		"Authorization":             "Bearer client-token",
+		"ChatGPT-Account-Id":        "spoofed",
+		"X-OpenAI-Fedramp":          "true",
+	} {
+		req.Header.Set(name, value)
+	}
+	if err := ApplySubscriptionAuthentication(context.Background(), req, source); err == nil {
+		t.Fatal("invalid gateway credential accepted")
+	}
+	for name := range map[string]struct{}{
+		"X-Inference-Authorization": {},
+		"Cookie":                    {},
+		"Authorization":             {},
+		"ChatGPT-Account-Id":        {},
+		"X-OpenAI-Fedramp":          {},
+	} {
+		if got := req.Header.Get(name); got != "" {
+			t.Fatalf("%s = %q survived a failed subscription authentication", name, got)
+		}
+	}
+}

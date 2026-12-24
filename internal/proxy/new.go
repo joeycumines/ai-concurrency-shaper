@@ -343,15 +343,14 @@ func New(opts ...Option) (*Proxy, error) {
 				if alias, ok := nativeAliasFromContext(pr.In.Context()); ok {
 					effectiveAuth = nativeAuth.forProtocol(alias.protocol)
 				}
-				// Effectively unreachable for config-built policies: their
-				// sources reject blank credentials at construction time, and
-				// Validate ran at startup. Kept defensive for direct callers
-				// and future SecretSource implementations. On failure, fall
-				// back to strip-only rather than forwarding an
-				// unauthenticated or client-credentialed request.
+				// A credential-source failure is a local failure: strip
+				// every credential header and mark the outbound request so
+				// RoundTrip refuses to dial. Forwarding stripped-only would
+				// fail open (and could leak a gateway inference header or
+				// cookie that StripCredentials deliberately preserves).
 				if err := auth.ApplyUpstreamAuthentication(pr.Out.Context(), pr.Out, effectiveAuth); err != nil {
-					slog.Error("upstream auth failed; forwarding stripped-only", "error", err)
 					auth.StripCredentials(pr.Out.Header)
+					pr.Out = pr.Out.WithContext(withUpstreamAuthFailure(pr.Out.Context(), err))
 				}
 			}
 			if len(p.nativeAnthropicBetas) > 0 {
@@ -390,6 +389,18 @@ func New(opts ...Option) (*Proxy, error) {
 			return rewriteNativeResponseAlias(res)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if authErr := upstreamAuthFailureFromContext(r.Context()); authErr != nil {
+				if isContextCancellation(r.Context().Err()) && isContextCancellation(authErr) {
+					return
+				}
+				protocol := transcode.NativeResponses
+				if alias, ok := nativeAliasFromContext(r.Context()); ok {
+					protocol = alias.protocol
+				}
+				slog.Error("upstream authentication failed", "error", transcode.BoundErrorMessage(authErr.Error(), 512))
+				writeNativeDialectError(w, r, protocol, http.StatusBadGateway, "upstream authentication failed")
+				return
+			}
 			if rec, ok := w.(*statusRecorder); ok {
 				rec.transportErr = err
 				// Record whether the round trip actually started, so a

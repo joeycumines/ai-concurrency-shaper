@@ -76,9 +76,10 @@ type NativeRoute struct {
 	// upstream's own verdict is authoritative.
 	NormalizeAgentContext bool
 
-	// LossPolicy gates the opt-in enum truncation above. It is required
-	// (non-nil Allowed map) whenever TruncateEnums is set, so the gate
-	// can never silently default to deny-all or allow-all by accident.
+	// LossPolicy gates the opt-in enum truncation above and native
+	// compatibility rewrites (the subscription search cache-control scrub);
+	// it is required (non-nil Allowed map) whenever TruncateEnums is set, so
+	// the gate can never silently default to deny-all or allow-all by accident.
 	LossPolicy transcode.LossPolicy
 }
 
