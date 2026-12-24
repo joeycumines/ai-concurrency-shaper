@@ -391,6 +391,15 @@ func New(opts ...Option) (*Proxy, error) {
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if authErr := upstreamAuthFailureFromContext(r.Context()); authErr != nil {
 				if isContextCancellation(r.Context().Err()) && isContextCancellation(authErr) {
+					// The credential lookup was cancelled before any transport
+					// attempt. Record the cancellation signal on the recorder so
+					// the admission path's suppressed-abort accounting marks the
+					// exchange aborted (journal Aborted, ResponseComplete unset,
+					// aborted metric) exactly like a cancelled transport error.
+					if rec, ok := w.(*statusRecorder); ok {
+						rec.transportErr = authErr
+						rec.upstreamAttempted = false
+					}
 					return
 				}
 				protocol := transcode.NativeResponses

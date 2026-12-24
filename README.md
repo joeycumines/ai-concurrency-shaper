@@ -1447,8 +1447,8 @@ model or host name.
   and the `siwc` profile, and never refresh: the gateway owns that lifecycle.
   A subscription credential-source failure (missing or invalid gateway caller
   token, unreadable credential file, failed refresh) is a sanitized local
-  `502` `api_error`; native requests fail closed and are never forwarded with
-  stripped or unauthenticated credentials.
+  `502` `api_error`; requests fail closed and are never forwarded with stripped
+  or unauthenticated credentials.
 - **Transport:** `-chatgpt-transport websocket` uses the Codex WebSocket v2
   transport for Codex profiles, with a 16 MiB frame bound, prewarm, incremental
   `previous_response_id` turns, and an HTTP/2 SSE fallback with a cooldown.

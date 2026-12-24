@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,8 +10,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
+	"github.com/joeycumines/ai-concurrency-shaper/internal/journal"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/queue"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/route"
@@ -141,5 +144,129 @@ func TestNativeStoredCredentialFailureFailsClosed(t *testing.T) {
 	}
 	if requests.Load() != 0 {
 		t.Fatalf("upstream received %d requests, want 0", requests.Load())
+	}
+}
+
+// cancelOnRequestSecretSource succeeds during construction (the freeze
+// probe) and cancels the caller's request context on the request lookup.
+type cancelOnRequestSecretSource struct {
+	calls  atomic.Int32
+	cancel context.CancelFunc
+}
+
+func (s *cancelOnRequestSecretSource) Secret(ctx context.Context) (string, error) {
+	if s.calls.Add(1) == 1 {
+		return "token", nil
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	return "", ctx.Err()
+}
+
+func (*cancelOnRequestSecretSource) Invalidate(string) {}
+
+func (s *cancelOnRequestSecretSource) Reacquire(ctx context.Context, _ string) (string, error) {
+	return s.Secret(ctx)
+}
+
+// fullDuplexRecorder lets the queue-comment commit write before the native
+// request body is consumed.
+type fullDuplexRecorder struct{ *httptest.ResponseRecorder }
+
+func (*fullDuplexRecorder) EnableFullDuplex() error { return nil }
+
+// TestNativeCancelledAuthFailureIsAborted proves a credential lookup cancelled
+// before any upstream attempt marks the exchange aborted (journal Aborted,
+// ResponseComplete unset, aborted metric), on both the plain and committed
+// queue-comment paths.
+func TestNativeCancelledAuthFailureIsAborted(t *testing.T) {
+	var upstreamRequests atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamRequests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+	upstreamURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, committed := range []bool{false, true} {
+		name := "plain"
+		if committed {
+			name = "queue-comments"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			source := &cancelOnRequestSecretSource{cancel: cancel}
+			pat, err := route.Parse("POST /v1/responses")
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := journal.New(16, 1<<16)
+			met := metrics.NewCollector()
+			opts := []Option{
+				WithUpstream(upstreamURL),
+				WithMatcher(route.NewMatcher([]route.Pattern{pat})),
+				WithLimiter(queue.NewLimiterWithCooldown(1, 0)),
+				WithMetrics(met),
+				WithJournal(j),
+				WithAuthPolicy(&auth.AuthPolicy{Mode: auth.AuthBearer, Secret: source}),
+				WithNativeRoutes(NativeRoute{
+					RouteKey: transcode.RouteKey{Method: http.MethodPost, Path: "/v1/responses"},
+					Protocol: transcode.NativeResponses,
+					Provider: "native-cancel-auth",
+					ModelMap: transcode.ModelMap{Exact: map[string]transcode.ModelMapping{
+						"model-native": {
+							ClientModel: "model-native", UpstreamModel: "wire-model",
+							ClientResponseModel: "model-native", Via: transcode.NativeResponses,
+						},
+					}},
+				}),
+			}
+			if committed {
+				opts = append(opts, WithQueueComments(10*time.Millisecond), WithQueueTimeout(10*time.Second))
+			}
+			p, err := New(opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rec *httptest.ResponseRecorder
+			var writer http.ResponseWriter
+			if committed {
+				fd := &fullDuplexRecorder{ResponseRecorder: httptest.NewRecorder()}
+				rec = fd.ResponseRecorder
+				writer = fd
+			} else {
+				rec = httptest.NewRecorder()
+				writer = rec
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses",
+				strings.NewReader(`{"model":"model-native","input":"hi"}`)).WithContext(ctx)
+			req.Header.Set("Content-Type", "application/json")
+			if committed {
+				req.Header.Set("Accept", "text/event-stream")
+			}
+			p.ServeHTTP(writer, req)
+			if upstreamRequests.Load() != 0 {
+				t.Fatalf("upstream received %d requests, want 0", upstreamRequests.Load())
+			}
+			entries := j.Entries()
+			if len(entries) != 1 {
+				t.Fatalf("journal entries = %d, want 1", len(entries))
+			}
+			if !entries[0].Aborted {
+				t.Fatalf("cancelled auth exchange journal Aborted = false (status %d, response complete %v)",
+					entries[0].StatusCode, !entries[0].Timing.ResponseComplete.IsZero())
+			}
+			if !entries[0].Timing.ResponseComplete.IsZero() {
+				t.Fatalf("cancelled auth exchange set ResponseComplete: %v", entries[0].Timing.ResponseComplete)
+			}
+			if snap := met.Snapshot(); snap.TotalAborted != 1 || snap.TotalProxied != 0 {
+				t.Fatalf("metrics TotalAborted=%d TotalProxied=%d, want 1/0", snap.TotalAborted, snap.TotalProxied)
+			}
+		})
 	}
 }
