@@ -46,6 +46,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - `client_query` generalizes the former `gemini_client_query` loss key (no alias: update `-transcode-allow-loss` values). It records a client query parameter that is not forwarded - because the target dialect has no mapping for it (Gemini/Interactions), or because the provider was configured to consume it with `-transcode-consume-client-query`.
 - Startup refuses a dialect setting that no configured target can use, naming the flag, instead of silently ignoring it. Existing configurations can be affected through `-transcode-anthropic-ping-interval` (requires a transcoded Messages client) and `-transcode-gemini-signature-capacity` and `-transcode-gemini-signature-ttl` (require a Gemini upstream, or a Chat upstream with `-transcode-chat-reasoning-replay google_extra_content`): remove the unused flag.
 
+### Removed
+
+- Recognition and native scrubbing of the earlier v0.11.0 reasoning-envelope format (`acs-reasoning-1`): only the v2 `acs-envelope` format is recognized. An outstanding v1 token replayed to a native route is forwarded unchanged (the upstream rejects the foreign signature), and on a transcoded route it is dropped under the applicable loss policy.
+
 ### Fixed
 
 - A batch Interactions reply attaches each Cloud step signature to its own step: the carrier is matched by identity across the whole turn, so a signature canonicalized before its call is no longer dropped (an unmatched carrier is now an observable loss instead of a silent one).

@@ -564,7 +564,7 @@ also appear before the first marker to set the default.
 | `-transcode-envelope-store-max-bytes` | server (provider override) | `67108864` | Memory store: max retained bytes |
 | `-transcode-envelope-store-ttl` | server (provider override) | `2h` | Reference record TTL |
 | `-transcode-envelope-store-timeout` | server (provider override) | `2s` | Per-operation store timeout |
-| `-transcode-envelope-bind-prefix` | server (provider override) | `false` | Bind each envelope to the visible history preceding it, so a replay against altered history is lost as `prefix_mismatch` |
+| `-transcode-envelope-bind-prefix` | server (provider override) | `false` | Bind each envelope to the visible history preceding its reply, so a replay against altered history is lost as `prefix_mismatch` |
 | `-transcode-envelope-account-domain` | provider | _(derived)_ | Explicit account-domain override; empty derives it from the upstream target and credential source, so path-scoped tenants such as Vertex projects never collide |
 | `-transcode-reasoning-group` | provider | _(empty)_ | Target-compatibility group shared by models known to run on the same backend (`[A-Za-z0-9._-]{1,128}`); also settable per model with the `;reasoning_group=` table fact |
 | `-transcode-principal-mode` | server (provider override) | `auto` | Caller identity before admission: `auto`, `jwt`, `trusted-header`, or `mtls` (see [Principal authentication](#principal-authentication)) |
@@ -596,7 +596,7 @@ also appear before the first marker to set the default.
 | `-transcode-auth-header` | provider | _(required for custom header mode)_ | Header name when `-transcode-auth` is custom `header` |
 | `-transcode-anthropic-version` | provider | `2023-06-01` | Anthropic-Version header value when target auth mode resolves to `x-api-key` |
 | `-transcode-anthropic-thinking-block-binding` | provider | `off` | `off`, `error`, or `drop_block`: set `thinking.block_binding.prefix_mismatch_behavior` on an enabled/adaptive Messages request (a client-sent value wins), and merge the thinking-binding beta into any existing `Anthropic-Beta`; on a native Messages route the same beta is merged into the outbound header after credential stripping (the client's own beta is still removed) |
-| `-transcode-anthropic-thinking-cascade` | provider | `prune-prefix` | Thinking-run gap repair for a Messages upstream: `prune-prefix` keeps the newest contiguous run, `drop-all` drops every thinking block, `none` leaves the gap |
+| `-transcode-anthropic-thinking-cascade` | provider | `prune-prefix` | Thinking-run gap repair for a Messages upstream: `prune-prefix` keeps the newest contiguous run after a lost envelope, and keeps the earlier run when a later assistant message carries no reasoning; `drop-all` drops every thinking block, `none` leaves the gap |
 | `-transcode-responses-reasoning-id-policy` | provider | `preserve` | `omit` drops the `id` of a replayed Responses reasoning item while keeping its `encrypted_content` |
 | `-transcode-responses-include-encrypted-reasoning` | provider | `true` | Add `include:["reasoning.encrypted_content"]` to a Responses request when envelopes are enabled. OpenAI and Azure (updated Dec 3, 2026) return encrypted reasoning by default in stateless mode, while Meta Model API and some compatible endpoints still require the include member, so it is sent unless disabled |
 | `-transcode-chat-reasoning-replay` | provider | _(empty = `off`)_ | Replay provider reasoning to a chat upstream: `off`, `reasoning_content`, `reasoning`, `reasoning_details`, or `google_extra_content`. `off` emits no non-standard field; every other mode restores only its own member |
@@ -1530,6 +1530,9 @@ in the route's client dialect as `401`/`403`:
   role or tenant cannot reuse old replay authority. The JWT header is deleted
   before admission unless the route forwards the inbound credential and the
   header is `Authorization` (then the JWT is itself the upstream credential).
+  A request the provider passes through unverified (another method, or an
+  unmapped path such as a token counter) also loses a dedicated JWT header, but
+  keeps `Authorization`.
 - `trusted-header` reads `-transcode-principal-header` only when the peer
   address matches a `-transcode-principal-trusted-proxy` CIDR (IPv4-mapped IPv6
   peers are unmapped first), and deletes the header before admission. An
@@ -1713,8 +1716,10 @@ over the per-artifact encoded ceiling is still refused with a 400
   `sealing-kid` is the key identifier already carried on the wire, so it is not
   secret but does make envelopes more linkable across logs. The aggregated
   per-request loss line appends the loss classification — for example
-  `authenticated_thinking at turns[0].parts[0] [cause: account_mismatch]` —
-  and the exported families are
+  `authenticated_thinking at turns[0].parts[0] [cause: account_mismatch]`.
+  A reply whose reasoning could not be sealed logs one
+  `reasoning envelope not sealed` line with the reason, for example
+  `reference_store_error` or `size_limit_exceeded`. The exported families are
   `shaper_reasoning_envelope_misses_total{provider,reason}`,
   `shaper_reasoning_envelope_operations_total{provider,op,outcome}`,
   `shaper_reasoning_envelope_rejections_total{provider,reason}`,
@@ -1752,10 +1757,10 @@ An OpenAI-compatible chat upstream attaches its reasoning out of band (`reasonin
 |------|----------|----------|
 | `off` | nothing - no non-standard field is ever emitted (strict OpenAI/Groq-safe) | - |
 | `reasoning_content`, `reasoning` | the assistant reasoning text per turn | the same text in the member the mode names |
-| `reasoning_details` | the structured array, merged by index across stream fragments (a shared index must agree on type, id and format - disagreement is a stream error; text, summary and data concatenate; signature takes the last non-empty value; other members keep the first) | the merged array in ascending index order |
+| `reasoning_details` | the structured array, merged by index across stream fragments (a shared index must agree on type, id and format - disagreement is a stream error; text, summary and data concatenate; signature takes the last non-empty value; other members keep the first). A fragment without an index, which is optional, continues the entry before it when their type, id and format agree and that entry is neither signed nor encrypted, and otherwise opens another | the merged array in ascending index order, then entries without an index in arrival order |
 | `google_extra_content` | Gemini-compat thought signatures on the message and on each tool call | the same members, with call signatures also retained in the Gemini signature store |
 
-The text and details modes need envelopes; `google_extra_content` also seals its carriers, but can run keyless through the signature store. Records are sealed under the mapping's three-axis scope, so switching between chat backends (or between a chat backend and another upstream) omits foreign records cleanly. When the target is Gemini-compat and a call signature is missing, the proxy consults the signature store and then sends the documented placeholder (`-transcode-gemini-signature-placeholder`), recording the loss. A `llama-server` `deepseek-legacy` reply that repeats its reasoning inside a leading think span has that span stripped with a `chat_think_tag_duplicate` note.
+The text and details modes need envelopes; `google_extra_content` also seals its carriers, but can run keyless through the signature store. Records are sealed under the mapping's three-axis scope, so switching between chat backends (or between a chat backend and another upstream) omits foreign records cleanly. When the target is Gemini-compat and a call signature is missing, the proxy consults the signature store; an assistant message of the current turn whose first call is still unsigned then gets the documented placeholder on that call (`-transcode-gemini-signature-placeholder`), recording the loss. A record that the active mode does not restore is dropped under the default-approved `authenticated_thinking` loss. A `llama-server` `deepseek-legacy` reply that repeats its reasoning inside a leading think span has that span stripped with a `chat_think_tag_duplicate` note.
 
 ### Upstream continuation (-transcode-gemini-auto-continue)
 
