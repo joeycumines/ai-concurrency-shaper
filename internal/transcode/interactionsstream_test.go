@@ -1,8 +1,10 @@
 package transcode
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"reflect"
 	"strings"
 	"testing"
@@ -255,5 +257,42 @@ func TestInteractionsCompletedCheckpointUsage(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestInteractionsTerminalMismatchKeepsContentPrivate proves a terminal that
+// contradicts the stream fails without repeating either step: the failure is
+// logged and sent to the client, and steps are conversation content.
+func TestInteractionsTerminalMismatchKeepsContentPrivate(t *testing.T) {
+	const streamed, final = "private-streamed-text", "private-terminal-text"
+	for _, d := range modelDirections() {
+		if d.upstream.protocol != UpstreamInteractions {
+			continue
+		}
+		t.Run(d.name(), func(t *testing.T) {
+			r := modelReply{Blocks: []modelBlock{{Kind: modelText, Text: streamed}}, Stop: "end"}
+			events := encodeInteractionsStream(r, splitWhole)
+			terminal := encodeInteraction(r, "completed")
+			terminal["steps"] = arr{obj{"type": "model_output", "content": interactionsModelText(final)}}
+			events[len(events)-2] = namedEvent("interaction.completed", obj{"event_type": "interaction.completed", "interaction": terminal})
+			var logged bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logged)
+			defer log.SetOutput(previous)
+			path, request := d.client.request(true)
+			rec, _ := d.envelopeExchange(t, nil, true, path, request, strings.Join(events, ""), nil)
+			if got := d.assemble(rec, true); !got.Failed {
+				t.Fatalf("a contradicting terminal was accepted: %+v", got)
+			}
+			if !strings.Contains(logged.String(), "terminal steps[0] does not match the streamed model_output step") {
+				t.Fatalf("the mismatch was not logged: %s", logged.String())
+			}
+			if strings.Contains(logged.String(), streamed) || strings.Contains(logged.String(), final) {
+				t.Errorf("the log repeats step content: %s", logged.String())
+			}
+			if strings.Contains(rec.Body.String(), final) {
+				t.Errorf("the client error repeats the terminal step: %s", rec.Body)
+			}
+		})
 	}
 }

@@ -12,11 +12,27 @@ import (
 // stop reason; function calls become tool_use blocks. Responses reasoning
 // items cannot cross into Messages and are an approved loss or a rejection
 // per the exchange loss policy.
+// refuseContinuation refuses a carried continuation handle for a client that
+// cannot represent it.
+func refuseContinuation(protocol, token string) error {
+	if token == "" {
+		return nil
+	}
+	return &UnrepresentableError{
+		Protocol: protocol,
+		Path:     "continuation_token",
+		Detail:   "a continuation token cannot be represented in the target dialect",
+	}
+}
+
 func RenderMessagesResponse(
 	response CanonicalResponse,
 	context *ExchangeContext,
 ) ([]byte, ConversionReport, error) {
 	var report ConversionReport
+	if err := refuseContinuation("messages", response.ContinuationToken); err != nil {
+		return nil, report, err
+	}
 	if err := ValidateCanonicalResponse(response); err != nil {
 		return nil, report, err
 	}
@@ -100,7 +116,9 @@ func RenderMessagesResponse(
 	for _, item := range response.Items {
 		switch value := item.(type) {
 		case *CanonicalMessageItem:
-			if value.Phase.Set && !phaseLossRecorded {
+			// An exchange that seals reasoning decided each phase in
+			// sealMessagePhases: carried, or already recorded as lost.
+			if value.Phase.Set && !phaseLossRecorded && !context.sealsReasoning() {
 				phaseLossRecorded = true
 				if err := report.Lose(
 					context.lossPolicy(),
@@ -197,7 +215,7 @@ func RenderMessagesResponse(
 					})
 				}
 			}
-			if token, ok := context.reasoningItemToken(reasoning); ok {
+			if token, ok := context.reasoningItemToken(reasoning, value.PairedItemIDs); ok {
 				empty := ""
 				out.Content = append(out.Content, AnthropicContentBlock{
 					Type: AnthropicContentBlockTypeThinking, Thinking: &empty, Signature: &token,
@@ -227,6 +245,14 @@ func RenderMessagesResponse(
 			)
 		}
 	}
+
+	// Sealed carriers keep the position they arrived at. A carrier's envelope
+	// is authenticated against the visible history that precedes it
+	// (prefix binding), so hoisting it ahead of earlier text would invalidate
+	// its own binding on replay - the Gemini signed-part replay is exactly
+	// that case. Anthropic's preference for thinking first is satisfied by
+	// the upstream's own ordering, never by rewriting the authenticated
+	// position here.
 
 	// stop_reason and stop_sequence are always present on the wire: the
 	// completed response carries the real values (stop_sequence is null

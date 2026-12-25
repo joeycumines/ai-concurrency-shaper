@@ -49,6 +49,10 @@ func RenderInteractionsRequest(request CanonicalRequest, context *ExchangeContex
 		Store:  new(false),
 		Stream: new(request.Stream),
 	}
+	if request.ContinuationToken != "" {
+		// Opaque upstream state, forwarded unchanged as the wire's raw member.
+		out.ContinuationToken = rawJSONString(request.ContinuationToken)
+	}
 	if context != nil && context.UpstreamModel != "" {
 		out.Model = context.UpstreamModel
 	}
@@ -127,6 +131,9 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 	names := map[string]string{}
 	var steps []geminiinteractions.Step
 	for i, turn := range request.Turns {
+		if err := loseTurnPhase(policy, report, turn, fmt.Sprintf("turns[%d]", i)); err != nil {
+			return nil, err
+		}
 		kind := "user_input"
 		switch turn.Role {
 		case CanonicalSystem, CanonicalDeveloper:
@@ -142,6 +149,17 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 			}
 		}
 		before := len(steps)
+		// Signature records are identity-keyed, not position-keyed: a client
+		// decoder may canonicalize the call and its signature carrier in
+		// either order (the batch Interactions decoder emits the carrier
+		// first). A record that finds no step yet is applied once the turn's
+		// steps exist.
+		type stepSignature struct {
+			path             string
+			stepType, stepID string
+			signature        string
+		}
+		var deferred []stepSignature
 		for j, part := range turn.Parts {
 			path := fmt.Sprintf("turns[%d].parts[%d]", i, j)
 			switch p := part.(type) {
@@ -149,6 +167,39 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 				continue // the proxy's own; a real one was refused by validation
 			case CanonicalReasoning:
 				flush()
+				if p.Kind == reasoningInteractionsStepSignature {
+					var record struct {
+						StepType  string `json:"step_type"`
+						StepID    string `json:"step_id"`
+						Signature string `json:"signature"`
+					}
+					if err := json.Unmarshal(p.Data, &record); err != nil {
+						return nil, fmt.Errorf("%s: %w", path, errInvalidReasoning)
+					}
+					matched := false
+					for k := before; k < len(steps); k++ {
+						if steps[k].Type != record.StepType {
+							continue
+						}
+						if steps[k].ID == record.StepID || (steps[k].CallID != "" && steps[k].CallID == record.StepID) {
+							steps[k].Signature = record.Signature
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						deferred = append(deferred, stepSignature{path: path, stepType: record.StepType, stepID: record.StepID, signature: record.Signature})
+					}
+					continue
+				}
+				if _, ok := restoredMessagePhase(p.Data); ok {
+					// A sealed message phase is Responses metadata, never a
+					// thought step.
+					if err := loseRestoredMessagePhase(policy, report, path); err != nil {
+						return nil, err
+					}
+					continue
+				}
 				var step geminiinteractions.Step
 				if err := json.Unmarshal(p.Data, &step); err != nil {
 					return nil, fmt.Errorf("%s: %w", path, errInvalidReasoning)
@@ -184,6 +235,27 @@ func interactionsSteps(request CanonicalRequest, context *ExchangeContext, repor
 			}
 		}
 		flush()
+		for _, sig := range deferred {
+			matched := false
+			for k := before; k < len(steps); k++ {
+				if steps[k].Type != sig.stepType {
+					continue
+				}
+				if steps[k].ID == sig.stepID || (steps[k].CallID != "" && steps[k].CallID == sig.stepID) {
+					steps[k].Signature = sig.signature
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				// The carrier names a step this request does not carry: the
+				// signature cannot be restored, which is observable.
+				if err := report.Lose(policy, FeatureGeminiThoughtSignature, sig.path,
+					"a step signature names a step this request does not carry"); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if len(steps) == before {
 			return nil, fmt.Errorf("turn %d has no content that this upstream can carry", i)
 		}
@@ -228,4 +300,16 @@ func interactionsContent(part CanonicalPart, path string, report *ConversionRepo
 	return geminiinteractions.Content{}, &UnrepresentableError{
 		Protocol: "interactions", Path: path, Detail: fmt.Sprintf("the part %T has no Interactions form", part),
 	}
+}
+
+// rawJSONString encodes an opaque string as a JSON string member value:
+// control characters and quotes use JSON escapes (strconv.Quote would emit Go
+// escapes that are not JSON).
+func rawJSONString(value string) geminiinteractions.Raw {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		// A string always marshals.
+		return nil
+	}
+	return geminiinteractions.Raw(encoded)
 }

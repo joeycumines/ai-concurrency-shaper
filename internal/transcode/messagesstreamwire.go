@@ -24,7 +24,10 @@ func validateAnthropicBlockDelta(
 	var present bool
 	switch delta.Type {
 	case anthropicmessages.StreamDeltaTypeTextDelta:
-		if kind == anthropicmessages.ContentBlockTypeText {
+		switch kind {
+		case anthropicmessages.ContentBlockTypeText,
+			// A compaction block streams its visible content as text deltas.
+			anthropicmessages.ContentBlockTypeCompaction:
 			field, present = "text", delta.Text != nil
 			remaining.Text = nil
 		}
@@ -46,7 +49,8 @@ func validateAnthropicBlockDelta(
 			remaining.Thinking = nil
 		}
 	case anthropicmessages.StreamDeltaTypeSignatureDelta:
-		if kind == anthropicmessages.ContentBlockTypeThinking {
+		if kind == anthropicmessages.ContentBlockTypeThinking ||
+			kind == anthropicmessages.ContentBlockTypeCompaction {
 			field, present = "signature", delta.Signature != nil
 			remaining.Signature = nil
 		}

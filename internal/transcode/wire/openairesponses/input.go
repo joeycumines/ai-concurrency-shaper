@@ -637,6 +637,59 @@ func (r *ReasoningInput) Validate() error {
 	return nil
 }
 
+// CompactionTriggerInput asks the upstream to compact the conversation. The
+// official Codex CLI sends it by default (remote_compaction_v2).
+type CompactionTriggerInput struct {
+	Type string `json:"type"`
+}
+
+func (*CompactionTriggerInput) isInputItem() {}
+
+func (c *CompactionTriggerInput) Validate() error {
+	if c.Type != "compaction_trigger" {
+		return fmt.Errorf("compaction trigger type = %q", c.Type)
+	}
+	return nil
+}
+
+// ConfigurationUpdateInput changes reasoning or text configuration
+// mid-conversation.
+type ConfigurationUpdateInput struct {
+	Type      string          `json:"type"`
+	Reasoning json.RawMessage `json:"reasoning,omitempty"`
+	Text      json.RawMessage `json:"text,omitempty"`
+}
+
+func (*ConfigurationUpdateInput) isInputItem() {}
+
+func (c *ConfigurationUpdateInput) Validate() error {
+	if c.Type != "configuration_update" {
+		return fmt.Errorf("configuration update type = %q", c.Type)
+	}
+	return nil
+}
+
+// CompactionInput is a server-side compaction item in the input list: an
+// opaque sealed payload a previous turn produced. The proxy never interprets
+// it; only the upstream that issued it can.
+type CompactionInput struct {
+	ID               string `json:"id,omitempty"`
+	Type             string `json:"type"`
+	EncryptedContent string `json:"encrypted_content"`
+}
+
+func (*CompactionInput) isInputItem() {}
+
+func (c *CompactionInput) Validate() error {
+	if c.Type != "compaction" {
+		return fmt.Errorf("compaction input type = %q", c.Type)
+	}
+	if c.EncryptedContent == "" {
+		return errors.New("compaction input encrypted_content is empty")
+	}
+	return nil
+}
+
 // ItemReferenceInput is an item_reference input item.
 type ItemReferenceInput struct {
 	Type string `json:"type"`
@@ -651,6 +704,38 @@ func (r *ItemReferenceInput) Validate() error {
 	}
 	if r.ID == "" {
 		return errors.New("item reference id is empty")
+	}
+	return nil
+}
+
+// AdditionalToolsInput carries tool definitions inside the input list, the
+// shape the Responses-Lite surface requires instead of top-level tools. The
+// proxy only renders it: inbound clients cannot send it (there is no decoder
+// case), because the canonical IR has no place for tools that are not the
+// request's tool list.
+type AdditionalToolsInput struct {
+	Type  string `json:"type"`
+	Role  string `json:"role"`
+	ID    string `json:"id,omitempty"`
+	Tools []Tool `json:"tools"`
+}
+
+func (*AdditionalToolsInput) isInputItem() {}
+
+func (i *AdditionalToolsInput) Validate() error {
+	if i.Type != "additional_tools" {
+		return fmt.Errorf("additional tools type = %q", i.Type)
+	}
+	if i.Role != "developer" {
+		return fmt.Errorf("additional tools role = %q", i.Role)
+	}
+	if len(i.Tools) == 0 {
+		return errors.New("additional tools carries no tools")
+	}
+	for index := range i.Tools {
+		if err := i.Tools[index].Validate(); err != nil {
+			return fmt.Errorf("additional tools[%d]: %w", index, err)
+		}
 	}
 	return nil
 }
@@ -736,6 +821,15 @@ func DecodeInputItem(data []byte) (InputItem, error) {
 
 	case "function_call_output":
 		item = &FunctionCallOutputInput{}
+
+	case "compaction":
+		item = &CompactionInput{}
+
+	case "compaction_trigger":
+		item = &CompactionTriggerInput{}
+
+	case "configuration_update":
+		item = &ConfigurationUpdateInput{}
 
 	case "reasoning":
 		item = &ReasoningInput{}

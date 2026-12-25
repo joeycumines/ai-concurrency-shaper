@@ -247,8 +247,8 @@ func TestResponsesToolChoice(t *testing.T) {
 }
 
 func TestResponsesToolValidate(t *testing.T) {
-	// strict is required on the wire per the pinned function-tool contract:
-	// a tool without an explicit strict value is malformed.
+	// strict is optional in the published schema; a tool without it is valid
+	// and the render layer decides how to express the absent strictness.
 	tool := ResponsesTool{
 		Type:       "function",
 		Name:       "f",
@@ -258,8 +258,8 @@ func TestResponsesToolValidate(t *testing.T) {
 	if err := tool.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if err := (ResponsesTool{Type: "function", Name: "f"}).Validate(); err == nil {
-		t.Fatal("expected error for missing strict")
+	if err := (ResponsesTool{Type: "function", Name: "f"}).Validate(); err != nil {
+		t.Fatalf("missing strict rejected: %v", err)
 	}
 	// Non-function (built-in) tool types decode and validate; the
 	// builtin_tools loss/reject decision happens at the transcode boundary.

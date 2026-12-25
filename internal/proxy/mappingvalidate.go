@@ -55,6 +55,20 @@ func (m TranscodeMapping) Validate() error {
 			)
 		}
 	}
+	for key := range m.ConsumedClientQuery {
+		if !validQueryName(key) {
+			return fmt.Errorf(
+				"consumed client query key %q is not a valid query name",
+				key,
+			)
+		}
+		if _, allowed := m.AllowedClientQuery[key]; !allowed {
+			return fmt.Errorf(
+				"consumed client query key %q is not in the allowed client query set: it would never be consumed",
+				key,
+			)
+		}
+	}
 	return nil
 }
 

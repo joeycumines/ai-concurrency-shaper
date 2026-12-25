@@ -21,7 +21,6 @@ func TestContinuityPreservesOpaqueReasoning(t *testing.T) {
 				reply := opaqueReplies(direction.upstream.protocol)[0]
 				mapping := direction.mapping()
 				mapping.ReasoningCodec = testReasoningCodec(t, "key")
-				mapping.ReasoningProvider, mapping.ReasoningAccount = "provider", "account"
 				store := NewContinuityStore(ContinuityConfig{})
 				var requests [][]byte
 				handler := NewTranscodeHandler(HandlerConfig{

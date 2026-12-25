@@ -15,10 +15,10 @@ import (
 	"testing"
 )
 
-// cliDefaultStylePolicy replicates the CLI default loss profile
-// (internal/config defaultTranscodeLosses). The config package imports
-// transcode, so the transcode tests cannot import config; keep in sync with
-// the config-layer test.
+// cliDefaultStylePolicy replicates the subset of the CLI default loss profile
+// (internal/config defaultTranscodeLosses) these tests exercise; the config
+// package imports transcode, so the transcode tests cannot import config. The
+// full default set is pinned by the config-layer tests.
 func cliDefaultStylePolicy() LossPolicy {
 	return LossPolicy{Allowed: map[Feature]struct{}{
 		FeatureReasoningSummary:       {},

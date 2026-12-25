@@ -400,7 +400,7 @@ func TestNativeGeminiViaChatFallsThroughToConversion(t *testing.T) {
 		LossPolicy: transcode.LossPolicy{Allowed: map[transcode.Feature]struct{}{
 			transcode.FeatureMetadata:                          {},
 			transcode.FeatureParallelToolCalls:                 {},
-			transcode.FeatureGeminiClientQuery:                 {},
+			transcode.FeatureClientQuery:                       {},
 			transcode.FeatureGeminiThoughtSignaturePlaceholder: {},
 			transcode.FeatureGeminiGenerationControls:          {},
 			transcode.FeatureGeminiSafetySettings:              {},
@@ -448,7 +448,7 @@ func TestNativeGeminiMultiMappingBothOrders(t *testing.T) {
 			transcode.FeatureToolSchemaStrictness:              {},
 			transcode.FeatureMetadata:                          {},
 			transcode.FeatureParallelToolCalls:                 {},
-			transcode.FeatureGeminiClientQuery:                 {},
+			transcode.FeatureClientQuery:                       {},
 			transcode.FeatureGeminiThoughtSignaturePlaceholder: {},
 			transcode.FeatureGeminiGenerationControls:          {},
 			transcode.FeatureGeminiSafetySettings:              {},

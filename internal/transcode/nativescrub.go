@@ -5,42 +5,96 @@ import (
 	"encoding/json"
 )
 
+// Native scrub kinds for the native_scrubbed metric.
+const (
+	NativeScrubV2                 = "v2"
+	NativeScrubReference          = "reference"
+	NativeScrubUnsupportedVersion = "unsupported_version"
+	NativeScrubMalformed          = "malformed"
+	NativeScrubSynthetic          = "synthetic"
+)
+
 // ScrubNativeReasoning removes the reasoning this proxy owns from a native
 // request: thinking it synthesized and envelopes it sealed. A conversation that
 // moves from a converted model to a natively served one replays them, and the
 // upstream refuses a signature it did not issue. An item that is only reasoning
 // is removed, with the message it leaves empty; a part that is the client's own
 // content loses the signature alone. Every other byte is kept, and a document of
-// another shape is returned unchanged for the upstream to judge.
-func ScrubNativeReasoning(protocol NativeProtocol, body []byte) []byte {
+// another shape is returned unchanged for the upstream to judge. onScrub, when
+// non-nil, is called once per removed value with its kind.
+func ScrubNativeReasoning(protocol NativeProtocol, body []byte, onScrub func(kind string)) []byte {
 	if !bytes.Contains(body, []byte(SyntheticThinkingSignature)) &&
-		!bytes.Contains(body, []byte(reasoningEnvelopePrefix)) && !bytes.Contains(body, []byte(`\u`)) {
+		!bytes.Contains(body, []byte(EnvelopeEncodedFamily)) &&
+		!bytes.Contains(body, []byte(`\u`)) {
 		return body
+	}
+	report := func(kind string) {
+		if onScrub != nil {
+			onScrub(kind)
+		}
 	}
 	switch protocol {
 	case NativeMessages:
+		scrubBlock := func(block []byte) ([]byte, bool) { return scrubMessagesReasoning(block, report) }
 		return editMember(body, "messages", func(message []byte) ([]byte, bool) {
 			return editNested(message, "content", func(block []byte) ([]byte, bool) {
-				kind := stringMember(block, "type")
-				thinking := kind == string(AnthropicContentBlockTypeThinking) || kind == string(AnthropicContentBlockTypeRedactedThinking)
-				return block, !thinking || !ownsSignature(stringMember(block, "signature")) && !ownsSignature(stringMember(block, "data"))
+				switch stringMember(block, "type") {
+				case string(AnthropicContentBlockTypeToolResult), string(AnthropicContentBlockTypeMCPToolResult):
+					// The result answers a call, so it stays even when nothing
+					// is left in it: a result without content is an empty one.
+					scrubbed, keep := editNested(block, "content", scrubBlock)
+					if !keep {
+						scrubbed, _ = dropMember(scrubbed, "content")
+					}
+					return scrubbed, true
+				}
+				return scrubBlock(block)
 			})
 		})
 	case NativeResponses:
 		return editMember(body, "input", func(item []byte) ([]byte, bool) {
-			return item, !ownsSignature(stringMember(item, "encrypted_content"))
+			scrubKind, owned := ownedSignatureKind(stringMember(item, "encrypted_content"))
+			if !owned {
+				return item, true
+			}
+			report(scrubKind)
+			// A message, call or call output is the client's own conversation and
+			// loses the member alone; any other item is only the opaque state.
+			_, message := jsonMember(item, "role")
+			_, call := jsonMember(item, "call_id")
+			if message || call {
+				item, _ = dropMember(item, "encrypted_content")
+				return item, true
+			}
+			return item, false
 		})
 	case NativeInteractions:
-		return editMember(body, "input", func(step []byte) ([]byte, bool) {
-			return step, stringMember(step, "type") != "thought" || !ownsSignature(stringMember(step, "signature"))
-		})
+		// Both flat input[] steps and the steps nested in a multi-turn
+		// entry's content[] are scrubbed. A thought step with an owned
+		// signature is dropped whole; every other step keeps its identity and
+		// loses only the signature member.
+		var scrubStep func([]byte) ([]byte, bool)
+		scrubStep = func(step []byte) ([]byte, bool) {
+			if stringMember(step, "type") == "thought" {
+				if scrubKind, owned := ownedSignatureKind(stringMember(step, "signature")); owned {
+					report(scrubKind)
+					return step, false
+				}
+			} else if scrubKind, owned := ownedSignatureKind(stringMember(step, "signature")); owned {
+				report(scrubKind)
+				step, _ = dropMember(step, "signature")
+			}
+			return editNested(step, "content", scrubStep)
+		}
+		return editMember(body, "input", scrubStep)
 	case NativeGemini:
 		return editMember(body, "contents", func(content []byte) ([]byte, bool) {
 			return editNested(content, "parts", func(part []byte) ([]byte, bool) {
 				rest := part
 				for _, name := range []string{"thoughtSignature", "thought_signature"} { // the API reads both
-					if ownsSignature(stringMember(rest, name)) {
-						rest = dropMember(rest, name)
+					if scrubKind, owned := ownedSignatureKind(stringMember(rest, name)); owned {
+						report(scrubKind)
+						rest, _ = dropMember(rest, name)
 					}
 				}
 				if len(rest) == len(part) {
@@ -50,15 +104,72 @@ func ScrubNativeReasoning(protocol NativeProtocol, body []byte) []byte {
 				if json.Unmarshal(rest, &members) != nil {
 					return rest, true
 				}
-				return rest, len(members) > 0 && string(members["thought"]) != "true"
+				if len(members) == 0 || string(members["thought"]) == "true" {
+					return rest, false
+				}
+				// A proxy-emitted empty-text carrier carries nothing the
+				// client wrote: drop it rather than replay a hollow part.
+				if text, ok := members["text"]; ok && string(text) == `""` {
+					if len(members) == 1 ||
+						(len(members) == 2 && string(members["thought"]) == "false") {
+						return rest, false
+					}
+				}
+				return rest, true
 			})
 		})
 	}
 	return body
 }
 
-// ownsSignature reports whether an opaque value is one this proxy made.
-func ownsSignature(s string) bool { return s == SyntheticThinkingSignature || isReasoningEnvelope(s) }
+// scrubMessagesReasoning scrubs one Messages content block that is not a
+// container; keep is false when the block was only the proxy's reasoning.
+func scrubMessagesReasoning(block []byte, report func(kind string)) (out []byte, keep bool) {
+	switch stringMember(block, "type") {
+	case string(AnthropicContentBlockTypeThinking), string(AnthropicContentBlockTypeRedactedThinking):
+		for _, name := range []string{"signature", "data"} {
+			if scrubKind, owned := ownedSignatureKind(stringMember(block, name)); owned {
+				report(scrubKind)
+				return block, false
+			}
+		}
+	case string(AnthropicContentBlockTypeCompaction):
+		// The summary stands in for the history it replaced, so the block keeps
+		// it, along with any state of the provider's own, and loses the
+		// proxy-owned values alone.
+		if scrubKind, owned := ownedSignatureKind(stringMember(block, "signature")); owned {
+			report(scrubKind)
+			block, _ = dropMember(block, "signature")
+		}
+		if scrubKind, owned := ownedSignatureKind(stringMember(block, "encrypted_content")); owned {
+			report(scrubKind)
+			block, _ = dropMember(block, "encrypted_content")
+			return block, stringMember(block, "content") != ""
+		}
+	}
+	return block, true
+}
+
+// ownedSignatureKind classifies a value this proxy owns for the scrub metric.
+func ownedSignatureKind(s string) (string, bool) {
+	switch {
+	case s == SyntheticThinkingSignature:
+		return NativeScrubSynthetic, true
+	case isReasoningEnvelope(s):
+		switch ClassifyEnvelope(s, 0) {
+		case EnvelopeCurrent:
+			return NativeScrubV2, true
+		case EnvelopeReference:
+			return NativeScrubReference, true
+		case EnvelopeUnsupportedVersion:
+			return NativeScrubUnsupportedVersion, true
+		default:
+			return NativeScrubMalformed, true
+		}
+	default:
+		return "", false
+	}
+}
 
 // editMember maps the elements of an array member of a document.
 func editMember(body []byte, key string, each func([]byte) ([]byte, bool)) []byte {
@@ -87,18 +198,37 @@ func editNested(element []byte, key string, each func([]byte) ([]byte, bool)) ([
 	return member.splice(element, out), !empty
 }
 
+// DropNativeMembers removes every top-level member with one of the names,
+// preserving all other bytes, and returns the names that were actually
+// present so the caller reports only real drops. It is the documented
+// subscription-request scrub applied to native paths the upstream serves
+// directly.
+func DropNativeMembers(body []byte, names ...string) ([]byte, []string) {
+	var dropped []string
+	for _, name := range names {
+		var removed bool
+		body, removed = dropMember(body, name)
+		if removed {
+			dropped = append(dropped, name)
+		}
+	}
+	return body, dropped
+}
+
 // dropMember removes EVERY member of an object with the given name,
 // with one separator each. Every occurrence goes: jsonMember resolves
 // last-wins, so dropping only the first duplicate would leave the
 // effective (last) member spliced in under a loss line claiming it was
 // removed. Dropping all occurrences keeps the splice honest under both
 // the first-wins and last-wins readings.
-func dropMember(object []byte, key string) []byte {
+func dropMember(object []byte, key string) ([]byte, bool) {
+	removed := false
 	for {
 		next, ok := dropMemberOnce(object, key)
 		if !ok {
-			return object
+			return object, removed
 		}
+		removed = true
 		object = next
 	}
 }

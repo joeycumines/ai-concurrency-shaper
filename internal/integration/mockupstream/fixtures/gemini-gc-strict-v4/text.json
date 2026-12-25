@@ -1,0 +1,25 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "text": {{TEXT}}
+          }
+        ]
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": {{PROMPT_TOKEN_COUNT}},
+    "cachedContentTokenCount": {{CACHED_CONTENT_TOKEN_COUNT}},
+    "candidatesTokenCount": {{CANDIDATES_TOKEN_COUNT}},
+    "thoughtsTokenCount": {{THOUGHTS_TOKEN_COUNT}},
+    "totalTokenCount": {{TOTAL_TOKEN_COUNT}}
+  },
+  "modelVersion": {{MODEL}},
+  "responseId": {{ID}}
+}

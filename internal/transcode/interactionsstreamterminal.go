@@ -70,7 +70,24 @@ func (s *interactionsUpstreamState) complete(v geminiinteractions.Interaction) (
 	if status == CanonicalResponseIncomplete {
 		s.items.finishReason = "MAX_TOKENS"
 	}
+	token, err := interactionsContinuation(v)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		if err := s.items.continuation.offer(token); err != nil {
+			return nil, err
+		}
+		s.items.continuation.reason = "CONTINUATION"
+		s.items.finishReason = "CONTINUATION"
+	}
+	if s.items.continuation != nil {
+		s.items.continuation.ready = true
+	}
 	s.items.heldTerminal = s.items.closeAllAndHold()
+	if s.items.continuation.hopPending() {
+		return events, nil
+	}
 	terminal, _ := s.items.releaseTerminal()
 	return append(events, terminal...), nil
 }
@@ -78,12 +95,15 @@ func (s *interactionsUpstreamState) complete(v geminiinteractions.Interaction) (
 // reconcile verifies a provided terminal snapshot against the output already
 // delivered. Input echoes and provider tools have their ordinary dispositions;
 // they do not shift the output prefix. Complete new tail steps can still be
-// delivered in order, but earlier content cannot be changed or removed.
+// delivered in order, but earlier content cannot be changed or removed. A
+// provider step that differs from the one sealed, or whose place has passed, is
+// lost by name.
 func (s *interactionsUpstreamState) reconcile(steps []geminiinteractions.Step) ([]ResponsesSSEEvent, error) {
 	if steps == nil {
 		return nil, nil // lifecycle resources may omit the steps entirely
 	}
 	observed, matched := len(s.steps), 0
+	providers, provider := s.providerSteps, 0
 	var events []ResponsesSSEEvent
 	for i, step := range steps {
 		switch step.Type {
@@ -91,6 +111,18 @@ func (s *interactionsUpstreamState) reconcile(steps []geminiinteractions.Step) (
 			continue
 		case "model_output", "thought", "function_call":
 		default:
+			if provider < len(providers) {
+				same, err := sameProviderStep(providers[provider], step.Raw)
+				if err != nil {
+					return nil, err
+				}
+				provider++
+				if same {
+					continue
+				}
+			} else if matched == observed {
+				break // a new tail step
+			}
 			if err := s.loseProviderStep(i); err != nil {
 				return nil, err
 			}
@@ -129,6 +161,18 @@ func (s *interactionsUpstreamState) reconcile(steps []geminiinteractions.Step) (
 	return events, nil
 }
 
+// sameProviderStep reports whether a terminal provider step is the one sealed.
+func sameProviderStep(sealed, terminal json.RawMessage) (bool, error) {
+	if sealed == nil {
+		return false, nil
+	}
+	same, err := equalJSONDocuments(sealed, terminal)
+	if err != nil {
+		return false, interactionsWireError(err)
+	}
+	return same, nil
+}
+
 func (s *interactionsUpstreamState) matchStep(observed, terminal geminiinteractions.Step, index int) error {
 	path := fmt.Sprintf("steps[%d]", index)
 	if terminal.Type == "model_output" {
@@ -140,7 +184,7 @@ func (s *interactionsUpstreamState) matchStep(observed, terminal geminiinteracti
 			return &UnrepresentableError{Protocol: string(UpstreamInteractions), Path: path,
 				Detail: "only text output can be represented for this client"}
 		}
-		if err := interactionsAnnotations(terminal.Content, path, s.items.ctx, &s.items.report); err != nil {
+		if err := interactionsContentLosses(terminal.Content, path, s.items.ctx, &s.items.report); err != nil {
 			return err
 		}
 		terminal.Content = []geminiinteractions.Content{{Type: "text", Text: &text}}
@@ -161,6 +205,7 @@ func (s *interactionsUpstreamState) matchStep(observed, terminal geminiinteracti
 		return interactionsWireError(err)
 	}
 	if !equal {
+		// The steps are conversation content, and this error reaches the log.
 		return interactionsWireError(fmt.Errorf("terminal %s does not match the streamed %s step", path, observed.Type))
 	}
 	return nil

@@ -126,6 +126,12 @@ type Tool struct {
 	// server-side tool search, which no transcoded target has, so the tool is
 	// rendered eagerly and the decode path records one deduped note.
 	DeferLoading *bool `json:"defer_loading,omitempty"`
+
+	// EagerInputStreaming is the Anthropic fine-grained tool streaming hint
+	// real SDKs set on tool definitions. No transcoded target streams tool
+	// inputs, so the decode path records one deduped note when it asks for
+	// eager streaming.
+	EagerInputStreaming *bool `json:"eager_input_streaming,omitempty"`
 }
 
 // IsClientFunction recognizes the official optional "custom" discriminator
@@ -155,22 +161,24 @@ func (t *Tool) UnmarshalJSON(data []byte) error {
 	}
 	if (Tool{Type: typeName}).IsClientFunction() {
 		var function struct {
-			Type         *string         `json:"type"`
-			Name         string          `json:"name"`
-			Description  *string         `json:"description,omitempty"`
-			InputSchema  json.RawMessage `json:"input_schema,omitempty"`
-			CacheControl any             `json:"cache_control,omitempty"`
-			DeferLoading *bool           `json:"defer_loading,omitempty"`
+			Type                *string         `json:"type"`
+			Name                string          `json:"name"`
+			Description         *string         `json:"description,omitempty"`
+			InputSchema         json.RawMessage `json:"input_schema,omitempty"`
+			CacheControl        any             `json:"cache_control,omitempty"`
+			DeferLoading        *bool           `json:"defer_loading,omitempty"`
+			EagerInputStreaming *bool           `json:"eager_input_streaming,omitempty"`
 		}
 		if err := wire.Decode(data, &function); err != nil {
 			return err
 		}
 		*t = Tool{
-			Name:         function.Name,
-			Description:  function.Description,
-			InputSchema:  function.InputSchema,
-			CacheControl: function.CacheControl,
-			DeferLoading: function.DeferLoading,
+			Name:                function.Name,
+			Description:         function.Description,
+			InputSchema:         function.InputSchema,
+			CacheControl:        function.CacheControl,
+			DeferLoading:        function.DeferLoading,
+			EagerInputStreaming: function.EagerInputStreaming,
 		}
 		if function.Type != nil {
 			t.Type = *function.Type
@@ -259,6 +267,9 @@ const (
 	StopReasonToolUse      StopReason = "tool_use"
 	StopReasonPauseTurn    StopReason = "pause_turn"
 	StopReasonRefusal      StopReason = "refusal"
+	// StopReasonCompaction ends a turn whose output is a server-side
+	// compaction block.
+	StopReasonCompaction StopReason = "compaction"
 )
 
 // StopDetails carries the refusal stop details of a response.
@@ -313,6 +324,9 @@ type Response struct {
 	StopSequence *string        `json:"stop_sequence"`
 	Usage        *Usage         `json:"usage,omitempty"`
 	StopDetails  *StopDetails   `json:"stop_details,omitempty"`
+	// InputTransformations is the upstream envelope extension reporting what
+	// it changed about replayed input. It is parsed tolerantly, never refused.
+	InputTransformations json.RawMessage `json:"input_transformations,omitempty"`
 }
 
 // Request is an Anthropic messages API request (the pinned subset the
@@ -336,6 +350,14 @@ type Request struct {
 	// has an equivalent.
 	ContextManagement any `json:"context_management,omitempty"`
 
+	// Safeguards asks the server to run Anthropic's safety classifiers (for
+	// example dangerous tool use) with client-supplied context. The entries
+	// are vendor-owned and opaque: the proxy never interprets them, it only
+	// observes their presence. A Messages-serving upstream receives the
+	// document unchanged; a transcoded target cannot run the classifier and
+	// records an observable loss.
+	Safeguards SafeguardList `json:"safeguards,omitempty"`
+
 	// OutputConfig holds the structured-output format beside controls (effort,
 	// task_budget) no target reproduces, so its members stay apart and each
 	// takes its own decision.
@@ -346,6 +368,47 @@ type Request struct {
 type OutputFormat struct {
 	Type   string          `json:"type"`
 	Schema json.RawMessage `json:"schema"`
+}
+
+// Safeguard is one requested server-side safety check: a vendor-owned object
+// such as {"type":"dangerous_tool_use","classifier_context":{...}}. Its
+// members stay opaque - the proxy never interprets them - but it must be a
+// JSON object: a null entry is malformed wire, not an empty check.
+type Safeguard map[string]any
+
+// SafeguardList is the request's safeguards array. A JSON null is refused
+// rather than read as absence, matching the strict client contract.
+type SafeguardList []Safeguard
+
+// UnmarshalJSON refuses null: an absent field is absence, an explicit null is
+// malformed wire.
+func (l *SafeguardList) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return errors.New("safeguards must be an array, not null")
+	}
+	var list []Safeguard
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	*l = list
+	return nil
+}
+
+// UnmarshalJSON refuses a null or non-object entry while keeping every member
+// opaque, so a new classifier or context member is accepted.
+func (s *Safeguard) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return errors.New("safeguards entries must be objects, not null")
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(data, &entry); err != nil {
+		return err
+	}
+	if entry == nil {
+		return errors.New("safeguards entries must be objects")
+	}
+	*s = entry
+	return nil
 }
 
 // ThinkingConfig is the Anthropic Messages thinking request configuration.
@@ -370,6 +433,15 @@ type ThinkingConfig struct {
 	Type         string  `json:"type"`
 	BudgetTokens *int    `json:"budget_tokens,omitempty"`
 	Display      *string `json:"display,omitempty"`
+	// BlockBinding is the replayed-thinking prefix check control. It is valid
+	// only on the enabled and adaptive arms.
+	BlockBinding *ThinkingBlockBinding `json:"block_binding,omitempty"`
+}
+
+// ThinkingBlockBinding is the block_binding control: what the upstream does
+// with a replayed thinking block whose preceding prefix does not match.
+type ThinkingBlockBinding struct {
+	PrefixMismatchBehavior string `json:"prefix_mismatch_behavior"`
 }
 
 // UnmarshalJSON applies the selected arm's field set before decoding into the
@@ -386,31 +458,34 @@ func (t *ThinkingConfig) UnmarshalJSON(data []byte) error {
 	switch probe.Type {
 	case "enabled":
 		var shadow struct {
-			Type         string  `json:"type"`
-			BudgetTokens *int    `json:"budget_tokens"`
-			Display      *string `json:"display,omitempty"`
+			Type         string                `json:"type"`
+			BudgetTokens *int                  `json:"budget_tokens"`
+			Display      *string               `json:"display,omitempty"`
+			BlockBinding *ThinkingBlockBinding `json:"block_binding,omitempty"`
 		}
 		if err := wire.Decode(data, &shadow); err != nil {
 			return fmt.Errorf("thinking enabled: %w", err)
 		}
-		config = ThinkingConfig{Type: shadow.Type, BudgetTokens: shadow.BudgetTokens, Display: shadow.Display}
+		config = ThinkingConfig{Type: shadow.Type, BudgetTokens: shadow.BudgetTokens, Display: shadow.Display, BlockBinding: shadow.BlockBinding}
 	case "adaptive":
 		var shadow struct {
-			Type    string  `json:"type"`
-			Display *string `json:"display,omitempty"`
+			Type         string                `json:"type"`
+			Display      *string               `json:"display,omitempty"`
+			BlockBinding *ThinkingBlockBinding `json:"block_binding,omitempty"`
 		}
 		if err := wire.Decode(data, &shadow); err != nil {
 			return fmt.Errorf("thinking adaptive: %w", err)
 		}
-		config = ThinkingConfig{Type: shadow.Type, Display: shadow.Display}
+		config = ThinkingConfig{Type: shadow.Type, Display: shadow.Display, BlockBinding: shadow.BlockBinding}
 	case "disabled", "between_tools":
 		var shadow struct {
-			Type string `json:"type"`
+			Type         string                `json:"type"`
+			BlockBinding *ThinkingBlockBinding `json:"block_binding,omitempty"`
 		}
 		if err := wire.Decode(data, &shadow); err != nil {
 			return fmt.Errorf("thinking %s: %w", probe.Type, err)
 		}
-		config.Type = shadow.Type
+		config = ThinkingConfig{Type: shadow.Type, BlockBinding: shadow.BlockBinding}
 	default:
 		return fmt.Errorf("thinking type %q is invalid (want enabled, disabled, between_tools, or adaptive)", probe.Type)
 	}
@@ -437,7 +512,7 @@ func (t ThinkingConfig) Validate() error {
 			return &wire.DecodeError{Kind: wire.DecodeContradictoryUnion, Message: "thinking adaptive cannot carry budget_tokens"}
 		}
 	case "disabled", "between_tools":
-		if t.BudgetTokens != nil || t.Display != nil {
+		if t.BudgetTokens != nil || t.Display != nil || t.BlockBinding != nil {
 			return &wire.DecodeError{Kind: wire.DecodeContradictoryUnion, Message: fmt.Sprintf("thinking %s accepts no other field", t.Type)}
 		}
 	default:
@@ -450,7 +525,23 @@ func (t ThinkingConfig) Validate() error {
 			return fmt.Errorf("thinking display %q is invalid (want summarized, omitted, or updates)", *t.Display)
 		}
 	}
+	if err := ValidateThinkingBlockBinding(t.BlockBinding); err != nil {
+		return err
+	}
 	return nil
+}
+
+// ValidateThinkingBlockBinding checks the block_binding control's closed enum.
+func ValidateThinkingBlockBinding(binding *ThinkingBlockBinding) error {
+	if binding == nil {
+		return nil
+	}
+	switch binding.PrefixMismatchBehavior {
+	case "error", "drop_block":
+		return nil
+	default:
+		return fmt.Errorf("thinking block_binding prefix_mismatch_behavior %q is invalid (want error or drop_block)", binding.PrefixMismatchBehavior)
+	}
 }
 
 func (t ThinkingConfig) MarshalJSON() ([]byte, error) {

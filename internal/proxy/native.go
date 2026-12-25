@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode"
 )
 
@@ -65,9 +66,20 @@ type NativeRoute struct {
 	// logged as one native request loss line.
 	TruncateEnums bool
 
-	// LossPolicy gates the opt-in enum truncation above. It is required
-	// (non-nil Allowed map) whenever TruncateEnums is set, so the gate
-	// can never silently default to deny-all or allow-all by accident.
+	// NormalizeAgentContext opts a native Responses route into rewriting a
+	// call_id-less named function_call_output item (Codex untrusted agent
+	// context, such as a /goal objective) into a standard user message
+	// carrying the <external_NAME>...</external_NAME> markup and the item's
+	// content in place. Every other byte is preserved; the rewrite is
+	// recorded as one native request Note line per affected exchange. Off
+	// by default: the native contract stays byte-identical and the
+	// upstream's own verdict is authoritative.
+	NormalizeAgentContext bool
+
+	// LossPolicy gates the opt-in enum truncation above and native
+	// compatibility rewrites (the subscription search cache-control scrub);
+	// it is required (non-nil Allowed map) whenever TruncateEnums is set, so
+	// the gate can never silently default to deny-all or allow-all by accident.
 	LossPolicy transcode.LossPolicy
 }
 
@@ -240,6 +252,17 @@ const (
 	// caller must stop.
 	nativeError
 )
+
+// subscriptionSearchPath reports whether a native exchange targets the ChatGPT
+// subscription search endpoint, whose backend rejects the Responses-only cache
+// controls a Codex client attaches to its shared request builder.
+func subscriptionSearchPath(policy *auth.AuthPolicy, path string) bool {
+	if policy == nil || !strings.HasSuffix(path, "/alpha/search") {
+		return false
+	}
+	_, ok := policy.Secret.(*auth.ChatGPTSource)
+	return ok
+}
 
 // nativeRouteAction validates a natively served request and rewrites its
 // model identifier from surrogate to wire. An unknown Via dialect is a
@@ -419,10 +442,32 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusInternalServerError, "natively served request: internal error")
 		return r, nativeError
 	}
-	out = transcode.ScrubNativeReasoning(nr.Protocol, out)
-	var enumReport transcode.ConversionReport
+	var nativeReport transcode.ConversionReport
+	if subscriptionSearchPath(p.authPolicy, nr.RouteKey.Path) {
+		// The subscription search backend rejects the Responses-only cache
+		// controls a Codex client attaches to its shared request builder.
+		// Only a member actually present is dropped and recorded, under the
+		// default-approved responses_controls loss so the rewrite is
+		// observable and a strict/denied policy refuses it locally.
+		var dropped []string
+		out, dropped = transcode.DropNativeMembers(out, "prompt_cache_key", "prompt_cache_retention")
+		for _, member := range dropped {
+			if err := nativeReport.Lose(nr.LossPolicy, transcode.FeatureResponsesControls, member,
+				"the subscription search backend rejects the Responses-only cache control"); err != nil {
+				writeNativeDialectError(w, r, nr.Protocol, http.StatusBadRequest,
+					transcode.BoundErrorMessage("natively served request: "+err.Error(), limits.ErrorMessageBytes))
+				return r, nativeError
+			}
+		}
+	}
+	if nr.NormalizeAgentContext && nr.Protocol == transcode.NativeResponses {
+		// The Note path is deliberately before reasoning scrubbing so its
+		// request item index names the client's input item.
+		out = transcode.NormalizeNativeResponsesAgentContext(out, &nativeReport)
+	}
+	out = transcode.ScrubNativeReasoning(nr.Protocol, out, p.m.IncNativeScrubbed)
 	if nr.TruncateEnums {
-		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, out, &enumReport)
+		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, out, &nativeReport)
 		if refused {
 			return r, nativeError
 		}
@@ -432,12 +477,10 @@ func (p *Proxy) nativeRouteAction(w http.ResponseWriter, r *http.Request, nr *Na
 		writeNativeDialectError(w, r, nr.Protocol, http.StatusRequestEntityTooLarge, "request body too large")
 		return r, nativeError
 	}
-	// The approved-loss lines are logged only once the exchange is
-	// actually admitted to forwarding: the size gate above can still
-	// refuse it.
-	if nr.TruncateEnums {
-		transcode.LogNativeConversionReport(enumReport, r)
-	}
+	// The approved-loss and Note lines are logged only once the exchange
+	// is actually admitted to forwarding: the size gate above can still
+	// refuse it. An empty report logs nothing.
+	transcode.LogNativeConversionReport(nativeReport, r)
 
 	rewritten := *r
 	rewritten.Body = io.NopCloser(bytes.NewReader(out))
@@ -574,7 +617,7 @@ func (p *Proxy) nativeGeminiServe(
 		}
 		finalBody = rewritten
 	}
-	finalBody = transcode.ScrubNativeReasoning(nr.Protocol, finalBody)
+	finalBody = transcode.ScrubNativeReasoning(nr.Protocol, finalBody, p.m.IncNativeScrubbed)
 	var enumReport transcode.ConversionReport
 	if nr.TruncateEnums {
 		truncated, refused := truncateNativeEnumsOrRefuse(w, r, nr, limits, finalBody, &enumReport)

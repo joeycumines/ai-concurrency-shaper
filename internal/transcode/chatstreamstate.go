@@ -43,16 +43,40 @@ type chatResponsesStreamState struct {
 	started   bool
 	sawFinish bool
 
-	// chunkID and chunkModel pin the chunk identity from the first chunk;
-	// later chunks with a different id or model are an upstream protocol
-	// error.
-	chunkID    string
-	chunkModel string
+	// chunkID and chunkModel pin the chunk identity from the first chunk that
+	// carries it; later chunks with a different id or model are an upstream
+	// protocol error, while an omitted identity is absorbed (see
+	// pinChunkIdentity). chunkIdentityNoted gates the one Note per stream
+	// for an upstream that omits it.
+	chunkID            string
+	chunkModel         string
+	chunkIdentityNoted bool
 
 	// finishReason is recorded when the finish chunk arrives; the terminal
 	// envelope is built lazily at release so the optional usage tail is
 	// reflected in its usage.
 	finishReason string
+
+	// thinkProbe holds undecided leading content while a duplicated think
+	// span may still be forming; thinkDecided ends the probe, thinkDuplicate
+	// records that the span was stripped, and reasoningSeen is the reasoning
+	// text streamed so far, kept only while the probe or a text replay mode
+	// needs it. reasoningOverflow records that it outgrew its bound and was
+	// released.
+	thinkProbe        strings.Builder
+	thinkDecided      bool
+	thinkDuplicate    bool
+	reasoningSeen     strings.Builder
+	reasoningOverflow bool
+	// reasoningSourceField is the provider member the reasoning came from.
+	reasoningSourceField string
+	// details merges the streamed reasoning_details fragments.
+	details chatReasoningDetails
+	// extraMessage is the message-level Google thought signature.
+	extraMessage string
+	// lateReplayLost gates the loss of replay data that follows the terminal
+	// to once per stream.
+	lateReplayLost bool
 
 	items        []openResponsesItem
 	itemIndex    int64
@@ -101,8 +125,10 @@ type chatResponsesStreamState struct {
 	reasoningReportRecorded bool
 
 	// legacyFunctionCallNoted gates the legacy function_call synthesis note
-	// to exactly once per stream.
+	// to exactly once per stream, and legacyCallID caches the normalized id
+	// so every fragment of the call carries the same one.
 	legacyFunctionCallNoted bool
+	legacyCallID            string
 
 	// totalAccumulated bounds the exchange-wide sum of accumulated semantic
 	// bytes.

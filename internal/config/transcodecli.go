@@ -493,6 +493,30 @@ func validClientQueryName(name string) error {
 	return nil
 }
 
+// parseConsumedQuery parses the consume list: positive names only. A consumed
+// parameter is an explicit operator choice, so the `!name` negation spelling
+// (which belongs to -transcode-allow-client-query) is a mistake here.
+func parseConsumedQuery(values []string) (map[string]struct{}, error) {
+	out := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		for _, name := range strings.FieldsFunc(value, func(r rune) bool {
+			return r == ',' || r == ' '
+		}) {
+			if strings.HasPrefix(name, "!") {
+				return nil, fmt.Errorf(
+					"invalid -transcode-consume-client-query %q: consumption is explicit; the !name negation belongs to -transcode-allow-client-query",
+					name,
+				)
+			}
+			if err := validClientQueryName(name); err != nil {
+				return nil, err
+			}
+			out[name] = struct{}{}
+		}
+	}
+	return out, nil
+}
+
 func parseClientQuery(
 	values []string,
 ) (map[string]struct{}, map[string]struct{}, error) {
@@ -512,6 +536,7 @@ var defaultTranscodeChatCapabilities = transcode.ChatCapabilities{
 	Float64Bounds:             true,
 	DeveloperRole:             false,
 	ImageInput:                true,
+	ToolResultImages:          true,
 	ParallelToolCalls:         true,
 	ReasoningEffort:           false,
 	ProviderReasoningText:     false,
@@ -534,11 +559,22 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	transcode.FeaturePreviousResponseID:    {},
 	transcode.FeatureReasoningSummary:      {},
 	transcode.FeatureAuthenticatedThinking: {},
-	transcode.FeatureMidConversationSystem: {},
-	transcode.FeatureMultipleSystemTurns:   {},
-	transcode.FeatureResponsesControls:     {},
-	transcode.FeatureAnthropicControls:     {},
-	transcode.FeatureRequestCitations:      {},
+	// A reasoning envelope sealed for another caller is dropped by default so
+	// a zero-config deployment keeps working; deny it for fail-closed
+	// cross-tenant rejection. An unknown envelope version stays strict.
+	transcode.FeatureReasoningPrincipalMismatch:   {},
+	transcode.FeatureResponsesCompactionTrigger:   {},
+	transcode.FeatureResponsesConfigurationUpdate: {},
+	// The subscription backend rejects sampling and limit controls on its
+	// stateless streaming surface; dropping them observably keeps every
+	// converted dialect working. Deny with
+	// -transcode-allow-loss '!subscription_request_controls'.
+	transcode.FeatureSubscriptionRequestControls: {},
+	transcode.FeatureMidConversationSystem:       {},
+	transcode.FeatureMultipleSystemTurns:         {},
+	transcode.FeatureResponsesControls:           {},
+	transcode.FeatureAnthropicControls:           {},
+	transcode.FeatureRequestCitations:            {},
 	// Mid-conversation tool changes are ordinary claude-cli 2.x agentic
 	// traffic (tool_addition / tool_removal inside a role:"system" message
 	// under the inline-tools beta). A chat target cannot reproduce availability
@@ -570,7 +606,7 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	transcode.FeatureGeminiRequestControls:             {},
 	transcode.FeatureGeminiThoughtSignature:            {},
 	transcode.FeatureGeminiPartMetadata:                {},
-	transcode.FeatureGeminiClientQuery:                 {},
+	transcode.FeatureClientQuery:                       {},
 	transcode.FeatureGeminiThoughtSignaturePlaceholder: {},
 	transcode.FeatureNamespaceReplayUndeclared:         {},
 	transcode.FeatureGeminiSafetyMetadata:              {},
@@ -669,14 +705,16 @@ type geminiPresetFlags struct {
 }
 
 type transcodeCLIOptions struct {
-	geminiPresets       geminiPresetFlags
-	nativeTruncateEnums bool
-	lossPolicy          transcode.LossPolicy
-	negatedLosses       map[transcode.Feature]struct{}
-	capabilities        transcode.ChatCapabilities
-	negatedCapabilities map[string]struct{}
-	clientQuery         map[string]struct{}
-	negatedQuery        map[string]struct{}
-	strictDefaults      bool
-	responsesMessages   bool
+	geminiPresets               geminiPresetFlags
+	nativeTruncateEnums         bool
+	nativeNormalizeAgentContext bool
+	lossPolicy                  transcode.LossPolicy
+	negatedLosses               map[transcode.Feature]struct{}
+	capabilities                transcode.ChatCapabilities
+	negatedCapabilities         map[string]struct{}
+	clientQuery                 map[string]struct{}
+	negatedQuery                map[string]struct{}
+	consumedQuery               map[string]struct{}
+	strictDefaults              bool
+	responsesMessages           bool
 }

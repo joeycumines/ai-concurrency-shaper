@@ -19,6 +19,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -138,22 +139,14 @@ func buildProvider(p *config.Provider) (*proxy.Proxy, *metrics.Collector, *journ
 		return nil, nil, nil, fmt.Errorf("proxy config: %w", err)
 	}
 	transport := &http.Transport{
+		ForceAttemptHTTP2:   p.ChatGPTProfile != "",
 		MaxIdleConns:        200,
 		MaxIdleConnsPerHost: p.MaxIdleConnsPerHost(),
 		IdleConnTimeout:     120 * time.Second,
 		DisableKeepAlives:   p.DisableKeepAlives,
 		TLSClientConfig:     tlsCfg,
 	}
-	if d := p.RCDialer(); d != nil {
-		// Dial upstream connections through the RemoteControl.NetConn stream.
-		transport.DialContext = d.DialContext
-		if d.RemoteTerminate() {
-			// TLS is terminated at the RC server: the returned connection
-			// already carries the decrypted stream, so the transport must not
-			// perform its own TLS handshake over it.
-			transport.DialTLSContext = d.DialContext
-		}
-	}
+	p.ConfigureUpstreamDial(transport)
 
 	opts := []proxy.Option{
 		proxy.WithUpstream(p.UpstreamURL()),
@@ -177,6 +170,7 @@ func buildProvider(p *config.Provider) (*proxy.Proxy, *metrics.Collector, *journ
 		proxy.WithAdaptiveHeadroomWindow(p.AdaptiveHeadroomWindow),
 		proxy.WithLimitAll(p.LimitAll),
 		proxy.WithAuthPolicy(p.AuthPolicy()),
+		proxy.WithPrincipalResolver(p.PrincipalResolver()),
 		proxy.WithTransport(transport),
 		proxy.WithJournal(j),
 		proxy.WithBreaker(p.Breaker()),
@@ -188,6 +182,7 @@ func buildProvider(p *config.Provider) (*proxy.Proxy, *metrics.Collector, *journ
 		opts = append(opts, proxy.WithNativeRoutes(nr))
 	}
 	opts = append(opts, proxy.WithOpencodePreset(p.OpencodePreset()))
+	opts = append(opts, proxy.WithNativeAnthropicBetas(nativeAnthropicBetas(p)))
 	if catalog, ok := p.ModelCatalog(); ok {
 		opts = append(opts, proxy.WithModelCatalog(catalog))
 	}
@@ -197,6 +192,17 @@ func buildProvider(p *config.Provider) (*proxy.Proxy, *metrics.Collector, *journ
 		return nil, nil, nil, fmt.Errorf("proxy config: %w", err)
 	}
 	return prx, met, j, nil
+}
+
+// nativeAnthropicBetas names the Anthropic-Beta members a natively served
+// Messages exchange on this provider requires. Authentication strips the
+// client's own beta header, so a configured thinking block_binding would be
+// unusable on a native Messages route without re-stating its beta.
+func nativeAnthropicBetas(p *config.Provider) []string {
+	if p.TranscodeAnthropicBlockBinding == "" || p.TranscodeAnthropicBlockBinding == "off" {
+		return nil
+	}
+	return []string{transcode.ThinkingBindingBeta}
 }
 
 // logProviderConfig prints the resolved startup configuration for one provider.
@@ -256,6 +262,9 @@ func logProviderConfig(pr *config.Provider) {
 		// classifier from reading these as actionable prose (same discipline
 		// as failure-hold above). Only references are logged - never values.
 		source := pr.AuthSource
+		if pr.ChatGPTProfile != "" {
+			source = "chatgpt:" + pr.ChatGPTProfile
+		}
 		if source == "" {
 			source = "none"
 		}
@@ -369,6 +378,12 @@ func run() error {
 		fmt.Println(buildVersion())
 		return nil
 	}
+	loginCtx, stopLogin := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	loginHandled, loginErr := cfg.LoginChatGPT(loginCtx, os.Stdout)
+	stopLogin()
+	if loginHandled {
+		return loginErr
+	}
 
 	// In TUI mode, capture output of the global stdlib logger and slog.Default()
 	// into an on-screen bounded buffer instead of letting it degrade the terminal
@@ -401,6 +416,9 @@ func run() error {
 	if err := cfg.ResolveAndValidate(); err != nil {
 		return err
 	}
+	// Releases the reference-store pools, principal resolvers, and keyring
+	// state once the servers have stopped.
+	defer cfg.Close()
 
 	// Embedded RC server and RC dialer lifecycle: close the dialers and stop
 	// the server after the HTTP servers shut down (runServerLifecycle below).
@@ -553,6 +571,17 @@ func run() error {
 		return fmt.Errorf("bind %s: %w", cfg.Server.Bind, err)
 	}
 	defer ln.Close()
+	inboundTLS, err := cfg.Server.InboundTLSConfig()
+	if err != nil {
+		return err
+	}
+	if inboundTLS != nil {
+		ln = tls.NewListener(ln, inboundTLS)
+		log.Printf(
+			"inbound-tls: TLS enabled (client certificates required: %v)",
+			inboundTLS.ClientAuth == tls.RequireAndVerifyClientCert,
+		)
+	}
 	log.Printf("listening on %s", ln.Addr().String())
 
 	// Opt-in Prometheus endpoint on a DEDICATED listener: it never shares the
@@ -596,16 +625,27 @@ func run() error {
 			// contiguous block across all providers, as the text format's
 			// grouping rule requires. A scrape that walked away cannot be
 			// written to anyway, so the error is deliberately discarded.
-			_ = metrics.WritePrometheusFleet(w, snaps)
+			_ = metrics.WritePrometheusFleetWithServer(w, cfg.ServerCollector(), snaps)
 		})
 		metricsSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 		log.Printf("metrics endpoint listening on %s/metrics", metricsLn.Addr().String())
 	}
 
-	srv := &http.Server{Handler: h}
+	// The deadline covers only the TLS handshake and the request headers, so a
+	// client that connects and then stalls cannot pin a connection. Bodies and
+	// responses stay unbounded: a model stream may legitimately run for hours.
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: time.Minute}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Joined before cfg.Close, so a reload never races the teardown of the
+	// state it publishes.
+	waitReloads := startEnvelopeReloads(ctx, cfg)
+	defer func() {
+		stop()
+		waitReloads()
+	}()
 
 	var tuiProgram *tea.Program
 	tuiDone := make(chan struct{})
@@ -652,6 +692,7 @@ func run() error {
 					for _, mc := range mets {
 						mc.Reset()
 					}
+					cfg.ServerCollector().Reset()
 				case <-ticker.C:
 					// Snapshot every provider's collector and merge that
 					// provider's breaker stats (as before) before sending.
@@ -669,8 +710,13 @@ func run() error {
 								NextRetry:           s.NextRetry,
 							}
 						}
+						update := tui.ProviderUpdate{Index: i, Snapshot: snap}
+						if i == 0 {
+							serverSnap := cfg.ServerCollector().Snapshot()
+							update.Server = &serverSnap
+						}
 						select {
-						case updCh <- tui.ProviderUpdate{Index: i, Snapshot: snap}:
+						case updCh <- update:
 						case <-ctx.Done():
 							return
 						}

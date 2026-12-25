@@ -628,6 +628,18 @@ func chatMessageToCanonicalParts(
 			)
 		}
 		if reasoningText != "" {
+			if stripped, ok := stripDuplicatedThinkFromParts(parts, reasoningText); ok {
+				parts = stripped
+				if err := report.Note(
+					FeatureProviderReasoningText,
+					"choices[].message.content",
+					"chat_think_tag_duplicate: a leading think span duplicated the reasoning field and was stripped",
+				); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+		if reasoningText != "" {
 			if capabilities.ProviderReasoningThinking {
 				// The provider_reasoning_thinking capability maps provider
 				// plaintext reasoning to a NATIVE thinking part carrying the

@@ -229,6 +229,14 @@ type namespaceReplayResolve struct {
 	tools  []CanonicalTool
 	policy LossPolicy
 	report *ConversionReport
+	// chatReplayMode is the active chat reasoning replay mode ("" for off).
+	chatReplayMode string
+	// signatureStore and its scope back the Gemini-compat call-signature
+	// fallback, and signaturePlaceholder is the literal sent when neither a
+	// restored record nor the store has one.
+	signatureStore       *GeminiSignatureStore
+	signatureScope       string
+	signaturePlaceholder string
 }
 
 // newNamespaceReplayResolve builds the per-exchange resolver. report is the

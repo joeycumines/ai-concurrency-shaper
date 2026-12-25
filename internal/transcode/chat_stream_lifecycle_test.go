@@ -378,6 +378,97 @@ func TestChatStreamCreatedAtConsistent(t *testing.T) {
 	}
 }
 
+// TestChatStreamAbsorbsMissingIdentity proves an upstream that omits the chunk
+// identity (electronhub's leading chunk is one empty choice with no id, model
+// or created) is absorbed with one Note per stream: identity is pinned from the
+// first chunk that carries it, a later DIFFERENT identity is still an upstream
+// protocol error, and an identified usage tail after an identity-less prefix is
+// not a mismatch.
+func TestChatStreamAbsorbsMissingIdentity(t *testing.T) {
+	identityless := func(delta ChatStreamDelta, finish *string) ChatStreamResponse {
+		return ChatStreamResponse{Choices: []ChatChoice{{Index: 0, Delta: &delta, FinishReason: finish}}}
+	}
+	state := newChatResponsesStreamState(
+		testStreamContext(),
+		StrictLossPolicy(),
+		ChatCapabilities{},
+		"resp_1",
+		"gpt-4.1",
+		1710000000,
+		nil,
+	)
+	if _, err := state.Convert(identityless(ChatStreamDelta{Content: new("")}, nil)); err != nil {
+		t.Fatalf("identity-less leading chunk rejected: %v", err)
+	}
+	if _, err := state.Convert(identityless(ChatStreamDelta{Content: new("hi")}, nil)); err != nil {
+		t.Fatalf("second identity-less chunk rejected: %v", err)
+	}
+	if state.chunkID != "" || state.chunkModel != "" {
+		t.Fatalf("identity pinned from identity-less chunks: %q/%q", state.chunkID, state.chunkModel)
+	}
+
+	// The first identified chunk pins the identity; exactly one Note records
+	// the omission.
+	if _, err := state.Convert(chatChunk(t, ChatStreamDelta{Content: new("!")}, nil)); err != nil {
+		t.Fatalf("identified chunk rejected: %v", err)
+	}
+	if state.chunkID != "chatcmpl-1" || state.chunkModel != "gpt-4.1" {
+		t.Fatalf("identity = %q/%q, want chatcmpl-1/gpt-4.1", state.chunkID, state.chunkModel)
+	}
+	// A later chunk that omits what the stream already pinned is absorbed
+	// without a second Note, and a differing created is ignored: the envelopes
+	// were committed with the first value.
+	late := identityless(ChatStreamDelta{Content: new("?")}, nil)
+	late.Created = 999
+	if _, err := state.Convert(late); err != nil {
+		t.Fatalf("later identity-less chunk rejected: %v", err)
+	}
+	counts := map[Feature]int{}
+	for _, entry := range state.report.Losses {
+		counts[entry.Feature]++
+	}
+	if counts[FeatureChatStreamIdentity] != 1 {
+		t.Errorf("identity note recorded %d times: %+v", counts[FeatureChatStreamIdentity], state.report.Losses)
+	}
+
+	// A real mismatch stays an upstream protocol error.
+	mismatch := chatChunk(t, ChatStreamDelta{Content: new("x")}, nil)
+	mismatch.ID = "chatcmpl-other"
+	if _, err := state.Convert(mismatch); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("chunk id mismatch error = %v, want the identity mismatch", err)
+	}
+
+	// Phase 2 on a fresh stream: an identified usage tail after an
+	// identity-less prefix is not a mismatch (pin-or-compare), and the
+	// terminal is still released.
+	phase2 := newChatResponsesStreamState(
+		testStreamContext(),
+		permissiveLossPolicy(),
+		ChatCapabilities{},
+		"resp_2",
+		"gpt-4.1",
+		1710000000,
+		nil,
+	)
+	if _, err := phase2.Convert(identityless(ChatStreamDelta{Content: new("hi")}, nil)); err != nil {
+		t.Fatalf("identity-less chunk rejected: %v", err)
+	}
+	if _, err := phase2.Convert(identityless(ChatStreamDelta{}, new("stop"))); err != nil {
+		t.Fatalf("finish chunk rejected: %v", err)
+	}
+	tail := ChatStreamResponse{
+		ID:    "chatcmpl-1",
+		Model: "gpt-4.1",
+		Usage: &ChatLLMUsage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2},
+	}
+	if _, err := phase2.Convert(tail); err != nil {
+		t.Fatalf("identified usage tail after identity-less prefix rejected: %v", err)
+	}
+	if _, ok := phase2.releaseTerminal(); !ok {
+		t.Fatal("no held terminal")
+	}
+}
+
 // TestChatStreamOutputItemAddedEmptyArguments proves output_item.added never
 // invents complete arguments ("{}") — the added event carries an empty
 // argument string and the real arguments arrive through deltas and the done

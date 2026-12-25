@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joeycumines/ai-concurrency-shaper/internal/journal"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/queue"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/route"
@@ -35,7 +36,7 @@ import (
 // be refused by the route itself. Comments are enabled and the limiter holds
 // exactly one slot, letting the test commit the streaming representation
 // before admission and then release it into the refusal.
-func committedRefusalMount(t *testing.T) (*Proxy, *multiDialectUpstream, *metrics.Collector) {
+func committedRefusalMount(t *testing.T) (*Proxy, *multiDialectUpstream, *metrics.Collector, *journal.Journal) {
 	t.Helper()
 	upstream := &multiDialectUpstream{}
 	srv := httptest.NewServer(http.HandlerFunc(upstream.handler))
@@ -80,6 +81,7 @@ func committedRefusalMount(t *testing.T) (*Proxy, *multiDialectUpstream, *metric
 		LossPolicy:       lossPolicy}
 
 	met := metrics.NewCollector()
+	j := journal.New(16, 1<<16)
 	pat, err := route.Parse("POST /messages:1")
 	if err != nil {
 		t.Fatalf("parse route pattern: %v", err)
@@ -89,6 +91,7 @@ func committedRefusalMount(t *testing.T) (*Proxy, *multiDialectUpstream, *metric
 		WithMatcher(route.NewMatcher([]route.Pattern{pat})),
 		WithLimiter(queue.NewLimiterWithCooldown(1, 0)),
 		WithMetrics(met),
+		WithJournal(j),
 		WithQueueComments(10*time.Millisecond),
 		WithQueueTimeout(10*time.Second),
 		WithTranscodeMapping(messagesChat, messagesResponses),
@@ -96,7 +99,7 @@ func committedRefusalMount(t *testing.T) (*Proxy, *multiDialectUpstream, *metric
 	if err != nil {
 		t.Fatalf("New proxy: %v", err)
 	}
-	return p, upstream, met
+	return p, upstream, met, j
 }
 
 // TestDispatcherCommittedStreamRefusalIsSSEErrorTerminal pins the committed
@@ -106,7 +109,7 @@ func committedRefusalMount(t *testing.T) (*Proxy, *multiDialectUpstream, *metric
 // comments — never as an unframed JSON body, and never as the recorder's
 // upstream-blame close comment. The exchange counts as aborted, not proxied.
 func TestDispatcherCommittedStreamRefusalIsSSEErrorTerminal(t *testing.T) {
-	p, upstream, met := committedRefusalMount(t)
+	p, upstream, met, j := committedRefusalMount(t)
 	srv := httptest.NewServer(p)
 	t.Cleanup(srv.Close)
 
@@ -167,6 +170,13 @@ func TestDispatcherCommittedStreamRefusalIsSSEErrorTerminal(t *testing.T) {
 	}
 	if snap.TotalProxied != 0 {
 		t.Fatalf("TotalProxied = %d, want 0 (a refusal is never a clean completion)", snap.TotalProxied)
+	}
+	entries := j.Entries()
+	if len(entries) != 1 {
+		t.Fatalf("journal entries = %d, want 1", len(entries))
+	}
+	if entries[0].UpstreamStatus != 0 || entries[0].UpstreamError {
+		t.Fatalf("local refusal journalled as upstream: status=%d upstreamError=%v", entries[0].UpstreamStatus, entries[0].UpstreamError)
 	}
 }
 
@@ -289,7 +299,7 @@ func TestNativeLocal5xxMarksProxyGeneratedAfterCommit(t *testing.T) {
 // the parity the same client-visible outcome counted as aborted on a
 // multi-mapping route and as a clean request on a single-mapping one.
 func TestDispatcherRefusalCountsAsDelivered(t *testing.T) {
-	p, upstream, met := committedRefusalMount(t)
+	p, upstream, met, j := committedRefusalMount(t)
 
 	// native-only is mapped as messages-native, which no target on the route
 	// can serve: the dispatcher renders the 404 (no queue comments here).
@@ -315,6 +325,13 @@ func TestDispatcherRefusalCountsAsDelivered(t *testing.T) {
 	// dispatcher matches it rather than adding an abort.
 	if snap.TotalProxied != 0 {
 		t.Fatalf("TotalProxied = %d, want 0 (a refusal is not an upstream completion)", snap.TotalProxied)
+	}
+	entries := j.Entries()
+	if len(entries) != 1 {
+		t.Fatalf("journal entries = %d, want 1", len(entries))
+	}
+	if entries[0].UpstreamStatus != 0 || entries[0].UpstreamError {
+		t.Fatalf("dispatcher refusal journalled as upstream: status=%d upstreamError=%v", entries[0].UpstreamStatus, entries[0].UpstreamError)
 	}
 }
 

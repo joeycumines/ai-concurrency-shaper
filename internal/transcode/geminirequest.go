@@ -150,7 +150,9 @@ func (d *geminiDecoder) request(
 		}
 		// A content whose every part was dropped under an approved loss has no
 		// canonical form; the loss is already recorded, so no turn is emitted.
-		out.Turns = append(out.Turns, turns...)
+		if out.Turns, err = d.appendContentTurns(out.Turns, turns, fmt.Sprintf("contents[%d]", i)); err != nil {
+			return err
+		}
 	}
 	if err := d.tools(req.Tools, out); err != nil {
 		return err

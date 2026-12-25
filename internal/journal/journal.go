@@ -108,9 +108,19 @@ type Entry struct {
 	Timing               Timing
 	Limited              bool
 	Aborted              bool
-	Attempt              int
-	ContentType          string
-	ResponseSize         int64
+	// UpstreamError reports an upstream-side failure fact (an error status or
+	// an in-band error frame), independent of whether the response was
+	// delivered downstream. It is set on transcode routes only, from the
+	// exchange outcome; ErrorDetail is the bounded operator-facing reason.
+	UpstreamError bool
+	ErrorDetail   string
+	// UpstreamStatus is the upstream status the exchange actually observed
+	// (a continuation hop's failure, or an in-band error status), when it
+	// differs from the status delivered downstream. Zero when not recorded.
+	UpstreamStatus int
+	Attempt        int
+	ContentType    string
+	ResponseSize   int64
 }
 
 // Name returns the last meaningful segment of the URL path.

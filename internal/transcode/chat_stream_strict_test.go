@@ -35,11 +35,13 @@ func assertChatStreamChunkWireError(t *testing.T, err error) {
 
 // TestChatStreamRejectsMissingRequiredEnvelopeFields proves every chunk
 // envelope and choice requirement of the pinned Chat streaming contract is
-// enforced: missing or wrong object, missing id/model/created, a missing or
-// wrong choice index, more than one choice, a missing delta, a non-streaming
-// message arm (a STRUCTURAL rejection — the streaming surface carries only
-// deltas), and a usage object omitting any required total are all corrupt
-// upstream wire. Contract-role note (2026-09-06): an
+// enforced: missing or wrong object, a missing or wrong choice index, more
+// than one choice, a missing delta, a non-streaming message arm (a STRUCTURAL
+// rejection — the streaming surface carries only deltas), and a usage object
+// omitting any required total are all corrupt upstream wire. Chunk identity
+// (id/model/created) is deliberately NOT in this set: it is envelope metadata
+// that real gateways omit, absorbed by the stream state with one Note
+// (TestChatStreamAbsorbsMissingIdentity). Contract-role note (2026-09-06): an
 // UNKNOWN field on the upstream stream envelope is a provider extension and is
 // TOLERATED (never a failure), but the message arm is a KNOWN non-streaming
 // field and is a structural rejection — it must never be silently dropped.
@@ -51,18 +53,6 @@ func TestChatStreamRejectsMissingRequiredEnvelopeFields(t *testing.T) {
 		{
 			name: "wrong object",
 			body: `{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]}`,
-		},
-		{
-			name: "missing id",
-			body: `{"object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]}`,
-		},
-		{
-			name: "missing model",
-			body: `{"id":"c","object":"chat.completion.chunk","created":1,"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]}`,
-		},
-		{
-			name: "missing created",
-			body: `{"id":"c","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":"x"},"finish_reason":null}]}`,
 		},
 		{
 			name: "choice missing index",
@@ -128,8 +118,9 @@ func TestChatStreamRejectsMissingRequiredEnvelopeFields(t *testing.T) {
 
 // TestChatStreamRejectsNonAssistantRole proves a delta role that is present
 // but not assistant is corrupt upstream wire — never relabeled as assistant
-// output. The minimal malformed chunk, which
-// also omits every envelope field, is rejected for the envelope first.
+// output. The minimal malformed chunk, which also omits every envelope field,
+// is still rejected (for its malformed choice), and a user-role delta with a
+// complete envelope is rejected for the role itself.
 func TestChatStreamRejectsNonAssistantRole(t *testing.T) {
 	// The exact counterexample chunk: a user-role delta and no
 	// envelope fields at all.

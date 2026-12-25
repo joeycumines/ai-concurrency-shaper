@@ -1,0 +1,7 @@
+# Scrapes the shaper often enough that a short suite observes every family.
+global:
+  scrape_interval: 1s
+scrape_configs:
+  - job_name: shaper
+    static_configs:
+      - targets: ["shaper:9090"]

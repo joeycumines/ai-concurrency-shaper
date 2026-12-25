@@ -19,6 +19,11 @@ func RenderResponsesRequest(
 	request CanonicalRequest,
 	context *ExchangeContext,
 ) ([]byte, ConversionReport, error) {
+	if request.ContinuationToken != "" {
+		return nil, ConversionReport{}, &UnsupportedFeatureError{
+			Protocol: "responses", Path: "continuation_token", Feature: "continuation_token",
+		}
+	}
 	var report ConversionReport
 	if err := ValidateCanonicalRequest(request); err != nil {
 		return nil, report, err
@@ -235,11 +240,63 @@ func RenderResponsesRequest(
 			"the source request has no turn that can be represented in the Responses input",
 		)
 	}
+	// The sealed phase record names the ordinal of its assistant message within
+	// the response that produced it, so the renderer matches it to the assistant
+	// items it emits since the last non-assistant turn.
+	assistantOrdinal := 0
+	lastAssistantOrdinal := -1
+	// Sibling upstream ids restored with a reasoning item are applied to the
+	// items that follow it, in order.
+	var pendingPaired []pairedItemID
+	var pairedReasoning *ResponsesReasoningInput
+	type pairedUpdate struct {
+		target   *string
+		original string
+	}
+	var pairedUpdates []pairedUpdate
+	// An id belongs to one item type. When the client dropped the item it named,
+	// the ids stay pending and finishPair undoes the group: another type of item
+	// must never carry it.
+	takePairedID := func(itemType string, target *string) {
+		if len(pendingPaired) == 0 || pendingPaired[0].Type != itemType {
+			return
+		}
+		pairedUpdates = append(pairedUpdates, pairedUpdate{target, *target})
+		*target = pendingPaired[0].ID
+		pendingPaired = pendingPaired[1:]
+	}
+	finishPair := func() error {
+		if len(pendingPaired) > 0 {
+			if err := report.Lose(context.lossPolicy(), FeatureAuthenticatedThinking, "input[]",
+				"a recorded paired item id had no matching replayed item"); err != nil {
+				return err
+			}
+			// A partially restored identity group is unusable. Keep the
+			// encrypted reasoning and semantic call ids, and undo only
+			// the provider item identities restored by this group.
+			pairedReasoning.ID = ""
+			for _, update := range pairedUpdates {
+				*update.target = update.original
+			}
+		}
+		pendingPaired, pairedUpdates, pairedReasoning = nil, nil, nil
+		return nil
+	}
 	for _, entry := range conversationTurns {
 		turn := entry.turn
 		// turnPath names the canonical turn the operator sent, matching the
 		// path convention of every other render-side entry.
 		turnPath := fmt.Sprintf("turns[%d]", entry.index)
+		// A phase is only reproduced on assistant previous-output messages;
+		// every other role loses it observably.
+		if turn.Role != CanonicalAssistant {
+			// The next assistant item starts a new response, whose sealed
+			// ordinals start at zero again.
+			assistantOrdinal, lastAssistantOrdinal = 0, -1
+			if err := loseTurnPhase(context.lossPolicy(), &report, turn, turnPath); err != nil {
+				return nil, report, err
+			}
+		}
 		if turn.Role == CanonicalSystem || turn.Role == CanonicalDeveloper {
 			var parts []CanonicalPart
 			for partIndex, part := range turn.Parts {
@@ -286,6 +343,50 @@ func RenderResponsesRequest(
 			if len(contentParts) == 0 {
 				return nil
 			}
+			// A phased assistant message is a previous-output message: the
+			// phase travels only on that item shape.
+			messagePhase := turn.Phase
+			if messagePhase.Set && turn.Role == CanonicalAssistant {
+				// A nil exchange context is legal for the renderers: the id is
+				// then a stable placeholder rather than a panic.
+				id := "msg_0"
+				if context != nil && context.IDs != nil {
+					id = context.IDs.New("msg_")
+				}
+				item := &ResponsesPreviousOutputMessage{
+					ID:      id,
+					Type:    "message",
+					Role:    "assistant",
+					Phase:   messagePhase.Value,
+					Content: ResponsesOutputContentParts{},
+				}
+				for _, part := range contentParts {
+					switch value := part.(type) {
+					case CanonicalText:
+						item.Content = append(item.Content, &ResponsesOutputText{
+							Type: "output_text", Text: value.Text, Annotations: []ResponsesAnnotation{},
+						})
+					case CanonicalRefusal:
+						item.Content = append(item.Content, &ResponsesOutputRefusal{Type: "refusal", Refusal: value.Text})
+					default:
+						return &UnrepresentableError{
+							Protocol: "responses",
+							Path:     turnPath,
+							Detail:   "a phased message carries only text and refusal",
+						}
+					}
+				}
+				contentParts = nil
+				if len(item.Content) == 0 {
+					return nil
+				}
+				takePairedID("message", &item.ID)
+				input = append(input, item)
+				lastAssistantOrdinal = assistantOrdinal
+				assistantOrdinal++
+				produced++
+				return nil
+			}
 			item, err := canonicalTurnPartsToEasyMessage(turn.Role, contentParts)
 			if err != nil {
 				return err
@@ -293,6 +394,13 @@ func RenderResponsesRequest(
 			contentParts = nil
 			if item.Content.Text == nil && len(item.Content.Parts) == 0 {
 				return nil
+			}
+			// Paired ids belong to assistant output items only: a user turn
+			// must never consume one.
+			if len(item.Content.Parts) > 0 && turn.Role == CanonicalAssistant {
+				takePairedID("message", &item.ID)
+				lastAssistantOrdinal = assistantOrdinal
+				assistantOrdinal++
 			}
 			input = append(input, item)
 			produced++
@@ -308,13 +416,15 @@ func RenderResponsesRequest(
 				if arguments == "" {
 					arguments = "{}"
 				}
-				input = append(input, &ResponsesFunctionCallInput{
+				call := &ResponsesFunctionCallInput{
 					Type:      "function_call",
 					CallID:    value.CallID,
 					Name:      value.Name,
 					Namespace: value.Namespace,
 					Arguments: arguments,
-				})
+				}
+				takePairedID("function_call", &call.ID)
+				input = append(input, call)
 				produced++
 
 			case CanonicalFunctionResult:
@@ -346,9 +456,79 @@ func RenderResponsesRequest(
 				if err := flushContent(); err != nil {
 					return nil, report, err
 				}
+				// A restored message-phase record is not an input item: it is
+				// applied to the assistant message with its recorded ordinal.
+				if value.Kind == reasoningResponsesMessagePhase {
+					var phaseRecord struct {
+						Ordinal *int   `json:"ordinal"`
+						Phase   string `json:"phase"`
+					}
+					applied := false
+					if json.Unmarshal(value.Data, &phaseRecord) == nil && phaseRecord.Ordinal != nil &&
+						*phaseRecord.Ordinal == lastAssistantOrdinal && len(input) > 0 {
+						switch last := input[len(input)-1].(type) {
+						case *ResponsesPreviousOutputMessage:
+							last.Phase = phaseRecord.Phase
+							applied = true
+						case *ResponsesEasyInputMessage:
+							if last.Role == ResponsesInputRoleAssistant {
+								last.Phase = phaseRecord.Phase
+								applied = true
+							}
+						}
+					}
+					if !applied {
+						if err := report.Lose(context.lossPolicy(), FeatureOutputPhase, turnPath+".phase",
+							"the sealed message phase has no matching replayed assistant message"); err != nil {
+							return nil, report, err
+						}
+					}
+					produced++
+					continue
+				}
+				// A restored server-side compaction item is not a reasoning
+				// item: it goes back as the compaction input the upstream
+				// issued.
+				var probe struct {
+					Type string `json:"type"`
+				}
+				_ = json.Unmarshal(value.Data, &probe)
+				if probe.Type == "compaction" {
+					var item ResponsesCompactionInput
+					if err := json.Unmarshal(value.Data, &item); err != nil {
+						return nil, report, fmt.Errorf("%s: %w", turnPath, errInvalidReasoning)
+					}
+					takePairedID("compaction", &item.ID)
+					input = append(input, &item)
+					produced++
+					continue
+				}
+				var pairedProbe struct {
+					PairedItemIDs []pairedItemID `json:"paired_item_ids"`
+				}
+				if err := finishPair(); err != nil {
+					return nil, report, err
+				}
+				if json.Unmarshal(value.Data, &pairedProbe) == nil && len(pairedProbe.PairedItemIDs) > 0 {
+					var members map[string]json.RawMessage
+					if err := json.Unmarshal(value.Data, &members); err == nil {
+						delete(members, "paired_item_ids")
+						if stripped, err := json.Marshal(members); err == nil {
+							value.Data = stripped
+						}
+					}
+				}
 				var item ResponsesReasoningInput
 				if err := json.Unmarshal(value.Data, &item); err != nil {
 					return nil, report, fmt.Errorf("%s: %w", turnPath, errInvalidReasoning)
+				}
+				// The id policy drops only the id: encrypted_content is what
+				// the upstream needs back.
+				if context != nil && context.ResponsesReasoningIDPolicy == "omit" {
+					item.ID = ""
+				} else if item.ID != "" && len(pairedProbe.PairedItemIDs) > 0 {
+					pendingPaired = pairedProbe.PairedItemIDs
+					pairedReasoning = &item
 				}
 				input = append(input, &item)
 				produced++
@@ -358,6 +538,9 @@ func RenderResponsesRequest(
 			}
 		}
 		if err := flushContent(); err != nil {
+			return nil, report, err
+		}
+		if err := finishPair(); err != nil {
 			return nil, report, err
 		}
 		if produced == 0 {
@@ -387,7 +570,7 @@ func RenderResponsesRequest(
 		Stream: wire.Field[bool]{Value: true, Present: request.Stream},
 	}
 
-	if context.sealsReasoning() {
+	if context.sealsReasoning() && !context.ExcludeEncryptedReasoningInclude {
 		// Without it the upstream keeps the reasoning it would be handed back.
 		out.Include = []string{"reasoning.encrypted_content"}
 	}
@@ -436,8 +619,8 @@ func RenderResponsesRequest(
 		}
 	}
 
-	// Tools. The pinned Responses function-tool contract requires an
-	// explicit strict on the wire. A source tool that carries no strictness
+	// Tools. The Responses function-tool contract accepts an explicit
+	// strict on the wire. A source tool that carries no strictness
 	// semantic (Messages tools have none; Chat tools may omit it) cannot
 	// provide one: under strict policy the conversion is rejected, and under
 	// the tool_schema_strictness permission it emits explicit strict:false —
@@ -520,6 +703,14 @@ func RenderResponsesRequest(
 	// id would make the upstream continue the conversation a second time. An
 	// UNRESOLVED id is forwarded as the client sent it.
 	out.Store = context.storagePreference()
+	if context != nil && context.subscriptionCredential.AccessToken != "" {
+		// Subscription inference uses the stateless stream surface even when
+		// the downstream requested a complete JSON response.
+		store := false
+		out.Store = &store
+		out.Stream = wire.Field[bool]{Value: true, Present: true}
+		out.PromptCacheKey = context.subscriptionSession
+	}
 	if context != nil && context.OriginalResponsesRequest != nil {
 		echo := context.OriginalResponsesRequest
 		out.User = echo.User
@@ -533,6 +724,34 @@ func RenderResponsesRequest(
 			out.Reasoning = &ResponsesEnvelopeReasoning{
 				Effort:  echo.Reasoning.Effort,
 				Summary: echo.Reasoning.Summary,
+			}
+		}
+	}
+
+	if context != nil && context.subscriptionCredential.AccessToken != "" {
+		// The subscription backend serves only its stateless streaming
+		// surface. Every control it rejects is dropped observably under the
+		// subscription loss key; the model's own limits and defaults apply.
+		for _, control := range []struct {
+			path string
+			set  bool
+			drop func()
+		}{
+			{"max_output_tokens", out.MaxOutputTokens != nil, func() { out.MaxOutputTokens = nil }},
+			{"temperature", out.Temperature != nil, func() { out.Temperature = nil }},
+			{"top_p", out.TopP != nil, func() { out.TopP = nil }},
+			{"top_logprobs", out.TopLogprobs != nil, func() { out.TopLogprobs = nil }},
+			{"truncation", out.Truncation != nil, func() { out.Truncation = nil }},
+			{"metadata", len(out.Metadata) > 0, func() { out.Metadata = nil }},
+			{"previous_response_id", out.PreviousResponseID != nil, func() { out.PreviousResponseID = nil }},
+		} {
+			if !control.set {
+				continue
+			}
+			control.drop()
+			if err := report.Lose(context.lossPolicy(), FeatureSubscriptionRequestControls, control.path,
+				"the ChatGPT subscription backend does not accept this control on its stateless streaming surface"); err != nil {
+				return nil, report, err
 			}
 		}
 	}
@@ -571,6 +790,16 @@ func RenderResponsesRequest(
 				FeatureRequestReasoning,
 				"thinking.display",
 				"the thinking display preference cannot be reproduced by a Responses request",
+			); err != nil {
+				return nil, report, err
+			}
+		}
+		if request.Thinking.BlockBinding != "" {
+			if err := report.Lose(
+				context.lossPolicy(),
+				FeatureRequestReasoning,
+				"thinking.block_binding",
+				"the thinking block-binding control cannot be reproduced by a Responses request",
 			); err != nil {
 				return nil, report, err
 			}
@@ -667,6 +896,12 @@ func RenderResponsesRequest(
 		}
 	}
 
+	if context != nil && context.subscriptionLite {
+		if err := applyResponsesLite(&out, context, &report); err != nil {
+			return nil, report, err
+		}
+	}
+
 	body, err := json.Marshal(out)
 	if err != nil {
 		return nil, report, err
@@ -674,8 +909,59 @@ func RenderResponsesRequest(
 	return body, report, nil
 }
 
-// responsesToolStrictField renders the required strict field of a Responses
-// function tool. A source strict value is preserved exactly. A source tool
+// applyResponsesLite moves the base instructions and tool definitions into the
+// input items that the ChatGPT Responses-Lite surface requires, and pins the
+// reasoning context. Only an explicitly configured Lite mount reaches it.
+func applyResponsesLite(
+	out *openairesponses.Request,
+	context *ExchangeContext,
+	report *ConversionReport,
+) error {
+	var prefix openairesponses.InputItems
+	if len(out.Tools) > 0 {
+		prefix = append(prefix, &openairesponses.AdditionalToolsInput{
+			Type:  "additional_tools",
+			Role:  "developer",
+			Tools: out.Tools,
+		})
+		out.Tools = nil
+	}
+	if out.Instructions != nil && *out.Instructions != "" {
+		prefix = append(prefix, &openairesponses.EasyInputMessage{
+			Type: "message",
+			Role: openairesponses.InputRoleDeveloper,
+			Content: openairesponses.InputMessageContent{Parts: openairesponses.InputContentParts{
+				openairesponses.InputText{Type: "input_text", Text: *out.Instructions},
+			}},
+		})
+	}
+	out.Instructions = nil
+	if out.Input == nil {
+		out.Input = &openairesponses.Input{}
+	}
+	out.Input.Items = append(prefix, out.Input.Items...)
+	// The Lite surface runs tool calls serially. Only an explicit parallel
+	// request that could take effect is a loss: an unset or inert setting
+	// expresses no preference, so pinning it serial is a compatible restriction,
+	// not a drop of client intent.
+	if out.ParallelToolCalls != nil && *out.ParallelToolCalls {
+		if err := report.Lose(context.lossPolicy(), FeatureParallelToolCalls, "parallel_tool_calls",
+			"Responses-Lite upstreams run tool calls serially"); err != nil {
+			return err
+		}
+	}
+	disabled := false
+	out.ParallelToolCalls = &disabled
+	if out.Reasoning == nil {
+		out.Reasoning = &openairesponses.Reasoning{}
+	}
+	allTurns := "all_turns"
+	out.Reasoning.Context = &allTurns
+	return nil
+}
+
+// responsesToolStrictField renders the strict field of a Responses function
+// tool. A source strict value is preserved exactly. A source tool
 // without a strictness semantic is an explicit loss decision: rejected under
 // strict policy, and emitted as explicit strict:false under the
 // tool_schema_strictness permission.

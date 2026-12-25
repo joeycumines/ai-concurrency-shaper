@@ -42,3 +42,6 @@ type ResponsesFunctionCallOutputResultItem = openairesponses.FunctionCallOutputR
 
 // ResponsesReasoningOutputItem is an output reasoning item.
 type ResponsesReasoningOutputItem = openairesponses.ReasoningOutputItem
+
+// ResponsesCompactionOutputItem is a server-side compaction output item.
+type ResponsesCompactionOutputItem = openairesponses.CompactionOutputItem

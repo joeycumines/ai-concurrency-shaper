@@ -16,10 +16,12 @@
 package transcode
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminigeneratecontent"
 )
@@ -27,6 +29,31 @@ import (
 // skipThoughtSignatureValidator is the documented placeholder thought
 // signature Google accepts for history the model did not produce.
 const skipThoughtSignatureValidator = "skip_thought_signature_validator"
+
+// ResolveGeminiSignaturePlaceholder parses -transcode-gemini-signature-placeholder:
+// a documented literal, raw:<literal>, or base64:<value>. Empty selects the
+// documented default.
+func ResolveGeminiSignaturePlaceholder(raw string) (string, error) {
+	switch {
+	case raw == "" || raw == skipThoughtSignatureValidator:
+		return skipThoughtSignatureValidator, nil
+	case raw == "context_engineering_is_the_way_to_go":
+		return raw, nil
+	case len(raw) > len("raw:") && raw[:4] == "raw:":
+		return raw[4:], nil
+	case len(raw) > len("base64:") && raw[:7] == "base64:":
+		decoded, err := base64.StdEncoding.DecodeString(raw[7:])
+		if err != nil {
+			return "", fmt.Errorf("gemini signature placeholder: invalid base64: %w", err)
+		}
+		if !utf8.Valid(decoded) {
+			return "", errors.New("gemini signature placeholder: the base64 value is not UTF-8, so a JSON string cannot carry it")
+		}
+		return string(decoded), nil
+	default:
+		return "", fmt.Errorf("gemini signature placeholder %q: want skip_thought_signature_validator, context_engineering_is_the_way_to_go, raw:<literal>, or base64:<value>", raw)
+	}
+}
 
 // gcallPrefix marks proxy-minted function-call ids; they are never rendered
 // as Gemini ids (the upstream must see only its own or client-issued ids).
@@ -97,6 +124,8 @@ type geminiRenderGenerationConfig struct {
 
 // geminiRenderRequest is the rendered GenerateContent request body.
 type geminiRenderRequest struct {
+	// ContinuationToken is opaque upstream state, forwarded unchanged.
+	ContinuationToken *string                       `json:"continuationToken,omitempty"`
 	SystemInstruction *geminiRenderContent          `json:"systemInstruction,omitempty"`
 	Contents          []geminiRenderContent         `json:"contents"`
 	Tools             []geminiRenderTool            `json:"tools,omitempty"`
@@ -131,6 +160,10 @@ func RenderGeminiRequest(
 	}
 
 	out := geminiRenderRequest{}
+	if request.ContinuationToken != "" {
+		token := request.ContinuationToken
+		out.ContinuationToken = &token
+	}
 
 	systemParts, err := geminiSystemParts(request, policy, &report)
 	if err != nil {
@@ -161,6 +194,9 @@ func RenderGeminiRequest(
 	}
 
 	for i, turn := range request.Turns {
+		if err := loseTurnPhase(policy, &report, turn, fmt.Sprintf("turns[%d]", i)); err != nil {
+			return nil, report, err
+		}
 		if turn.Role == CanonicalSystem || turn.Role == CanonicalDeveloper {
 			continue
 		}
@@ -174,6 +210,8 @@ func RenderGeminiRequest(
 			return nil, report, fmt.Errorf("turn %d has unsupported role %q", i, turn.Role)
 		}
 		content := geminiRenderContent{Role: role}
+		// consumedInline tracks inline parts already claimed by a restored
+		// signature, so two carriers never attach to one part.
 		isCurrentModel := role == "model" && i >= currentTurn
 		firstCall := true
 		for j, part := range turn.Parts {
@@ -198,6 +236,14 @@ func RenderGeminiRequest(
 				// request.Artifacts).
 				continue
 			case CanonicalReasoning:
+				if _, ok := restoredMessagePhase(p.Data); ok {
+					// A sealed message phase is Responses metadata, never a
+					// signed Gemini part.
+					if err := loseRestoredMessagePhase(policy, &report, path); err != nil {
+						return nil, report, err
+					}
+					continue
+				}
 				var signed geminiSignature
 				if err := json.Unmarshal(p.Data, &signed); err != nil {
 					return nil, report, fmt.Errorf("%s: %w", path, errInvalidReasoning)
@@ -205,8 +251,8 @@ func RenderGeminiRequest(
 				if signed.TextInContent {
 					parts, matched := consumeGeminiTextSuffix(content.Parts, derefString(signed.Text))
 					if !matched {
-						if err := report.Lose(policy, FeatureAuthenticatedThinking, path,
-							"the signed part's text no longer matches the replayed content"); err != nil {
+						if err := report.loseWithCause(policy, FeatureAuthenticatedThinking, path,
+							"the signed part's text no longer matches the replayed content", "anchor_mismatch"); err != nil {
 							return nil, report, err
 						}
 						continue
@@ -281,8 +327,9 @@ func RenderGeminiRequest(
 				// content gets the documented placeholder.
 				if p.ThoughtSignature != "" {
 					part.ThoughtSignature = new(p.ThoughtSignature)
-				} else if context != nil && context.GeminiSignatures != nil {
-					if sig, ok := context.GeminiSignatures.Get(context.GeminiSignatureScope, p.CallID); ok {
+				} else if !p.BlockSignatureStore && context != nil && context.GeminiSignatures != nil {
+					key := context.GeminiSignatures.Key(context.GeminiSignatureScope, p.CallID, p.Namespace, p.Name, p.Arguments)
+					if sig, ok := context.GeminiSignatures.Get(key); ok {
 						part.ThoughtSignature = new(sig)
 					}
 				}
@@ -294,11 +341,15 @@ func RenderGeminiRequest(
 						policy,
 						FeatureGeminiThoughtSignaturePlaceholder,
 						path,
-						"no stored thought signature for this call; the documented skip_thought_signature_validator placeholder is sent (Google documents it for history the model did not produce)",
+						"no stored thought signature for this call; the configured placeholder is sent (Google documents one for history the model did not produce)",
 					); err != nil {
 						return nil, report, err
 					}
-					part.ThoughtSignature = new(skipThoughtSignatureValidator)
+					placeholder := skipThoughtSignatureValidator
+					if context != nil && context.GeminiSignaturePlaceholder != "" {
+						placeholder = context.GeminiSignaturePlaceholder
+					}
+					part.ThoughtSignature = new(placeholder)
 				}
 				content.Parts = append(content.Parts, part)
 			case CanonicalFunctionResult:
@@ -609,6 +660,16 @@ func geminiControlLosses(request CanonicalRequest, policy LossPolicy, report *Co
 				FeatureRequestReasoning,
 				"thinking.display",
 				"the thinking display preference cannot be reproduced by a Gemini request",
+			); err != nil {
+				return err
+			}
+		}
+		if request.Thinking.BlockBinding != "" {
+			if err := report.Lose(
+				policy,
+				FeatureRequestReasoning,
+				"thinking.block_binding",
+				"the thinking block-binding control cannot be reproduced by a Gemini request",
 			); err != nil {
 				return err
 			}

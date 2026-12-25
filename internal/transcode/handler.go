@@ -147,7 +147,15 @@ func NewTranscodeHandler(
 		)
 	}
 	return &TranscodeHandler{
-		cfg:       cfg,
+		cfg: cfg,
+		accountDomain: AccountDomain(
+			cfg.Upstream,
+			cfg.Mapping.UpstreamPath,
+			cfg.Mapping.UpstreamProtocol,
+			cfg.Mapping.Auth,
+			cfg.Mapping.ReasoningAccountDomain,
+			cfg.Mapping.ReasoningAccountSourceSpec,
+		),
 		roundTrip: roundTrip,
 		outcomeFn: outcomeFn,
 	}
@@ -163,7 +171,9 @@ func cloneMapping(m Mapping) Mapping {
 		maps.Copy(profiles, m.ProfileMap.Profiles)
 		m.ProfileMap.Profiles = profiles
 	}
-	m.AllowedClientQuery = cloneQuerySet(m.AllowedClientQuery)
+	m.AllowedClientQuery = cloneStringSet(m.AllowedClientQuery)
+	m.ConsumedClientQuery = cloneStringSet(m.ConsumedClientQuery)
+	m.SubscriptionLiteModels = cloneStringSet(m.SubscriptionLiteModels)
 	return m
 }
 
@@ -198,9 +208,9 @@ func cloneModelMappings(m map[string]ModelMapping) map[string]ModelMapping {
 	return out
 }
 
-// cloneQuerySet deep-copies the allowed-client-query set.
+// cloneStringSet deep-copies a string set.
 
-func cloneQuerySet(s map[string]struct{}) map[string]struct{} {
+func cloneStringSet(s map[string]struct{}) map[string]struct{} {
 	if s == nil {
 		return nil
 	}
@@ -321,9 +331,19 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// that returns without writing to a dead connection.
 			return
 		}
+		// A local subscription credential-source failure is a service-side
+		// error, not a client request error: log the bounded cause
+		// server-side and render a sanitized dialect error without local
+		// filesystem or credential detail.
+		if authErr, ok := errors.AsType[*subscriptionAuthenticationError](err); ok {
+			h.logRequestError(r, fmt.Errorf("[%s] convert request: %s", ProvenanceLocalRequestConversionError, h.boundErrorMessage(authErr.Error())))
+			h.writeLocalError(r, w, http.StatusBadGateway, "subscription authentication failed", ProvenanceLocalRequestConversionError)
+			return
+		}
 		// A decoded/rendered request that amplifies beyond the decoded-request
 		// body limit — or whose echo exceeds the echo bound — is a 413, not a
-		// generic conversion 400.
+		// generic conversion 400. Envelope work budget exhaustion is not a
+		// request error: resolveReasoning degrades it to an observable loss.
 		status := http.StatusBadRequest
 		if errors.Is(err, errDecodedRequestTooLarge) || errors.Is(err, errEchoTooLarge) {
 			status = http.StatusRequestEntityTooLarge
@@ -332,11 +352,14 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		message := "convert request: " + h.boundErrorMessage(err.Error())
 		if extra, ok := errors.AsType[*messagesExtraInputError](err); ok {
 			message = h.boundErrorMessage(extra.Error())
+		} else if refusal, ok := errors.AsType[*messagesFieldRefusal](err); ok {
+			message = h.boundErrorMessage(refusal.Error())
 		}
 		h.writeLocalError(r, w, status, message, ProvenanceLocalRequestConversionError)
 		return
 	}
 	fl.setUpstreamRequest(upstreamBody, context.StreamIntent)
+	defer h.logSealFailures(r, context)
 
 	if CommittedStreamFromContext(r.Context()) && !context.StreamIntent {
 		h.logRequestError(r, fmt.Errorf("[%s] stream:false is incompatible with committed event-stream representation", ProvenanceLocalRequestConversionError))
@@ -347,6 +370,21 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Message: "stream:false is incompatible with committed event-stream representation",
 		}, ProvenanceLocalRequestConversionError)
 		return
+	}
+
+	if preset := h.cfg.Mapping.Opencode; preset.Enabled {
+		// The conversation key derives from the client model so the same
+		// conversation keeps one key whether it is served natively or
+		// converted; without user text it degrades to the client-derived key.
+		keyModel := context.RequestedClientModel
+		if keyModel == "" {
+			keyModel = context.UpstreamModel
+		}
+		key := DeriveClientKey(preset.Provider, r.RemoteAddr)
+		if firstText := FirstUserText(clientProtocolToNative(h.cfg.Mapping.ClientProtocol), body); firstText != "" {
+			key = DeriveConversationKey(preset.Provider, keyModel, firstText)
+		}
+		context.opencodeSession = preset.ResolveSession(r.Header, key)
 	}
 
 	outReq, err := h.buildUpstreamRequest(r, upstreamBody, context)
@@ -372,24 +410,6 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fl.setUpstreamTarget(outReq)
-
-	if preset := h.cfg.Mapping.Opencode; preset.Enabled {
-		// First-party headers go on after authentication (applied
-		// inside buildUpstreamRequest): the mock never clobbers
-		// credentials. The conversation key derives from the client
-		// model so the same conversation keeps one key whether it is
-		// served natively or converted; without user text it degrades to
-		// the client-derived key.
-		keyModel := context.RequestedClientModel
-		if keyModel == "" {
-			keyModel = context.UpstreamModel
-		}
-		key := DeriveClientKey(preset.Provider, r.RemoteAddr)
-		if firstText := FirstUserText(clientProtocolToNative(h.cfg.Mapping.ClientProtocol), body); firstText != "" {
-			key = DeriveConversationKey(preset.Provider, keyModel, firstText)
-		}
-		preset.ApplyHeaders(outReq.Header, r.Header, preset.ResolveSession(r.Header, key))
-	}
 
 	resp, err := h.roundTrip(outReq)
 	// The response headers arrived: anchor Retry-After and the 403
@@ -494,6 +514,10 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case isEventStream(resp):
 		if !context.StreamIntent {
+			if context.subscriptionCredential.AccessToken != "" {
+				h.subscriptionJSONResponse(w, r, resp, context)
+				return
+			}
 			// The upstream returned the wrong representation for the
 			// negotiated mode: corrupt upstream wire, an upstream failure
 			// that fails a half-open probe and applies the failure hold.
@@ -523,6 +547,9 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *TranscodeHandler) recordOutcome(r *http.Request, outcome Outcome) {
+	// One operator-visible line per failed upstream exchange, before the
+	// outcome is recorded so the first-outcome check still sees an empty sink.
+	h.logUpstreamFailure(r, outcome)
 	// Diagnostic tap: stash the outcome on the per-exchange flow capture.
 	if r != nil {
 		flowFromContext(r.Context()).setOutcome(outcome)
@@ -564,6 +591,20 @@ type HandlerConfig struct {
 	// records are unredacted: treat the directory as secret-bearing.
 	FlowLogDir string
 
+	// ContinuationObserver, when non-nil, receives one event per continuation
+	// hop (dialect and outcome).
+	ContinuationObserver func(dialect, outcome string)
+
+	// TransformationObserver, when non-nil, receives one event per upstream
+	// reasoning transformation (dialect and closed reason).
+	TransformationObserver func(dialect, reason string)
+
+	// EnvelopeObserver, when non-nil, receives one event per reasoning
+	// envelope operation, backing the per-provider operations, misses,
+	// rejections, and bytes metrics. The per-request loss record is
+	// independent of it.
+	EnvelopeObserver EnvelopeObserver
+
 	// Continuity, when non-nil, is the opt-in bounded per-conversation
 	// store behind the statefulness decision (OFF by default: nil means no
 	// retention, and previous_response_id keeps its existing observable
@@ -582,6 +623,25 @@ type HandlerConfig struct {
 	// behaves as an empty store.
 	GeminiSignatures     *GeminiSignatureStore
 	GeminiSignatureScope string
+
+	// RateLimitsObserver, when non-nil, receives each in-band
+	// codex.rate_limits telemetry frame a subscription stream consumes. The
+	// frame is transport telemetry outside the Responses model event stream:
+	// it never reaches the client, and the observer is how the vendor quota it
+	// reports reaches the metrics on the HTTP SSE and JSON paths exactly as
+	// the WebSocket generation stream already does.
+	RateLimitsObserver func(raw []byte)
+}
+
+// ClientProtocol returns the dialect this handler speaks to its client.
+func (h *TranscodeHandler) ClientProtocol() ClientProtocol {
+	return h.cfg.Mapping.ClientProtocol
+}
+
+// ForwardsInbound reports whether the mapping authenticates the target
+// request with the client's own credential.
+func (h *TranscodeHandler) ForwardsInbound() bool {
+	return h.cfg.Mapping.Auth.ForwardsInbound()
 }
 
 // RoundTrip executes an outbound HTTP request through the proxy engine.
@@ -623,9 +683,12 @@ type OutcomeFunc func(Outcome)
 // transport-level request-body half-close mechanism.
 
 type TranscodeHandler struct {
-	cfg       HandlerConfig
-	roundTrip RoundTrip
-	outcomeFn OutcomeFunc
+	cfg HandlerConfig
+	// accountDomain is the exchange's account axis, derived once from the
+	// frozen auth policy and the upstream target.
+	accountDomain string
+	roundTrip     RoundTrip
+	outcomeFn     OutcomeFunc
 }
 
 // NewTranscodeHandler returns a handler for the given configuration. The

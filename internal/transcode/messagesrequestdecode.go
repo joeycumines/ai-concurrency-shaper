@@ -78,6 +78,31 @@ func DecodeMessagesRequest(
 			return DecodeResult{}, err
 		}
 	}
+	// The safeguard classifiers run on the Anthropic server. A transcoded
+	// target cannot run them, and the client context is vendor-owned opaque
+	// data the proxy never interprets, so the request is an explicit loss
+	// rather than a refusal: the field is part of the current client contract.
+	if len(envelope.Safeguards) > 0 {
+		if err := result.Report.Lose(
+			policy,
+			FeatureAnthropicSafeguards,
+			"safeguards",
+			"the server-side safeguard classifiers cannot run on the target and are dropped",
+		); err != nil {
+			// The field is understood; only the loss is unapproved. Keep the
+			// client's recovery contract by wording the refusal from the
+			// field path, and keep the real reason plus the remedy.
+			return DecodeResult{}, &messagesFieldRefusal{
+				path: "safeguards",
+				message: fmt.Sprintf(
+					"the server-side safeguard classifiers cannot run on the target and the %s loss is not approved (approve with -transcode-allow-loss %s)",
+					FeatureAnthropicSafeguards,
+					FeatureAnthropicSafeguards,
+				),
+				cause: err,
+			}
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(envelope.OutputConfig)) {
 		raw := envelope.OutputConfig[name]
 		if string(raw) == "null" {
@@ -137,6 +162,7 @@ func DecodeMessagesRequest(
 		}
 	}
 	deferNoted := false
+	eagerNoted := false
 	noteToolHints := func(tool anthropicmessages.Tool) error {
 		if tool.CacheControl != nil {
 			if err := noteCacheControl(); err != nil {
@@ -149,6 +175,16 @@ func DecodeMessagesRequest(
 				FeatureAnthropicControls,
 				"tools[].defer_loading",
 				"deferred tool loading needs Anthropic server-side tool search; deferred tools are sent eagerly",
+			); err != nil {
+				return err
+			}
+		}
+		if tool.EagerInputStreaming != nil && *tool.EagerInputStreaming && !eagerNoted {
+			eagerNoted = true
+			if err := result.Report.Note(
+				FeatureAnthropicControls,
+				"tools[].eager_input_streaming",
+				"fine-grained tool input streaming has no representation in the target; the tool is sent without it",
 			); err != nil {
 				return err
 			}
@@ -287,6 +323,11 @@ func DecodeMessagesRequest(
 					"messages thinking type between_tools cannot carry display (it accepts no other field)",
 				)
 			}
+		}
+		if envelope.Thinking.BlockBinding != nil {
+			// The wire union already restricts block_binding to the enabled and
+			// adaptive arms.
+			thinking.BlockBinding = envelope.Thinking.BlockBinding.PrefixMismatchBehavior
 		}
 		// budget_tokens belongs to the enabled arm alone; accepting it on
 		// another arm would silently tolerate a contradictory union member.
@@ -524,6 +565,20 @@ func anthropicContentToCanonical(
 				artifacts.AnthropicThinkingBlocks,
 				raw,
 			)
+
+		case AnthropicContentBlockTypeCompaction:
+			// A compaction block the proxy sealed carries its envelope in the
+			// signature; a native (non-proxy) one is a vendor artifact that
+			// only a Messages target could carry.
+			if block.Signature != nil && isReasoningEnvelope(*block.Signature) {
+				parts = append(parts, CanonicalReasoning{Token: *block.Signature})
+				continue
+			}
+			raw, err := json.Marshal(block)
+			if err != nil {
+				return nil, fmt.Errorf("content block %d: %w", i, err)
+			}
+			artifacts.AnthropicThinkingBlocks = append(artifacts.AnthropicThinkingBlocks, raw)
 
 		case AnthropicContentBlockTypeMCPToolUse:
 			// MCP tools are client-side tools under a server spelling:

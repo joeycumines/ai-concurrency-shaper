@@ -97,6 +97,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		m.providers[msg.Index].snap = msg.Snapshot
+		if msg.Server != nil {
+			m.server = *msg.Server
+		}
 		if msg.Index == m.active {
 			// Mirror into the flat snapshot so the renderers (and the
 			// legacy case above) stay in sync with the active provider.

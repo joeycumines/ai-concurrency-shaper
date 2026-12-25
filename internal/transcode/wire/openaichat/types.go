@@ -349,16 +349,22 @@ type MessageToolCall struct {
 	Type     string           `json:"type"`
 	ID       *string          `json:"id,omitempty"`
 	Function ToolCallFunction `json:"function"`
+	// ExtraContent is the provider extension carrying Gemini-compat thought
+	// signatures, used only by the google_extra_content replay mode.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 }
 
 // ToolCallDelta is a streaming tool-call fragment: the official chunk delta
 // shape carries index (required on the wire), id, function, and type. It is
 // used only by StreamDelta.ToolCalls.
 type ToolCallDelta struct {
-	Index    *int             `json:"index,omitempty"`
-	Type     *string          `json:"type,omitempty"`
-	ID       *string          `json:"id,omitempty"`
-	Function ToolCallFunction `json:"function"`
+	Index *int    `json:"index,omitempty"`
+	Type  *string `json:"type,omitempty"`
+	ID    *string `json:"id,omitempty"`
+	// ExtraContent is the provider extension carrying a Gemini-compat thought
+	// signature for this call.
+	ExtraContent json.RawMessage  `json:"extra_content,omitempty"`
+	Function     ToolCallFunction `json:"function"`
 }
 
 // AssistantMessage carries the assistant-only fields of a chat message.
@@ -383,6 +389,12 @@ type ChatAssistantMessage struct {
 	// deduplicated as aliases, while conflicting non-empty spellings are a
 	// contradiction, never a merge.
 	ReasoningContent *string `json:"reasoning_content,omitempty"`
+	// ReasoningDetails is the OpenRouter-style structured reasoning array,
+	// carried only by the reasoning_details replay mode.
+	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
+	// ExtraContent is the provider extension carrying Gemini-compat thought
+	// signatures, used only by the google_extra_content replay mode.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
 
 	// Opaque provider-extension fields observed on real assistant messages
 	// (e.g. the yolo gateway's token_ids, routed_experts, stop_reason) plus
@@ -660,8 +672,14 @@ type StreamDelta struct {
 	// spelling that real open-weights gateways stream. It follows Reasoning's
 	// semantics exactly; identical mirrored values are deduplicated as aliases,
 	// while conflicting non-empty spellings are a contradiction, never a merge.
-	ReasoningContent *string         `json:"reasoning_content,omitempty"`
-	ToolCalls        []ToolCallDelta `json:"tool_calls,omitempty"`
+	ReasoningContent *string `json:"reasoning_content,omitempty"`
+	// ReasoningDetails is the OpenRouter-style structured reasoning fragments,
+	// merged by index across deltas.
+	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
+	// ExtraContent is the provider extension carrying Gemini-compat thought
+	// signatures at the message level.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
+	ToolCalls    []ToolCallDelta `json:"tool_calls,omitempty"`
 
 	// FunctionCall is the legacy non-tool_calls tool-call fragment spelling
 	// (a KNOWN official field in the pinned revision). It is modeled so a delta

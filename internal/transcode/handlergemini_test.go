@@ -129,7 +129,7 @@ func TestUpstreamClientQueryRefusesUnparsedPairs(t *testing.T) {
 			UpstreamPath:       "/v1beta",
 			ModelMap:           ModelMap{AllowIdentity: true},
 			Auth:               AuthPolicy{Mode: AuthNone},
-			LossPolicy:         LossPolicy{Allowed: map[Feature]struct{}{FeatureGeminiClientQuery: {}}},
+			LossPolicy:         LossPolicy{Allowed: map[Feature]struct{}{FeatureClientQuery: {}}},
 			AllowedClientQuery: map[string]struct{}{"beta": {}},
 		},
 		Upstream: mustParseURL(t, "https://gemini.example.com"),

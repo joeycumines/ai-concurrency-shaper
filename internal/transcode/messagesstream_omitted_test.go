@@ -307,3 +307,145 @@ func TestAnthropicStreamListingStateBudget(t *testing.T) {
 		t.Fatalf("refused listing committed state or a note: blocks=%+v report=%+v", state.blocks, state.report)
 	}
 }
+
+// TestAnthropicStreamCompactionSeals proves a streamed compaction block seals
+// into a replayable carrier (null content preserved), and that without a codec
+// it is a named authenticated_thinking loss rather than a silent drop.
+func TestAnthropicStreamCompactionSeals(t *testing.T) {
+	policy := usageOnlyPolicy()
+	policy.Allowed[FeatureAuthenticatedThinking] = struct{}{}
+	policy.Allowed[FeatureReasoningSummary] = struct{}{}
+	sse := anthropicStartSSE +
+		anthropicBlockStartSSE(0, `{"type":"compaction","content":null,"encrypted_content":"opaque","signature":"sig"}`) +
+		anthropicBlockDeltaSSE(0, `{"type":"text_delta","text":"summary"}`) +
+		anthropicBlockStopSSE(0) +
+		anthropicStopSSE("compaction")
+	frames, err := readAllEvents(t, sse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(withCodec bool) (*messagesToGeminiConverter, ConversionReport) {
+		converter := newMessagesGeminiStreamForTest(policy)
+		if withCodec {
+			converter.upstream.ctx = &ExchangeContext{
+				IDs:            NewExchangeIDs(),
+				LossPolicy:     policy,
+				ReasoningCodec: mustEphemeralCodec(t),
+			}
+		}
+		for _, frame := range frames {
+			if _, err := converter.Convert(frame); err != nil {
+				t.Fatalf("convert: %v", err)
+			}
+		}
+		final, err := converter.FinalizeEOF()
+		if err != nil || !final.Terminal {
+			t.Fatalf("EOF=%v batch=%+v", err, final)
+		}
+		return converter, converter.upstream.report
+	}
+
+	converter, sealedReport := run(true)
+	var token string
+	for _, item := range converter.upstream.output {
+		if reasoning, ok := item.(*ResponsesReasoningOutputItem); ok {
+			token = string(reasoning.EncryptedContent)
+		}
+	}
+	if !strings.HasPrefix(token, EnvelopeEncodedFamily) {
+		t.Fatalf("the compaction block was not sealed (losses %+v): %q", sealedReport.Losses, token)
+	}
+	if strings.Contains(token, "opaque") || strings.Contains(token, "sig") {
+		t.Fatalf("the provider artifact leaked into the carrier: %s", token)
+	}
+
+	_, report := run(false)
+	lost := false
+	for _, loss := range report.Losses {
+		lost = lost || loss.Feature == FeatureAuthenticatedThinking
+	}
+	if !lost {
+		t.Fatalf("a keyless compaction was dropped without a named loss: %+v", report.Losses)
+	}
+}
+
+// TestAnthropicStreamUnsignedThinkingSealsWithoutSignature proves a streamed
+// thinking block the upstream sent without a signature replays with the member
+// absent, exactly like the batch decode, instead of a fabricated empty one.
+func TestAnthropicStreamUnsignedThinkingSealsWithoutSignature(t *testing.T) {
+	policy := usageOnlyPolicy()
+	policy.Allowed[FeatureAuthenticatedThinking] = struct{}{}
+	policy.Allowed[FeatureReasoningSummary] = struct{}{}
+	sse := anthropicStartSSE +
+		anthropicBlockStartSSE(0, `{"type":"thinking","thinking":""}`) +
+		anthropicBlockDeltaSSE(0, `{"type":"thinking_delta","thinking":"unsigned thought"}`) +
+		anthropicBlockStopSSE(0) +
+		anthropicStopSSE("end_turn")
+	frames, err := readAllEvents(t, sse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec := mustEphemeralCodec(t)
+	converter := newMessagesGeminiStreamForTest(policy)
+	converter.upstream.ctx = &ExchangeContext{IDs: NewExchangeIDs(), LossPolicy: policy, ReasoningCodec: codec}
+	for _, frame := range frames {
+		if _, err := converter.Convert(frame); err != nil {
+			t.Fatalf("convert: %v", err)
+		}
+	}
+	if _, err := converter.FinalizeEOF(); err != nil {
+		t.Fatal(err)
+	}
+	var token string
+	for _, item := range converter.upstream.output {
+		if reasoning, ok := item.(*ResponsesReasoningOutputItem); ok {
+			token = string(reasoning.EncryptedContent)
+		}
+	}
+	if token == "" {
+		t.Fatalf("the unsigned thinking block was not sealed: %+v", converter.upstream.report.Losses)
+	}
+	_, data, err := openArtifact(t, codec, converter.upstream.ctx.reasoningScope(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"signature"`) {
+		t.Fatalf("an unsigned thinking block replayed with a signature member: %s", data)
+	}
+	if !strings.Contains(string(data), "unsigned thought") {
+		t.Fatalf("the thinking text was lost: %s", data)
+	}
+}
+
+// TestAnthropicStreamCompactionChargesBudget proves the compaction block's
+// retained state entry and payload bytes are charged when the block opens,
+// not only when its streamed text deltas arrive.
+func TestAnthropicStreamCompactionChargesBudget(t *testing.T) {
+	policy := usageOnlyPolicy()
+	policy.Allowed[FeatureAuthenticatedThinking] = struct{}{}
+	policy.Allowed[FeatureReasoningSummary] = struct{}{}
+	sse := anthropicStartSSE +
+		anthropicBlockStartSSE(0, `{"type":"compaction","content":"summary","encrypted_content":"opaque","signature":"sig"}`) +
+		anthropicBlockStopSSE(0) +
+		anthropicStopSSE("compaction")
+	frames, err := readAllEvents(t, sse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, exhaust := range map[string]func(*anthropicUpstreamResponsesStreamState){
+		"state entries":  func(s *anthropicUpstreamResponsesStreamState) { s.budget.stateEntriesBudget = s.budget.stateEntries },
+		"semantic bytes": func(s *anthropicUpstreamResponsesStreamState) { s.budget.semanticBytesBudget = s.budget.semanticBytes },
+	} {
+		t.Run(name, func(t *testing.T) {
+			converter := newMessagesGeminiStreamForTest(policy)
+			if _, err := converter.Convert(frames[0]); err != nil {
+				t.Fatalf("message_start: %v", err)
+			}
+			exhaust(converter.upstream)
+			_, err := converter.Convert(frames[1])
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("compaction start with exhausted %s budget = %v, want a budget refusal", name, err)
+			}
+		})
+	}
+}

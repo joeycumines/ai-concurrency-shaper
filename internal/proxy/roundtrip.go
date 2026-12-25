@@ -49,6 +49,9 @@ func parseRetryAfterFromRecorder(rec *statusRecorder, now time.Time) time.Durati
 // RoundTrip implements http.RoundTripper, delegating to the retry-aware
 // transport set up during construction.
 func (p *Proxy) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := upstreamAuthFailureFromContext(r.Context()); err != nil {
+		return nil, err
+	}
 	resp, err := p.transport.RoundTrip(r)
 	if resp != nil {
 		resp.Request = r

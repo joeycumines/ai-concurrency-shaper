@@ -18,11 +18,16 @@ type geminiStreamClientState struct {
 	// upstream is the protocol whose stream produced the events. Every
 	// event derives from upstream bytes, so a bound violation here is an
 	// upstream fault and is typed as that upstream's wire error.
-	upstream   UpstreamProtocol
-	policy     LossPolicy
-	report     ConversionReport
-	responseID string
-	model      string
+	upstream UpstreamProtocol
+	policy   LossPolicy
+	report   ConversionReport
+	// continuationToken is the upstream continuation handle, emitted on the
+	// terminal chunk (or the Interactions terminal).
+	continuationToken string
+	continuation      *continuationHandle
+	carriers          geminiCarrierBatch
+	responseID        string
+	model             string
 
 	fsm          *responsesStreamFSM
 	budget       streamBudget
@@ -39,6 +44,8 @@ type geminiStreamClientState struct {
 	// of the output metadata a Gemini stream cannot carry, matching the
 	// non-streaming render.
 	phaseLossNoted     bool
+	messageOrdinal     int
+	pairedItemIDs      []pairedItemID
 	reasoningLossNoted bool
 	// outputItemBoundariesLossNoted and logprobsLossNoted keep the
 	// once-per-stream records of conversation-state output items and text
@@ -138,7 +145,48 @@ func (s *geminiStreamClientState) Convert(event ResponsesSSEEvent) ([]geminiResp
 		s.streamError = err
 		return nil, err
 	}
-	return chunks, nil
+	delivered := chunks[:0]
+	for _, chunk := range chunks {
+		candidate := &chunk.Candidates[0]
+		if s.ctx.deferGeminiCarriers {
+			if err := s.deferCarriers(candidate); err != nil {
+				s.streamError = err
+				return nil, err
+			}
+		}
+		// Google's SDKs drop a whole turn from their chat history when one of
+		// its chunks has no parts. A chunk whose carriers all wait for the final
+		// one is not sent, and a final chunk without a part gets an empty text.
+		if len(candidate.Content.Parts) == 0 && s.interactions == nil {
+			if candidate.FinishReason == "" {
+				continue
+			}
+			candidate.Content.Parts = []geminiPart{{Text: new(string)}}
+		}
+		delivered = append(delivered, chunk)
+	}
+	return delivered, nil
+}
+
+// deferCarriers takes the carriers out of a chunk and puts all of them, sealed,
+// in the final one.
+func (s *geminiStreamClientState) deferCarriers(candidate *geminiCandidate) error {
+	candidate.Content.Parts = s.carriers.collect(candidate.Content.Parts, s.ctx)
+	if candidate.FinishReason == "" {
+		return nil
+	}
+	s.carriers.pairResponsesReasoning(s.output)
+	bundle, err := s.carriers.finish(s.ctx, &s.report)
+	if err != nil {
+		return err
+	}
+	for _, part := range bundle {
+		if err := s.budget.addSemanticBytes(int64(len(*part.ThoughtSignature))); err != nil {
+			return s.wireError(err)
+		}
+	}
+	candidate.Content.Parts = append(candidate.Content.Parts, bundle...)
+	return nil
 }
 
 // convertEvent converts one event, leaving failure latching to Convert.
@@ -276,6 +324,9 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 		// is announced, before any of its content reaches the client.
 		switch item := value.Item.(type) {
 		case *ResponsesOutputMessage:
+			if s.ctx.sealsReasoning() {
+				return nil, nil
+			}
 			return nil, s.losePhase(item)
 		case *ResponsesFunctionCallOutputResultItem:
 			return nil, s.loseFunctionCallOutput()
@@ -286,6 +337,9 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 			if (item.EncryptedContent != "" || len(item.Content) > 0) && !s.ctx.sealsReasoning() {
 				return nil, s.loseReasoning(item)
 			}
+		case *ResponsesCompactionOutputItem:
+			// The compaction artifact is opaque: it is sealed at done, or
+			// recorded as a named loss.
 		}
 		return nil, nil
 	case ResponseOutputItemDoneEvent:
@@ -293,9 +347,24 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 		case *ResponsesFunctionCallOutputItem:
 			return s.functionCallChunk(item)
 		case *ResponsesOutputMessage:
+			ordinal := s.messageOrdinal
+			s.messageOrdinal++
+			if item.Phase != "" && s.ctx.sealsReasoning() {
+				artifact, err := json.Marshal(map[string]any{"ordinal": ordinal, "phase": item.Phase})
+				if err != nil {
+					return nil, err
+				}
+				if token, ok := s.ctx.sealReasoning(reasoningResponsesMessagePhase, artifact); ok {
+					if err := s.budget.addSemanticBytes(int64(len(token))); err != nil {
+						return nil, s.wireError(err)
+					}
+					s.sentPart = true
+					return []geminiResponse{s.chunk([]geminiPart{geminiEnvelopePart(token)}, "", nil)}, nil
+				}
+			}
 			return nil, s.losePhase(item)
 		case *ResponsesReasoningOutputItem:
-			if token, ok := s.ctx.reasoningItemToken(item); ok {
+			if token, ok := s.ctx.reasoningItemToken(item, s.pairedItemIDs); ok {
 				if err := s.budget.addSemanticBytes(int64(len(token))); err != nil {
 					return nil, s.wireError(err)
 				}
@@ -308,9 +377,27 @@ func (s *geminiStreamClientState) convertEvent(event ResponsesSSEEvent) ([]gemin
 			// state, not model output; the non-streaming render records it
 			// under the same policy-gated loss rather than dropping it.
 			return nil, s.loseFunctionCallOutput()
+		case *ResponsesCompactionOutputItem:
+			raw, err := json.Marshal(item)
+			if err != nil {
+				return nil, err
+			}
+			token, ok := s.ctx.sealReasoning(reasoningResponsesCompaction, raw)
+			if !ok {
+				return nil, s.report.Lose(s.policy, FeatureAuthenticatedThinking, "output[].compaction",
+					"the provider's compaction item cannot be reproduced for this client")
+			}
+			if err := s.budget.addSemanticBytes(int64(len(token))); err != nil {
+				return nil, s.wireError(err)
+			}
+			s.sentPart = true
+			return []geminiResponse{s.chunk([]geminiPart{geminiEnvelopePart(token)}, "", nil)}, nil
 		}
 		return nil, nil
 	case ResponseCompletedEvent:
+		if err := noteUpstreamTransformations(s.ctx, &s.report, TransformationDialectResponses, "response.completed.input_transformations", value.Response.InputTransformations); err != nil {
+			return nil, err
+		}
 		return s.terminalChunk(value.Response, "completed")
 	case ResponseIncompleteEvent:
 		return s.terminalChunk(value.Response, "incomplete")
@@ -498,17 +585,31 @@ func (s *geminiStreamClientState) terminalChunk(response ResponseEnvelope, statu
 	}
 	s.sawTerminal = true
 	s.output = response.Output
-	return []geminiResponse{s.chunk(parts, finish, usage)}, nil
+	if s.continuationToken != "" && s.continuation != nil && geminiContinuationReason(s.continuation.reason) {
+		finish = s.continuation.reason
+	}
+	chunk := s.chunk(parts, finish, usage)
+	if s.continuationToken != "" && len(chunk.Candidates) > 0 {
+		token := s.continuationToken
+		chunk.Candidates[0].ContinuationToken = &token
+	}
+	if s.interactions != nil {
+		s.interactions.setContinuation(s.continuationToken)
+	}
+	return []geminiResponse{chunk}, nil
 }
 
 // chunk assembles one stream chunk around the response identity.
 func (s *geminiStreamClientState) chunk(parts []geminiPart, finish string, usage *geminiUsage) geminiResponse {
+	if parts == nil {
+		// The SDK contract requires an array: the real Gemini CLI crashes on
+		// both a null parts member and an absent content object (TypeError on
+		// content.parts.length).
+		parts = []geminiPart{}
+	}
+	candidate := geminiCandidate{Content: geminiContent{Role: "model", Parts: parts}, FinishReason: finish, Index: 0}
 	return geminiResponse{
-		Candidates: []geminiCandidate{{
-			Content:      geminiContent{Role: "model", Parts: parts},
-			FinishReason: finish,
-			Index:        0,
-		}},
+		Candidates:    []geminiCandidate{candidate},
 		UsageMetadata: usage,
 		ModelVersion:  s.model,
 		ResponseID:    s.responseID,

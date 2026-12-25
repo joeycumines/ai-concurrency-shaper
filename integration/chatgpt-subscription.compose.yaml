@@ -1,0 +1,338 @@
+# Paths in this file resolve relative to the repository root.
+#
+# ChatGPT subscription suite: the production shaper serves a Codex subscription
+# mount over HTTPS against the offline upstream simulator's Codex backend and
+# OAuth token endpoint. It proves request shaping (stateless, streaming,
+# session/prompt-cache affinity), batch aggregation for JSON clients, single-use
+# token refresh with atomic persistence, selective 401 recovery, and WebSocket
+# v2 turn reuse. Every credential is a mock token: no account or vendor is
+# contacted.
+include:
+  - integration/shaper-compose-include.yaml
+  - integration/upstream-sim-compose-include.yaml
+  - integration/agent-harness-compose-include.yaml
+
+volumes:
+  certs:
+  credentials:
+
+services:
+  # Fresh CA and server certificate for the simulator's HTTPS surface. No
+  # private key is committed.
+  certs-init:
+    build:
+      context: .
+      dockerfile: internal/integration/chatgpt-subscription/Dockerfile
+    entrypoint: ["sh", "-c", "harnessctl tlscert -dir /certs -host upstream -ip 127.0.0.1 && chown -R 65532:65532 /certs"]
+    volumes:
+      - certs:/certs
+
+  # The mount's stored credential. It is deliberately not expiring, so startup
+  # performs no refresh; the refresh test rewrites it.
+  credentials-init:
+    image: alpine:3.25
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /credentials
+        printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"e30.eyJzdWIiOiJ1c2VyLTEiLCJleHAiOjQxMDI0NDQ4MDAsImh0dHBzOi8vYXBpLm9wZW5haS5jb20vYXV0aCI6eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2N0IiwiY2hhdGdwdF91c2VyX2lkIjoidXNlci0xIiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIn19.test","refresh_token":"rt_seed","account_id":"acct","expires_at":"2099-01-01T00:00:00Z"},"other_sessions":["keep"]}' > /credentials/auth.json
+        chown -R 65532:65532 /credentials
+        chmod 0700 /credentials
+        chmod 0600 /credentials/auth.json
+    volumes:
+      - credentials:/credentials
+
+  # The OAuth simulator knows the same grant the credential file carries.
+  oauth-seed:
+    build:
+      context: .
+      dockerfile: internal/integration/chatgpt-subscription/Dockerfile
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        harnessctl wait -http http://upstream:18081/control/healthz -timeout 60s
+        printf '%s' '{"access":"e30.eyJzdWIiOiJ1c2VyLTEiLCJleHAiOjQxMDI0NDQ4MDAsImh0dHBzOi8vYXBpLm9wZW5haS5jb20vYXV0aCI6eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2N0IiwiY2hhdGdwdF91c2VyX2lkIjoidXNlci0xIiwiY2hhdGdwdF9wbGFuX3R5cGUiOiJwbHVzIn19.test","refresh":"rt_seed","account":"acct","user":"user-1","plan":"plus"}' > /tmp/oauth.json
+        harnessctl sim oauth -profile codex-oauth -file /tmp/oauth.json -control http://upstream:18081
+    depends_on:
+      upstream:
+        condition: service_started
+
+  upstream:
+    entrypoint:
+      - /mockupstream
+      - -listen
+      - :18443
+      - -control
+      - :18081
+      - -tls-cert
+      - /certs/server.pem
+      - -tls-key
+      - /certs/server.key
+    volumes:
+      - certs:/certs:ro
+    depends_on:
+      certs-init:
+        condition: service_completed_successfully
+
+  shaper:
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-model-table"
+      - "model-codex-sse@codex-sse=opaque-codex;via=responses"
+      - "-model-table"
+      - "model-codex-ws@codex-ws=opaque-codex;via=responses"
+      - "-model-table"
+      - "model-codex-lite@codex-lite=opaque-codex;via=responses"
+      - "-model-table"
+      - "model-search@codex-sse=opaque-codex;via=responses"
+      - "-model-table"
+      - "model-codex-catalog@codex-catalog=opaque-lite;via=responses"
+      - "-model-table"
+      - "model-codex-fallback@codex-fallback=opaque-codex;via=responses"
+      - "-model-table"
+      - "model-codex-gateway@codex-gateway=opaque-codex;via=responses"
+      - "--provider=codex-sse"
+      - "-upstream"
+      - "https://upstream:18443/p/codex-subscription"
+      - "-upstream-ca"
+      - "file:/certs/ca.pem"
+      - "-prefix"
+      - "/codex-sse"
+      - "-concurrency"
+      - "1"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      # A short phantom penalty keeps the breaker-flow test fast: the hold is a
+      # product default, not the thing under test (the circuit's threshold,
+      # window and open timeout stay at their defaults).
+      - "-cb-penalty"
+      - "100ms"
+      - "-cb-max-penalty"
+      - "1s"
+      - "-retry"
+      - "0"
+      - "-chatgpt-profile"
+      - "codex"
+      - "-chatgpt-credentials"
+      - "/credentials/auth.json"
+      - "-chatgpt-account-id"
+      - "acct"
+      - "-chatgpt-user-id"
+      - "user-1"
+      - "-chatgpt-issuer"
+      - "https://upstream:18443/p/codex-oauth"
+      - "-chatgpt-oauth-ca"
+      - "file:/certs/ca.pem"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "-native-route"
+      - "responses@/alpha/search"
+      - "-native-route"
+      - "responses@/responses"
+      - "--provider=codex-ws"
+      - "-upstream"
+      - "https://upstream:18443/p/codex-subscription"
+      - "-upstream-ca"
+      - "file:/certs/ca.pem"
+      - "-prefix"
+      - "/codex-ws"
+      - "-concurrency"
+      - "1"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-chatgpt-profile"
+      - "codex"
+      - "-chatgpt-credentials"
+      - "/credentials/auth.json"
+      - "-chatgpt-account-id"
+      - "acct"
+      - "-chatgpt-user-id"
+      - "user-1"
+      - "-chatgpt-issuer"
+      - "https://upstream:18443/p/codex-oauth"
+      - "-chatgpt-oauth-ca"
+      - "file:/certs/ca.pem"
+      - "-chatgpt-transport"
+      - "websocket"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "--provider=codex-lite"
+      - "-upstream"
+      - "https://upstream:18443/p/codex-subscription"
+      - "-upstream-ca"
+      - "file:/certs/ca.pem"
+      - "-prefix"
+      - "/codex-lite"
+      - "-concurrency"
+      - "1"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-chatgpt-profile"
+      - "codex"
+      - "-chatgpt-credentials"
+      - "/credentials/auth.json"
+      - "-chatgpt-account-id"
+      - "acct"
+      - "-chatgpt-user-id"
+      - "user-1"
+      - "-chatgpt-issuer"
+      - "https://upstream:18443/p/codex-oauth"
+      - "-chatgpt-oauth-ca"
+      - "file:/certs/ca.pem"
+      - "-chatgpt-responses-lite"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "--provider=codex-gateway"
+      - "-upstream"
+      - "https://upstream:18443/p/codex-subscription"
+      - "-upstream-ca"
+      - "file:/certs/ca.pem"
+      - "-prefix"
+      - "/codex-gateway"
+      - "-concurrency"
+      - "1"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-chatgpt-profile"
+      - "codex"
+      - "-chatgpt-gateway-inference-header"
+      - "X-Inference-Authorization"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "--provider=codex-fallback"
+      - "-upstream"
+      - "https://upstream:18443/p/codex-subscription-nows"
+      - "-upstream-ca"
+      - "file:/certs/ca.pem"
+      - "-prefix"
+      - "/codex-fallback"
+      - "-concurrency"
+      - "1"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-chatgpt-profile"
+      - "codex"
+      - "-chatgpt-credentials"
+      - "/credentials/auth.json"
+      - "-chatgpt-account-id"
+      - "acct"
+      - "-chatgpt-user-id"
+      - "user-1"
+      - "-chatgpt-issuer"
+      - "https://upstream:18443/p/codex-oauth"
+      - "-chatgpt-oauth-ca"
+      - "file:/certs/ca.pem"
+      - "-chatgpt-transport"
+      - "websocket"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "--provider=codex-catalog"
+      - "-upstream"
+      - "https://upstream:18443/p/codex-subscription"
+      - "-upstream-ca"
+      - "file:/certs/ca.pem"
+      - "-prefix"
+      - "/codex-catalog"
+      - "-concurrency"
+      - "1"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-chatgpt-profile"
+      - "codex"
+      - "-chatgpt-credentials"
+      - "/credentials/auth.json"
+      - "-chatgpt-account-id"
+      - "acct"
+      - "-chatgpt-user-id"
+      - "user-1"
+      - "-chatgpt-issuer"
+      - "https://upstream:18443/p/codex-oauth"
+      - "-chatgpt-oauth-ca"
+      - "file:/certs/ca.pem"
+      - "-chatgpt-catalog-client-version"
+      - "0.177.0"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+    volumes:
+      - certs:/certs:ro
+      - credentials:/credentials
+    depends_on:
+      certs-init:
+        condition: service_completed_successfully
+      credentials-init:
+        condition: service_completed_successfully
+      oauth-seed:
+        condition: service_completed_successfully
+
+  # The real Codex CLI, driven over SSH, proves a subscription mount with an
+  # actual agent client.
+  codex:
+    build:
+      context: .
+      dockerfile: integration/agent-harness.dockerfile
+      target: codex
+    volumes:
+      - ssh-auth:/run/ssh-auth:ro
+    depends_on:
+      ssh-init:
+        condition: service_completed_successfully
+
+  main:
+    build:
+      context: .
+      dockerfile: internal/integration/chatgpt-subscription/Dockerfile
+    volumes:
+      - credentials:/credentials
+      - ssh-auth:/run/ssh-auth:ro
+    depends_on:
+      shaper:
+        condition: service_started
+      upstream:
+        condition: service_started
+      ssh-init:
+        condition: service_completed_successfully
+
+networks:
+  default:
+    internal: true

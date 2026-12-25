@@ -356,17 +356,25 @@ func TestStreamOutputMessagePhaseGate(t *testing.T) {
 // decode.
 func TestInputMessagePhaseGate(t *testing.T) {
 	body := `{"model":"m","input":[{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"input_text","text":"thinking"}]}]}`
-	if _, _, err := DecodeResponsesRequest([]byte(body), StrictLossPolicy()); err == nil {
-		t.Fatal("strict policy accepted an input message phase")
-	}
-	result, _, err := DecodeResponsesRequest([]byte(body), LossPolicy{Allowed: map[Feature]struct{}{
-		FeatureOutputPhase: {},
-	}})
+	// The phase is carried on the turn, not lost at decode: a Responses target
+	// reproduces it, and every other target decides the loss at render.
+	result, _, err := DecodeResponsesRequest([]byte(body), StrictLossPolicy())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the phase is carried at decode: %v", err)
 	}
-	if count := countFeature(result.Report, FeatureOutputPhase); count != 1 {
-		t.Fatalf("phase losses = %d, want one", count)
+	if len(result.Request.Turns) != 1 || !result.Request.Turns[0].Phase.Set ||
+		result.Request.Turns[0].Phase.Value != "commentary" {
+		t.Fatalf("turn phase = %+v", result.Request.Turns)
+	}
+	if _, _, err := RenderChatRequest(result.Request, testExchangeContext(), ChatCapabilities{}); err == nil {
+		t.Fatal("strict policy accepted the phase loss on chat")
+	}
+	rendered, _, err := RenderResponsesRequest(result.Request, testExchangeContext())
+	if err != nil {
+		t.Fatalf("responses render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"phase":"commentary"`) {
+		t.Fatalf("the phase was not reproduced for the Responses target: %s", rendered)
 	}
 }
 

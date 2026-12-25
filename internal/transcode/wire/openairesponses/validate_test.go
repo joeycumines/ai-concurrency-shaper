@@ -44,13 +44,16 @@ func TestToolValidateBranches(t *testing.T) {
 	if err := (Tool{Type: "function", Strict: fieldBool(true)}).Validate(); err == nil {
 		t.Fatal("name-less tool accepted")
 	}
-	// Strict missing or null is a typed missing-required rejection.
-	err := (Tool{Type: "function", Name: "f"}).Validate()
-	if err == nil || !strings.Contains(err.Error(), "missing_required") {
+	// Strict is optional in the published schema (OpenAI defaults an omitted
+	// value to false), so a function tool without it decodes with strict absent.
+	absent := Tool{Type: "function", Name: "f"}
+	if err := absent.Validate(); err != nil {
 		t.Fatalf("missing strict err = %v", err)
 	}
-	err = (Tool{Type: "function", Name: "f", Strict: fieldBoolNull()}).Validate()
-	if err == nil || !strings.Contains(err.Error(), "missing_required") {
+	if absent.Strict.Present {
+		t.Fatal("missing strict reported as present")
+	}
+	if err := (Tool{Type: "function", Name: "f", Strict: fieldBoolNull()}).Validate(); err != nil {
 		t.Fatalf("null strict err = %v", err)
 	}
 	// Marshal emits the bare strict value (never the presence bookkeeping).

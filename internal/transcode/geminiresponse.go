@@ -229,11 +229,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 			}
 		}
 		if candidate.ContinuationToken != nil && *candidate.ContinuationToken != "" {
-			return CanonicalResponse{}, report, &UnrepresentableError{
-				Protocol: string(UpstreamGemini),
-				Path:     "candidates[].continuationToken",
-				Detail:   "a continuation token cannot be represented in the target dialect",
-			}
+			// Opaque upstream state: carried, and forwarded only to a client of
+			// the family that issued it (the renderers decide).
+			response.ContinuationToken = *candidate.ContinuationToken
 		}
 	}
 	if resp.ModelStatus != nil {
@@ -270,25 +268,67 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 				message = &CanonicalMessageItem{Role: CanonicalAssistant}
 			}
 		}
+		// Consecutive signed artifacts bundle into ONE envelope carrier and
+		// expand in order on replay. A keyless exchange is decided at the
+		// queue point so each caller keeps its own loss and its position.
+		var pendingUnits []ReplayUnit
+		pendingBytes := 0
+		// One envelope holds at most EnvelopeMaxRecordsPerEnvelope records and
+		// MaxArtifactBytes of decoded payload: overflowing either would lose
+		// artifacts that each restore on their own.
+		maxBundleRecords := EnvelopeMaxRecordsPerEnvelope
+		maxBundleBytes := 0
+		if context != nil && context.ReasoningCodec != nil {
+			maxBundleBytes = context.ReasoningCodec.MaxArtifactBytes
+		}
+		if maxBundleBytes <= 0 {
+			maxBundleBytes = DefaultMaxEnvelopeArtifactBytes
+		}
+		flushBundle := func() error {
+			if len(pendingUnits) == 0 {
+				return nil
+			}
+			units := pendingUnits
+			pendingUnits = nil
+			pendingBytes = 0
+			flushMessage()
+			token, ok := context.sealReasoningUnits(nil, units...)
+			if !ok {
+				return report.Lose(policy, FeatureAuthenticatedThinking, "candidates[].content.parts",
+					"the provider's signed parts cannot be reproduced for this client")
+			}
+			item, err := canonicalSealedReasoning(ids, token)
+			if err != nil {
+				return err
+			}
+			response.Items = append(response.Items, item)
+			return nil
+		}
 		// seal appends opaque reasoning at its place in the reply.
-		seal := func(kind reasoningKind, signed geminiSignature) (bool, error) {
+		seal := func(signed geminiSignature) (bool, error) {
+			if context == nil || context.ReasoningCodec == nil {
+				// The caller records its own loss at this position.
+				return false, nil
+			}
 			raw, err := json.Marshal(signed)
 			if err != nil {
 				return false, err
 			}
-			token, ok := context.sealReasoning(kind, raw)
-			if !ok {
-				return false, nil
+			unit, err := replayUnitFromArtifact(reasoningGeminiPart, raw)
+			if err != nil {
+				return false, err
 			}
-			flushMessage()
-			item, err := canonicalSealedReasoning(ids, token)
-			if err == nil {
-				response.Items = append(response.Items, item)
+			if len(pendingUnits) >= maxBundleRecords || pendingBytes+len(raw) > maxBundleBytes {
+				if err := flushBundle(); err != nil {
+					return false, err
+				}
 			}
-			return true, err
+			pendingBytes += len(raw)
+			pendingUnits = append(pendingUnits, unit)
+			return true, nil
 		}
 		signedPart := func(part geminigeneratecontent.Part, path string) error {
-			if sealed, err := seal(reasoningGeminiPart, geminiPartSignature(part, capabilities)); sealed || err != nil {
+			if sealed, err := seal(geminiPartSignature(part, capabilities)); sealed || err != nil {
 				return err
 			}
 			return report.Lose(
@@ -326,6 +366,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 							}
 						case capabilities.ProviderReasoningText:
 							// Reasoning mapped to text joins the pending run.
+							if err := flushBundle(); err != nil {
+								return CanonicalResponse{}, report, err
+							}
 							pendingText.WriteString(text)
 							if err := report.Note(
 								FeatureProviderReasoningText,
@@ -351,6 +394,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 						}
 					}
 				} else {
+					if err := flushBundle(); err != nil {
+						return CanonicalResponse{}, report, err
+					}
 					pendingText.WriteString(*part.Text)
 				}
 				if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
@@ -360,6 +406,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 				}
 			case part.FunctionCall != nil:
 				// The call takes its place after the content before it.
+				if err := flushBundle(); err != nil {
+					return CanonicalResponse{}, report, err
+				}
 				flushMessage()
 				call := part.FunctionCall
 				if call.Name == "" {
@@ -394,8 +443,19 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 				// namespace qualifier, exactly like the streaming decode.
 				name, namespace := names.clientCallName(call.Name)
 				if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
-					if _, err := seal(reasoningGeminiCall, geminiSignature{Signature: *part.ThoughtSignature, CallID: callID}); err != nil {
+					raw, err := json.Marshal(geminiSignature{Signature: *part.ThoughtSignature, CallID: callID, Namespace: namespace, Function: name, ArgsSHA256: canonicalArgsSHA256(args)})
+					if err != nil {
 						return CanonicalResponse{}, report, err
+					}
+					// The carrier precedes its call, as in the stream. The
+					// signature store retains the signature as well, so a
+					// carrier that cannot be sealed is not a loss.
+					if token, ok := context.sealReasoning(reasoningGeminiCall, raw); ok {
+						item, err := canonicalSealedReasoning(ids, token)
+						if err != nil {
+							return CanonicalResponse{}, report, err
+						}
+						response.Items = append(response.Items, item)
 					}
 				}
 				item := &CanonicalFunctionCallItem{
@@ -418,10 +478,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 					}
 				}
 				if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
-					if response.Source.GeminiCallSignatures == nil {
-						response.Source.GeminiCallSignatures = make(map[string]string)
-					}
-					response.Source.GeminiCallSignatures[callID] = *part.ThoughtSignature
+					response.Source.GeminiCallSignatures = append(response.Source.GeminiCallSignatures, GeminiCallSignature{
+						CallID: callID, Namespace: namespace, Function: name, Arguments: args, Signature: *part.ThoughtSignature,
+					})
 				}
 			case part.FunctionResponse != nil:
 				return CanonicalResponse{}, report, &UnrepresentableError{
@@ -480,6 +539,9 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 				}
 			}
 		}
+		if err := flushBundle(); err != nil {
+			return CanonicalResponse{}, report, err
+		}
 		flushMessage()
 	}
 
@@ -506,6 +568,13 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 			} else {
 				response.Stop = CanonicalStop{Reason: CanonicalStopEndTurn}
 			}
+		case geminiContinuationReason(reason):
+			if response.ContinuationToken == "" {
+				return CanonicalResponse{}, report, upstreamWireError(UpstreamGemini, 0, errors.New("gemini continuation finish reason without a continuationToken"))
+			}
+			response.Status = CanonicalResponseIncomplete
+			response.Stop = CanonicalStop{Reason: CanonicalStopMaxTokens}
+			response.IncompleteReason = reason
 		case reason == "MAX_TOKENS":
 			response.Status = CanonicalResponseIncomplete
 			response.Stop = CanonicalStop{Reason: CanonicalStopMaxTokens}
@@ -605,10 +674,15 @@ func jsonObjectShaped(raw json.RawMessage) bool {
 // reunite the two representations without duplicating or merging signed parts.
 func geminiPartSignature(part geminigeneratecontent.Part, capabilities ChatCapabilities) geminiSignature {
 	thought := part.Thought != nil && *part.Thought
-	return geminiSignature{
+	signed := geminiSignature{
 		Signature:     *part.ThoughtSignature,
 		Text:          part.Text,
 		Thought:       thought,
 		TextInContent: !thought || (capabilities.ProviderReasoningText && !capabilities.ProviderReasoningThinking),
 	}
+	return signed
+}
+
+func geminiContinuationReason(reason string) bool {
+	return reason == "CONTINUATION" || reason == "TOO_MANY_TOOL_CALLS"
 }

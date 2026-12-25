@@ -1,6 +1,8 @@
 package transcode
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -388,16 +390,33 @@ func canonicalContentPartsToChatUserMessage(
 
 // canonicalAssistantTurnToChatMessage renders an assistant turn into a Chat
 // message with content, refusal, and tool calls. replay resolves each call's
-// namespace qualifier for THIS exchange (see namespaceReplayResolve).
+// namespace qualifier for THIS exchange (see namespaceReplayResolve), and
+// current reports whether the turn belongs to the current user turn. It returns
+// false when the turn held only replay records that were dropped: that is no turn
+// to send, and refusing it would end the conversation.
 func canonicalAssistantTurnToChatMessage(
 	turn CanonicalTurn,
 	turnPath string,
 	replay namespaceReplayResolve,
-) (ChatMessage, error) {
+	current bool,
+) (ChatMessage, bool, error) {
 	var blocks []ChatContentBlock
 	var toolCalls []ChatMessageToolCall
 	var refusal *string
+	// callIdentities remembers each canonical call so a missing signature can
+	// be looked up by the same identity the store wrote it under.
+	callIdentities := make(map[string]chatCallIdentity)
+	// Reasoning restored from sealed chat records, per provider member.
+	var restoredReasoningContent, restoredReasoning *string
+	var restoredDetails json.RawMessage
+	var restoredMessageExtra json.RawMessage
+	restoredCallExtra := make(map[GeminiSignatureKey]json.RawMessage)
+	// onlyDropped stays true while every part was a dropped replay record.
+	onlyDropped := len(turn.Parts) > 0
 	for i, part := range turn.Parts {
+		if _, record := part.(CanonicalReasoning); !record {
+			onlyDropped = false
+		}
 		switch value := part.(type) {
 		case CanonicalText:
 			if len(toolCalls) > 0 && value.Text != "" {
@@ -406,7 +425,7 @@ func canonicalAssistantTurnToChatMessage(
 					fmt.Sprintf("%s.parts[%d]", turnPath, i),
 					"text after a tool call is placed in the message's one content field, which precedes its tool calls",
 				); err != nil {
-					return ChatMessage{}, err
+					return ChatMessage{}, false, err
 				}
 			}
 			text := value.Text
@@ -428,11 +447,101 @@ func canonicalAssistantTurnToChatMessage(
 			// request.Artifacts).
 			continue
 
+		case CanonicalReasoning:
+			if value.Kind == reasoningChatExtraContentSignature {
+				if replay.chatReplayMode != "google_extra_content" {
+					if err := replay.report.Lose(replay.policy, FeatureAuthenticatedThinking,
+						fmt.Sprintf("%s.parts[%d]", turnPath, i),
+						"the replayed thought signature is dropped because chat reasoning replay is off or in another mode"); err != nil {
+						return ChatMessage{}, false, err
+					}
+					continue
+				}
+				var record struct {
+					Level      string `json:"level"`
+					CallID     string `json:"call_id"`
+					Signature  string `json:"signature"`
+					Namespace  string `json:"namespace"`
+					FnName     string `json:"fn_name"`
+					ArgsSHA256 string `json:"args_sha256"`
+				}
+				if err := json.Unmarshal(value.Data, &record); err != nil {
+					return ChatMessage{}, false, fmt.Errorf("%s.parts[%d]: %w", turnPath, i, errInvalidReasoning)
+				}
+				extra, err := json.Marshal(map[string]any{
+					"google": map[string]string{"thought_signature": record.Signature},
+				})
+				if err != nil {
+					return ChatMessage{}, false, err
+				}
+				if record.Level == "message" {
+					restoredMessageExtra = extra
+				} else {
+					key := GeminiSignatureKey{CallID: record.CallID, Namespace: record.Namespace, Function: record.FnName, ArgsSHA256: record.ArgsSHA256}
+					if existing, exists := restoredCallExtra[key]; exists && !bytes.Equal(existing, extra) {
+						restoredCallExtra[key] = nil
+					} else {
+						restoredCallExtra[key] = extra
+					}
+				}
+				continue
+			}
+			if value.Kind == reasoningChatReasoningDetails {
+				if replay.chatReplayMode != "reasoning_details" {
+					if err := replay.report.Lose(replay.policy, FeatureAuthenticatedThinking,
+						fmt.Sprintf("%s.parts[%d]", turnPath, i),
+						"the replayed reasoning details are dropped because chat reasoning replay is off or in another mode"); err != nil {
+						return ChatMessage{}, false, err
+					}
+					continue
+				}
+				restoredDetails = append(json.RawMessage(nil), value.Data...)
+				continue
+			}
+			if value.Kind == reasoningChatReasoningText {
+				var record struct {
+					Text        string `json:"text"`
+					SourceField string `json:"source_field"`
+				}
+				if err := json.Unmarshal(value.Data, &record); err != nil {
+					return ChatMessage{}, false, fmt.Errorf("%s.parts[%d]: %w", turnPath, i, errInvalidReasoning)
+				}
+				// Reasoning and reasoning_content are one logical field in two
+				// spellings: the active mode names the outbound member.
+				if replay.chatReplayMode != "reasoning_content" && replay.chatReplayMode != "reasoning" {
+					err := replay.report.Lose(replay.policy, FeatureAuthenticatedThinking,
+						fmt.Sprintf("%s.parts[%d]", turnPath, i),
+						"the replayed reasoning text is dropped because chat reasoning replay is off or in another mode")
+					if err != nil {
+						return ChatMessage{}, false, err
+					}
+					continue
+				}
+				text := record.Text
+				if replay.chatReplayMode == "reasoning_content" {
+					restoredReasoningContent = &text
+				} else {
+					restoredReasoning = &text
+				}
+				continue
+			}
+			if _, ok := restoredMessagePhase(value.Data); ok {
+				if err := loseRestoredMessagePhase(replay.policy, replay.report, fmt.Sprintf("%s.parts[%d]", turnPath, i)); err != nil {
+					return ChatMessage{}, false, err
+				}
+				continue
+			}
+			return ChatMessage{}, false, &UnrepresentableError{
+				Protocol: "chat",
+				Path:     fmt.Sprintf("%s.parts[%d]", turnPath, i),
+				Detail:   "reasoning artifacts cannot be rendered to a chat target",
+			}
+
 		case CanonicalFunctionCall:
 			callID := value.CallID
 			name, err := replay.wireName(value, fmt.Sprintf("%s.parts[%d]", turnPath, i))
 			if err != nil {
-				return ChatMessage{}, err
+				return ChatMessage{}, false, err
 			}
 			arguments := string(value.Arguments)
 			if arguments == "" {
@@ -450,13 +559,69 @@ func canonicalAssistantTurnToChatMessage(
 					Arguments: arguments,
 				},
 			})
+			callIdentities[callID] = chatCallIdentity{namespace: value.Namespace, name: value.Name, args: value.Arguments, blockSignatureStore: value.BlockSignatureStore}
 
 		default:
-			return ChatMessage{}, fmt.Errorf(
+			return ChatMessage{}, false, fmt.Errorf(
 				"assistant message part %d: unknown canonical part %T",
 				i,
 				part,
 			)
+		}
+	}
+	for i := range toolCalls {
+		call := &toolCalls[i]
+		if call.ID == nil {
+			continue
+		}
+		identity, known := callIdentities[*call.ID]
+		if !known || replay.chatReplayMode != "google_extra_content" {
+			continue
+		}
+		key := GeminiSignatureKey{CallID: *call.ID, Namespace: identity.namespace, Function: identity.name, ArgsSHA256: canonicalArgsSHA256(identity.args)}
+		if extra, exists := restoredCallExtra[key]; exists && extra != nil {
+			call.ExtraContent = extra
+			delete(restoredCallExtra, key)
+			continue
+		}
+		for candidate := range restoredCallExtra {
+			if candidate.CallID == *call.ID {
+				identity.blockSignatureStore = true
+				break
+			}
+		}
+		// A missing Gemini-compat signature consults the store. Only the first
+		// call of a message is signed, and only the current turn's is
+		// validated, so no other call needs the documented placeholder.
+		signature := ""
+		if replay.signatureStore != nil && !identity.blockSignatureStore {
+			key := replay.signatureStore.Key(replay.signatureScope, *call.ID, identity.namespace, identity.name, identity.args)
+			if stored, ok := replay.signatureStore.Get(key); ok {
+				signature = stored
+			}
+		}
+		if signature == "" {
+			if i > 0 || !current {
+				continue
+			}
+			signature = replay.signaturePlaceholder
+			if signature == "" {
+				signature = skipThoughtSignatureValidator
+			}
+			if err := replay.report.Lose(replay.policy, FeatureGeminiThoughtSignaturePlaceholder,
+				turnPath+".parts", "no stored thought signature for this call; the documented placeholder is sent"); err != nil {
+				return ChatMessage{}, false, err
+			}
+		}
+		extra, err := json.Marshal(map[string]any{"google": map[string]string{"thought_signature": signature}})
+		if err != nil {
+			return ChatMessage{}, false, err
+		}
+		call.ExtraContent = extra
+	}
+	if len(restoredCallExtra) > 0 {
+		if err := replay.report.loseWithCause(replay.policy, FeatureAuthenticatedThinking, turnPath+".parts", "a signed tool call is ambiguous or no longer matches its replayed identity", "anchor_mismatch"); err != nil {
+			return ChatMessage{}, false, err
 		}
 	}
 	content := ChatMessageContent{ContentBlocks: blocks}
@@ -466,8 +631,13 @@ func canonicalAssistantTurnToChatMessage(
 	// and the operator would see a message the client never wrote. Refuse it
 	// locally instead; the Messages decoder synthesizes an empty text part for
 	// exactly this shape, so a decoder-produced request never reaches here.
-	if len(blocks) == 0 && len(toolCalls) == 0 && refusal == nil {
-		return ChatMessage{}, &UnrepresentableError{
+	if len(blocks) == 0 && len(toolCalls) == 0 && refusal == nil &&
+		restoredReasoningContent == nil && restoredReasoning == nil && len(restoredDetails) == 0 &&
+		len(restoredMessageExtra) == 0 {
+		if onlyDropped {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, &UnrepresentableError{
 			Protocol: "chat",
 			Path:     turnPath,
 			Detail:   "the turn has no content that a chat assistant message can carry after scrubbing proxy-synthesized thinking",
@@ -481,11 +651,16 @@ func canonicalAssistantTurnToChatMessage(
 	if len(blocks) > 0 {
 		message.Content = &content
 	}
-	if len(toolCalls) > 0 || refusal != nil {
+	if len(toolCalls) > 0 || refusal != nil || restoredReasoningContent != nil ||
+		restoredReasoning != nil || len(restoredDetails) > 0 || len(restoredMessageExtra) > 0 {
 		message.ChatAssistantMessage = &ChatAssistantMessage{
-			ToolCalls: toolCalls,
-			Refusal:   refusal,
+			ToolCalls:        toolCalls,
+			Refusal:          refusal,
+			Reasoning:        restoredReasoning,
+			ReasoningContent: restoredReasoningContent,
+			ReasoningDetails: restoredDetails,
+			ExtraContent:     restoredMessageExtra,
 		}
 	}
-	return message, nil
+	return message, true, nil
 }

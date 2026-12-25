@@ -27,6 +27,7 @@ package metrics
 
 import (
 	"cmp"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -108,6 +109,35 @@ type Collector struct {
 	// Per-route stats.
 	mu     sync.RWMutex
 	routes map[string]*routeStats
+
+	// envelopeMu guards every reasoning counter from here down to
+	// envelopeBytes.
+	envelopeMu sync.Mutex
+	// envelopeMisses counts reasoning-envelope drops by cause, bounded by the
+	// small closed reason set the transcoder reports.
+	envelopeMisses map[string]int64
+	// transformations counts upstream reasoning transformations by
+	// dialect and reason.
+	transformations map[string]int64
+	// signatureOps counts Gemini signature-store operations.
+	signatureOps map[string]int64
+	// continuationHops counts auto-continuation hops.
+	continuationHops map[string]int64
+
+	// Envelope operations by {op,outcome}, rejections by reason, native
+	// scrubs by kind, and one bytes histogram per op.
+	envelopeOps        map[EnvelopeOpKey]int64
+	envelopeRejections map[string]int64
+	nativeScrubbed     map[string]int64
+	envelopeBytes      map[string]*EnvelopeByteHistogram
+
+	// Principal-gate refusals by mode and reason.
+	principalMu             sync.Mutex
+	principalAuthRejections map[PrincipalRejectionKey]int64
+
+	// Subscription upstream quota, the latest accepted report per mount.
+	quotaMu sync.Mutex
+	quota   SubscriptionQuota
 
 	// Ring buffer of completed requests.
 	logMu    sync.Mutex
@@ -194,6 +224,26 @@ func (c *Collector) IncCircuitRejected() { c.totalCircuitReject.Add(1) }
 // Like circuit rejections, these are immediate pre-queue rejections: the
 // request never waited for a slot.
 func (c *Collector) IncQueueRejected() { c.totalQueueReject.Add(1) }
+
+// PrincipalRejectionKey labels one principal refusal series.
+type PrincipalRejectionKey struct {
+	Mode   string
+	Reason string
+}
+
+// IncPrincipalAuthRejection increments the pre-admission principal refusal
+// counter for the resolver mode and the closed refusal reason.
+func (c *Collector) IncPrincipalAuthRejection(mode, reason string) {
+	if mode == "" || reason == "" {
+		return
+	}
+	c.principalMu.Lock()
+	if c.principalAuthRejections == nil {
+		c.principalAuthRejections = make(map[PrincipalRejectionKey]int64)
+	}
+	c.principalAuthRejections[PrincipalRejectionKey{Mode: mode, Reason: reason}]++
+	c.principalMu.Unlock()
+}
 
 // RecordStatus records an HTTP status code.
 // A code of 0 is ignored (it indicates the response was never written to).
@@ -531,6 +581,24 @@ func (c *Collector) Reset() {
 	c.mu.Lock()
 	c.routes = make(map[string]*routeStats)
 	c.mu.Unlock()
+	c.envelopeMu.Lock()
+	c.envelopeMisses = nil
+	c.envelopeOps = nil
+	c.envelopeRejections = nil
+	c.nativeScrubbed = nil
+	c.envelopeBytes = nil
+	c.transformations = nil
+	c.signatureOps = nil
+	c.continuationHops = nil
+	c.envelopeMu.Unlock()
+	c.principalMu.Lock()
+	c.principalAuthRejections = nil
+	c.principalMu.Unlock()
+	c.quotaMu.Lock()
+	// The windows, plan and credits are the upstream's current state, not
+	// cumulative counters: they stay until the next report replaces them.
+	c.quota.HeaderUpdates, c.quota.StreamUpdates = 0, 0
+	c.quotaMu.Unlock()
 	c.logMu.Lock()
 	c.logHead = 0
 	c.logCount = 0
@@ -585,6 +653,55 @@ func (c *Collector) Snapshot() Snapshot {
 	s.InFlightLimited = limited
 	s.InFlightPassthrough = passthrough
 	s.RetriesInFlight = c.retriesInFlight.Load()
+
+	c.envelopeMu.Lock()
+	if len(c.envelopeMisses) > 0 {
+		s.EnvelopeMisses = make(map[string]int64, len(c.envelopeMisses))
+		maps.Copy(s.EnvelopeMisses, c.envelopeMisses)
+	}
+	if len(c.envelopeOps) > 0 {
+		s.EnvelopeOperations = make(map[EnvelopeOpKey]int64, len(c.envelopeOps))
+		maps.Copy(s.EnvelopeOperations, c.envelopeOps)
+	}
+	if len(c.envelopeRejections) > 0 {
+		s.EnvelopeRejections = make(map[string]int64, len(c.envelopeRejections))
+		maps.Copy(s.EnvelopeRejections, c.envelopeRejections)
+	}
+	if len(c.nativeScrubbed) > 0 {
+		s.NativeScrubbed = make(map[string]int64, len(c.nativeScrubbed))
+		maps.Copy(s.NativeScrubbed, c.nativeScrubbed)
+	}
+	if len(c.transformations) > 0 {
+		s.ReasoningTransformations = make(map[string]int64, len(c.transformations))
+		maps.Copy(s.ReasoningTransformations, c.transformations)
+	}
+	if len(c.signatureOps) > 0 {
+		s.GeminiSignatureOperations = make(map[string]int64, len(c.signatureOps))
+		maps.Copy(s.GeminiSignatureOperations, c.signatureOps)
+	}
+	if len(c.continuationHops) > 0 {
+		s.ContinuationHops = make(map[string]int64, len(c.continuationHops))
+		maps.Copy(s.ContinuationHops, c.continuationHops)
+	}
+	if len(c.envelopeBytes) > 0 {
+		s.EnvelopeBytes = make(map[string]*EnvelopeByteHistogram, len(c.envelopeBytes))
+		for op, histogram := range c.envelopeBytes {
+			copied := *histogram
+			copied.Counts = append([]int64(nil), histogram.Counts...)
+			s.EnvelopeBytes[op] = &copied
+		}
+	}
+	c.envelopeMu.Unlock()
+	c.principalMu.Lock()
+	if len(c.principalAuthRejections) > 0 {
+		s.PrincipalAuthRejections = make(map[PrincipalRejectionKey]int64, len(c.principalAuthRejections))
+		maps.Copy(s.PrincipalAuthRejections, c.principalAuthRejections)
+	}
+	c.principalMu.Unlock()
+
+	c.quotaMu.Lock()
+	s.SubscriptionQuota = c.quota
+	c.quotaMu.Unlock()
 
 	// Calculate oldest queued age from in-flight snapshot.
 	var oldestQueue time.Duration
@@ -652,6 +769,32 @@ type Snapshot struct {
 	QueuedByRoute          map[string]int64
 	OldestQueuedAgeByRoute map[string]time.Duration
 	CircuitBreaker         *CBStats
+	// EnvelopeMisses counts dropped reasoning-envelope parts by cause, e.g.
+	// ephemeral_key_mismatch or foreign_scope.
+	EnvelopeMisses map[string]int64
+	// PrincipalAuthRejections counts pre-admission principal refusals by
+	// mode and reason.
+	PrincipalAuthRejections map[PrincipalRejectionKey]int64
+	// EnvelopeOperations counts seal/open outcomes.
+	EnvelopeOperations map[EnvelopeOpKey]int64
+	// EnvelopeRejections counts refused envelopes by reason.
+	EnvelopeRejections map[string]int64
+	// NativeScrubbed counts proxy-owned reasoning values scrubbed from
+	// native requests by kind.
+	NativeScrubbed map[string]int64
+	// EnvelopeBytes holds one envelope-size histogram per operation.
+	EnvelopeBytes map[string]*EnvelopeByteHistogram
+	// ReasoningTransformations counts upstream reasoning transformations,
+	// keyed as "dialect\x00reason".
+	ReasoningTransformations map[string]int64
+	// GeminiSignatureOperations counts signature-store operations, keyed as
+	// "op\x00outcome".
+	GeminiSignatureOperations map[string]int64
+	// ContinuationHops counts continuation hops, keyed as "dialect\x00outcome".
+	ContinuationHops map[string]int64
+	// SubscriptionQuota is the latest quota telemetry a subscription
+	// upstream reported through HTTP headers or in-band stream frames.
+	SubscriptionQuota SubscriptionQuota
 }
 
 // CBStats is a snapshot of circuit breaker state for the TUI.
