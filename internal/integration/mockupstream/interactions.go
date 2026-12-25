@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 )
 
@@ -122,7 +121,6 @@ type interactionsInputStep struct {
 type interactionsBehavior struct {
 	allowFunctionStepSignatures bool
 	emitFunctionStepSignatures  bool
-	emitProviderStepSignatures  bool
 	verifyReplayedSignatures    bool
 }
 
@@ -130,7 +128,6 @@ func handleInteractionsCloud(ex *exchange) {
 	handleInteractions(ex, interactionsBehavior{
 		allowFunctionStepSignatures: true,
 		emitFunctionStepSignatures:  true,
-		emitProviderStepSignatures:  true,
 		verifyReplayedSignatures:    true,
 	})
 }
@@ -139,7 +136,6 @@ func handleInteractionsDeveloper(ex *exchange) {
 	handleInteractions(ex, interactionsBehavior{
 		allowFunctionStepSignatures: false,
 		emitFunctionStepSignatures:  false,
-		emitProviderStepSignatures:  true,
 		verifyReplayedSignatures:    true,
 	})
 }
@@ -222,12 +218,18 @@ func handleInteractions(ex *exchange, b interactionsBehavior) {
 				}
 			}
 		default:
+			// Provider tools name their steps <tool>_call and <tool>_result.
+			if step.Type != "user_input" && step.Type != "model_output" &&
+				!strings.HasSuffix(step.Type, "_call") && !strings.HasSuffix(step.Type, "_result") {
+				ex.reject(http.StatusBadRequest, "unknown input step type", interactionsErrorEnvelope("INVALID_ARGUMENT",
+					fmt.Sprintf("Invalid step type %q at 'input[%d]'", step.Type, i)))
+				return
+			}
+			// The simulator signs none of these steps, so a signature on one
+			// was never issued here.
 			if step.Signature != nil && b.verifyReplayedSignatures {
-				bind := binding([]byte("provider"), []byte(step.Type), []byte(stepText(step.Content)))
-				if !ex.sim.verifySignature(ex.profile, *step.Signature, bind) {
-					ex.reject(http.StatusBadRequest, "invalid replayed provider signature", interactionsErrorEnvelope("INVALID_ARGUMENT", "The step signature is invalid."))
-					return
-				}
+				ex.reject(http.StatusBadRequest, "invalid replayed step signature", interactionsErrorEnvelope("INVALID_ARGUMENT", "The step signature is invalid."))
+				return
 			}
 		}
 	}
@@ -334,16 +336,6 @@ func (ex *exchange) interactionsRespond(req *interactionsRequest, b interactions
 			text = "The simulator answered the request."
 		}
 		steps = append(steps, interactionsStep{Type: "model_output", Content: []interactionsContent{{Type: "text", Text: &text}}})
-	}
-	for i, providerType := range ex.turn.ProviderSteps {
-		// The step index keeps identities distinct when one turn carries
-		// several provider steps.
-		step := interactionsStep{Type: providerType, ID: ex.simID("prov", strconv.Itoa(i)), CallID: ex.simID("provcall", strconv.Itoa(i))}
-		step.Content = []interactionsContent{{Type: "text", Text: new("provider step output: " + providerType)}}
-		if b.emitProviderStepSignatures {
-			step.Signature = ex.sim.issueSignature(ex.profile, binding([]byte("provider"), []byte(providerType), []byte(stepText(step.Content))))
-		}
-		steps = append(steps, step)
 	}
 
 	interaction := &interactionsInteraction{

@@ -16,27 +16,20 @@ type toolSelect struct {
 // turn is one scripted upstream answer. Turns are consumed one per upstream
 // request; an exhausted script answers defaultTurn().
 type turn struct {
-	Respond               string      `json:"respond,omitempty"` // text (default) | tool_call | error
-	Text                  string      `json:"text,omitempty"`
-	Thinking              *thinking   `json:"thinking,omitempty"`
-	Redacted              bool        `json:"redacted,omitempty"`
-	ToolSelect            *toolSelect `json:"toolSelect,omitempty"`
-	Compaction            string      `json:"compaction,omitempty"` // threshold | on_demand
-	ContinuationHops      int         `json:"continuationHops,omitempty"`
-	EmptyThinkingHop      bool        `json:"emptyThinkingHop,omitempty"`
-	InlineData            bool        `json:"inlineData,omitempty"`
-	Phases                []string    `json:"phases,omitempty"`
-	HoldAfterChunk        int         `json:"holdAfterChunk,omitempty"`
-	Status                int         `json:"status,omitempty"`
-	ErrorBody             string      `json:"errorBody,omitempty"`
-	LlamaReasoningFormat  string      `json:"llamaReasoningFormat,omitempty"` // deepseek | deepseek-legacy | none
-	Stream                string      `json:"stream,omitempty"`               // auto (default) | force | forbid
-	ItemExtension         bool        `json:"itemExtension,omitempty"`
-	PlaceholderAcceptance string      `json:"placeholderAcceptance,omitempty"` // raw | base64 | both
-	RequireRotatedAuth    bool        `json:"requireRotatedAuth,omitempty"`
-	FinishReason          string      `json:"finishReason,omitempty"`
-	ProviderSteps         []string    `json:"providerSteps,omitempty"`
-	EmptyToolCalls        bool        `json:"emptyToolCalls,omitempty"`
+	Respond          string      `json:"respond,omitempty"` // text (default) | tool_call | error
+	Text             string      `json:"text,omitempty"`
+	Thinking         *thinking   `json:"thinking,omitempty"`
+	Redacted         bool        `json:"redacted,omitempty"`
+	ToolSelect       *toolSelect `json:"toolSelect,omitempty"`
+	Compaction       string      `json:"compaction,omitempty"` // threshold | on_demand
+	ContinuationHops int         `json:"continuationHops,omitempty"`
+	HoldAfterChunk   int         `json:"holdAfterChunk,omitempty"`
+	Status           int         `json:"status,omitempty"`
+	ErrorBody        string      `json:"errorBody,omitempty"`
+	Stream           string      `json:"stream,omitempty"` // auto (default) | force | forbid
+	ItemExtension    bool        `json:"itemExtension,omitempty"`
+	FinishReason     string      `json:"finishReason,omitempty"`
+	EmptyToolCalls   bool        `json:"emptyToolCalls,omitempty"`
 	// InBandStatus scripts an SSE error frame carrying this status after the
 	// response committed, the shape the subscription backend uses.
 	InBandStatus int `json:"inBandStatus,omitempty"`

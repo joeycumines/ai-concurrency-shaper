@@ -9,13 +9,13 @@
 !/integration/**
 
 # Exclude build artifacts and editor metadata inside allowlisted trees.
-*.test
-*.out
-*.swp
-*.swo
-*~
-.DS_Store
-Thumbs.db
+**/*.test
+**/*.out
+**/*.swp
+**/*.swo
+**/*~
+**/.DS_Store
+**/Thumbs.db
 
 # Live-vendor captures carry credentials: never send them to the daemon.
 /integration/manual/captures

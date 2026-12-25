@@ -510,7 +510,7 @@ func TestRealEngineTranscoding(t *testing.T) {
 						t.Errorf("non-streaming answer carried no usage: %s", truncate(res.Body, 1024))
 					}
 					// Reasoning must never leak into visible text as raw tags.
-					if strings.Contains(got.text, "</think>") || strings.Contains(got.text, " thinking") {
+					if strings.Contains(got.text, "</think>") || strings.Contains(got.text, "<think>") {
 						t.Errorf("visible text contains a raw reasoning tag: %q", got.text)
 					}
 				}
@@ -577,7 +577,8 @@ func TestRealEngineCancel(t *testing.T) {
 	defer cancel()
 	dialect := dialectMessages
 	model := "model-chat-deepseek"
-	body := requestBody(dialect, model, "Write a long paragraph about rivers.", true, 512)
+	beforeAborted := abortedRequests(t)
+	body := requestBody(dialect, model, "Write a long paragraph about rivers.", true, 2048)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, shaperURL+"/chat-deepseek"+requestPath(dialect, model, true), bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("build request: %v", err)
@@ -600,16 +601,44 @@ func TestRealEngineCancel(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	cancel()
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if activeSessions(t) == 0 {
-			return
+			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("shaper_active did not return to 0 after cancel")
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
+	if got := abortedRequests(t); got <= beforeAborted {
+		t.Errorf("shaper_aborted_total = %v, want more than %v after a client cancel", got, beforeAborted)
+	}
+}
+
+// abortedRequests reads the shaper_aborted_total counter.
+func abortedRequests(t *testing.T) float64 {
+	t.Helper()
+	cmd := exec.Command("harnessctl", "scrape", "-url", metricsURL+"/metrics", "-family", "shaper_aborted_total")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("scrape shaper_aborted_total: %v", err)
+	}
+	var samples []struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(out, &samples); err != nil {
+		t.Fatalf("decode scrape: %v", err)
+	}
+	var total float64
+	for _, sample := range samples {
+		var value float64
+		if _, err := fmt.Sscanf(sample.Value, "%g", &value); err != nil {
+			t.Fatalf("unparsable aborted sample %q: %v", sample.Value, err)
+		}
+		total += value
+	}
+	return total
 }
 
 // activeSessions reads the shaper_active gauge.

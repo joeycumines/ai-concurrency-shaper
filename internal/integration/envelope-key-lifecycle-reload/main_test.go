@@ -368,12 +368,11 @@ func TestSymlinkSwapReload(t *testing.T) {
 	if err := os.Chmod("/keys/data2/key", 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// The atomic swap: rename the new directory over the old one.
-	_ = os.RemoveAll("/keys/data-old")
-	if err := os.Rename("/keys/data", "/keys/data-old"); err != nil {
+	// The atomic swap: rename a fresh symlink over the existing one.
+	if err := os.Symlink("data2/key", "/keys/current.tmp"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename("/keys/data2", "/keys/data"); err != nil {
+	if err := os.Rename("/keys/current.tmp", "/keys/current"); err != nil {
 		t.Fatal(err)
 	}
 	signalHUP(t)
@@ -422,9 +421,23 @@ func TestInFlightRequestCompletesOnPinnedSnapshot(t *testing.T) {
 		t.Fatal("the slow request never reached the upstream")
 	}
 
-	// Rotate while it is in flight.
+	// Rotate while it is in flight, and wait until the rotated keyring is
+	// actually active before releasing the slow upstream: otherwise the request
+	// can finish before the reload lands and the pinned-snapshot assertion
+	// proves nothing.
 	writeKeyFile(t, freshKey(t)+"\n"+oldFile)
 	signalHUP(t)
+	reloadDeadline := time.Now().Add(10 * time.Second)
+	for {
+		_, token := sealTurn(t, shaperAURL, "/p")
+		if envelopeKid(t, token) != pinnedKid {
+			break
+		}
+		if time.Now().After(reloadDeadline) {
+			t.Fatal("the rotated keyring never became active")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	close(slowGate.release)
 
 	select {

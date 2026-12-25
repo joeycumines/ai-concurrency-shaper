@@ -24,6 +24,11 @@
 # N.B. docker compose files
 TEST_COMPOSE_FILES=("$@")
 
+if [ "${#TEST_COMPOSE_FILES[@]}" -eq 0 ]; then
+  echo "usage: hack/run-tests-in-docker-compose.sh DOCKER_COMPOSE_FILE_PATHS..." >&2
+  exit 1
+fi
+
 # Test exit code is determined by the exit code of this service. Also used to
 # filter the log output.
 TEST_COMPOSE_SERVICE="${TEST_COMPOSE_SERVICE:-main}"
@@ -36,9 +41,9 @@ die() {
   exit 1
 }
 
-# defaults to the basename of TEST_COMPOSE_PROJECT_DIRECTORY
+# defaults to a compose-safe form of the basename of TEST_COMPOSE_PROJECT_DIRECTORY
 if [ -z "$TEST_COMPOSE_PROJECT_NAME" ] &&
-  ! TEST_COMPOSE_PROJECT_NAME="integration-$( (cd "$TEST_COMPOSE_PROJECT_DIRECTORY" && v="$(pwd)" && basename "$v"))"; then
+  ! TEST_COMPOSE_PROJECT_NAME="$( (cd "$TEST_COMPOSE_PROJECT_DIRECTORY" && v="$(pwd)" && slug="$(printf '%s' "$(basename "$v")" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g')" && printf 'integration-%s' "$slug"))"; then
   die "failed to set TEST_COMPOSE_PROJECT_NAME"
 fi
 
@@ -108,7 +113,7 @@ cleanup_test() {
   build_compose_command "$1" rm -f -s -v
   exec_test 1 3 "${compose_command[@]}" || exit_code=1
 
-  build_compose_command "$1" down --rmi local --remove-orphans
+  build_compose_command "$1" down --rmi local --remove-orphans --volumes
   exec_test 1 3 "${compose_command[@]}" || exit_code=1
 
   return "$exit_code"
@@ -168,12 +173,12 @@ q
     return 1
 }
 
-all_traps=(EXIT ERR INT TERM)
+interrupted=0
 cleanup() {
   exit_code="$?"
 
   # remove traps to avoid recursion on error and stop looping on interrupt
-  trap - "${all_traps[@]}"
+  trap - EXIT ERR INT TERM
 
   # Guarantee logs are dumped if the script is interrupted mid-test
   if [ -n "${active_test_file:-}" ]; then
@@ -186,9 +191,15 @@ cleanup() {
       cleanup_test "${test_file}" ||
       true
   done
+  # An interrupt must never be reported as a passing run, whatever the
+  # interrupted compose process returned.
+  if [ "$interrupted" -ne 0 ] && [ "$exit_code" -eq 0 ]; then
+    exit_code=130
+  fi
   exit "$exit_code"
 }
-trap cleanup "${all_traps[@]}"
+trap cleanup EXIT ERR
+trap 'interrupted=1; exit 130' INT TERM
 
 start_time="$(date -u +%s)"
 end_time=""

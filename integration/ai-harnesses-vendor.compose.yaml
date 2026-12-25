@@ -15,7 +15,7 @@ services:
   # Reference-handle mode needs a shared store and a key file both the shaper
   # and the driver can see.
   redis:
-    image: redis:8-alpine
+    image: redis:8.12.2-alpine
 
   keyinit:
     image: alpine:3.25
@@ -539,6 +539,11 @@ services:
       - "10ms"
       - "-cb-max-penalty"
       - "10ms"
+      # The real Gemini CLI always sends generationConfig.topK; the
+      # OpenAI-dialect targets cannot carry it, so the suite opts into the
+      # documented top_k loss approval to exercise the direction.
+      - "-transcode-allow-loss"
+      - "top_k"
       - "-transcode-route"
       - "messages@/v1/messages=responses@/v1/responses"
       - "-native-route"
@@ -605,6 +610,11 @@ services:
       - "10ms"
       - "-cb-max-penalty"
       - "10ms"
+      # The real Gemini CLI always sends generationConfig.topK; the
+      # OpenAI-dialect targets cannot carry it, so the suite opts into the
+      # documented top_k loss approval to exercise the direction.
+      - "-transcode-allow-loss"
+      - "top_k"
       - "-transcode-route"
       - "messages@/v1/messages=interactions@/v1beta/interactions"
       - "-transcode-route"
@@ -638,6 +648,11 @@ services:
       - "10ms"
       - "-cb-max-penalty"
       - "10ms"
+      # The real Gemini CLI always sends generationConfig.topK; the
+      # OpenAI-dialect targets cannot carry it, so the suite opts into the
+      # documented top_k loss approval to exercise the direction.
+      - "-transcode-allow-loss"
+      - "top_k"
       - "-transcode-route"
       - "messages@/v1/messages=chat-completions@/v1/chat/completions"
       - "-transcode-route"

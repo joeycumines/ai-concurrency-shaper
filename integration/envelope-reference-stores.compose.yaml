@@ -1,8 +1,8 @@
 # Paths in this file resolve relative to the repository root.
 #
-# Reference-handle store suite: two shaper replicas sharing each real
-# Redis-compatible backend (Redis 8 over TLS with an ACL user, Valkey 9,
-# Redis 6.0 with single-argument AUTH), plus reference, hybrid, short-TTL, and
+# Reference-handle store suite: two shaper replicas sharing the Redis 8 backend
+# over TLS with an ACL user, Valkey 9 and Redis 6.0 (single-argument AUTH) each
+# served by one replica, plus reference, hybrid, short-TTL, and
 # unavailable-store providers on one replica. The driver hosts the scripted
 # upstream and speaks RESP to inspect stored values.
 include:
@@ -10,7 +10,7 @@ include:
 
 services:
   redis8:
-    image: redis:8-alpine
+    image: redis:8.12.2-alpine
     command:
       - "redis-server"
       - "--port"
@@ -38,7 +38,7 @@ services:
       - ./internal/integration/envelope-reference-stores/fixtures:/certs:ro
 
   valkey:
-    image: valkey/valkey:9-alpine
+    image: valkey/valkey:9.2.2-alpine
     command: ["valkey-server", "--requirepass", "valkeypass"]
 
   redis6:
@@ -340,7 +340,7 @@ services:
       - redis8
 
   redis-outage:
-    image: redis:8-alpine
+    image: redis:8.12.2-alpine
     command: ["redis-server", "--requirepass", "outagepass"]
 
   shaper-outage:

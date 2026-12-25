@@ -437,19 +437,7 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 	case "vllm":
 		message.Reasoning = reasoningFieldContent()
 	case "llamacpp":
-		switch ex.turn.LlamaReasoningFormat {
-		case "deepseek-legacy":
-			message.ReasoningContent = reasoningFieldContent()
-			if reasoning != "" {
-				message.Content = new(" thinking" + reasoning + "</think>" + text)
-			}
-		case "none":
-			if reasoning != "" {
-				message.Content = new(" thinking" + reasoning + "</think>" + text)
-			}
-		default: // deepseek
-			message.ReasoningContent = reasoningFieldContent()
-		}
+		message.ReasoningContent = reasoningFieldContent()
 	case "openrouter":
 		message.Reasoning = reasoningFieldContent()
 		message.ReasoningDetails = ex.openRouterDetails(reasoning)
@@ -458,7 +446,9 @@ func (ex *exchange) chatRespond(req *chatRequest, b chatBehavior) {
 			message.ExtraContent = &chatExtraContent{Google: &chatGoogle{ThoughtSignature: ex.sim.issueSignature(ex.profile, binding([]byte("message"), []byte(text)))}}
 		}
 	}
-	message.ToolCalls = &toolCalls
+	if len(toolCalls) > 0 {
+		message.ToolCalls = &toolCalls
+	}
 	if ex.turn.EmptyToolCalls {
 		empty := []chatToolCall{}
 		message.ToolCalls = &empty

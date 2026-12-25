@@ -1,10 +1,9 @@
 # Paths in this file resolve relative to the repository root.
 #
-# The 20-direction pre-rework transcode baseline: every (client dialect x
-# upstream dialect) direction, streaming and non-streaming, driven against the
-# 16-profile adversarial upstream simulator. The expectation table in the Go
-# driver pins CURRENT behaviour; later milestones flip exactly the cells their
-# product change fixes.
+# The 20-direction transcode matrix: every (client dialect x upstream dialect)
+# direction, streaming and non-streaming, driven against the 16-profile
+# adversarial upstream simulator. The expectation table in the Go driver pins
+# the observed behaviour of every cell.
 include:
   - integration/shaper-compose-include.yaml
   - integration/upstream-sim-compose-include.yaml

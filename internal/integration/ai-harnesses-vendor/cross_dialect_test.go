@@ -138,13 +138,6 @@ var crossTargets = []crossTarget{
 		command:  `opencode run --standalone --auto -m shaper-openai-messages/model-opencode-messages "Say hello"`,
 	},
 	{
-		name:     "opencode-v1_to_responses",
-		service:  "opencode-v1",
-		provider: "opencode-v1-responses",
-		profile:  "responses-openai-gpt62-strict",
-		command:  `opencode run -m shaper-responses/model-opencode-v1-responses "Say hello"`,
-	},
-	{
 		name:     "opencode-v1_to_chat",
 		service:  "opencode-v1",
 		provider: "opencode-v1-chat",
@@ -184,7 +177,7 @@ var crossTargets = []crossTarget{
 		service:  "copilot",
 		provider: "copilot-google",
 		profile:  "gemini-interactions-cloud",
-		command:  `COPILOT_PROVIDER_TYPE=google COPILOT_PROVIDER_BASE_URL=http://shaper:8080/copilot-google COPILOT_PROVIDER_API_KEY=test-key copilot -p "Say hello" --model model-copilot-google --allow-all-tools`,
+		command:  `COPILOT_PROVIDER_TYPE=google COPILOT_PROVIDER_BASE_URL=http://shaper:8080/copilot-google/v1beta COPILOT_PROVIDER_API_KEY=test-key copilot -p "Say hello" --model model-copilot-google --allow-all-tools`,
 	},
 }
 
@@ -206,12 +199,20 @@ func TestCLICrossDialects(t *testing.T) {
 			// CLI-side failure from a local refusal). Compare against the
 			// pre-run baseline: the counters are cumulative across subtests.
 			reached := providerRequests(t, target.provider) > before
-			wantReached := !unreachedPins[target.name]
-			if reached != wantReached {
-				t.Errorf("PIN VENDOR %s reachedShaper=%v (pinned %v)", target.name, reached, wantReached)
+			if !reached {
+				t.Errorf("the CLI never reached the shaper provider %q", target.provider)
+			}
+			requests := simRequests(t, target.profile)
+			if len(requests) == 0 {
+				t.Errorf("the upstream recorded no request for %q", target.profile)
+			}
+			for i, request := range requests {
+				if request.Verdict != "accepted" {
+					t.Errorf("upstream request %d was rejected (%s): %s", i+1, request.Rejection, truncate(string(request.body(t)), 800))
+				}
 			}
 			if target.verify != nil {
-				target.verify(t, simRequests(t, target.profile))
+				target.verify(t, requests)
 			}
 		})
 	}

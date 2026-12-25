@@ -55,17 +55,24 @@ func rotateEnvelopeKey(t *testing.T) {
 		}
 		return 0
 	}
+	// Each step is proven by the shaper having reloaded it: a key file rewrite
+	// the process ignored would make the survival assertions vacuous, and the
+	// second step must not run before [old, new] is active.
+	awaitReload := func(before float64, what string) {
+		t.Helper()
+		waitFor(t, what, 10*time.Second, func() error {
+			if got := reloads(); got <= before {
+				return fmt.Errorf("successful keyring reloads = %v, want more than %v", got, before)
+			}
+			return nil
+		})
+	}
 	before := reloads()
 	write(string(current) + next + "\n")
+	awaitReload(before, "the shaper to reload [old, new]")
+	mid := reloads()
 	write(next + "\n" + string(current))
-	// The rotation is only proven by the shaper having reloaded: a key file
-	// rewrite the process ignored would make the survival assertions vacuous.
-	waitFor(t, "the shaper to reload the rotated keyring", 10*time.Second, func() error {
-		if got := reloads(); got <= before {
-			return fmt.Errorf("successful keyring reloads = %v, want more than %v", got, before)
-		}
-		return nil
-	})
+	awaitReload(mid, "the shaper to reload [new, old]")
 }
 
 // sighup sends a real SIGHUP to the shaper through the shared PID namespace.

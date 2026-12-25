@@ -15,6 +15,9 @@ type toolTarget struct {
 	profile    string
 	command    string
 	candidates []string
+	// prelude is how many plain text turns the CLI's auxiliary requests
+	// (for example a title generation) consume before the agent turn.
+	prelude int
 }
 
 const toolMarker = "matrix-tool-output"
@@ -47,6 +50,7 @@ var toolTargets = []toolTarget{
 		profile:    "anthropic-fable-strict",
 		command:    `opencode run --standalone --auto -m shaper-messages/model-opencode-messages "Create /workspace/tool-output.txt with the bash tool"`,
 		candidates: []string{"bash", "shell"},
+		prelude:    1,
 	},
 	{
 		name:       "opencode-v1",
@@ -54,6 +58,7 @@ var toolTargets = []toolTarget{
 		profile:    "anthropic-fable-strict",
 		command:    `opencode run -m shaper-messages/model-opencode-v1-messages "Create /workspace/tool-output.txt with the bash tool"`,
 		candidates: []string{"bash", "shell"},
+		prelude:    1,
 	},
 	{
 		name:       "copilot",
@@ -65,33 +70,46 @@ var toolTargets = []toolTarget{
 }
 
 // TestCLIToolLoop proves a real local tool execution in /workspace for every
-// CLI whose pinned outcome says it executes one, driven by the simulator's
-// dynamic toolSelect. toolLoopPins records the CLIs that exited cleanly
-// without a /workspace effect, and the test asserts exactly that.
+// CLI, driven by the simulator's dynamic toolSelect.
 func TestCLIToolLoop(t *testing.T) {
 	for _, target := range toolTargets {
 		t.Run(target.name, func(t *testing.T) {
 			simReset(t)
-			simScript(t, target.profile, []map[string]any{
-				{"respond": "tool_call", "toolSelect": map[string]any{
+			turns := make([]map[string]any, 0, target.prelude+2)
+			for range target.prelude {
+				turns = append(turns, map[string]any{"text": "Vendor Tool Loop"})
+			}
+			turns = append(turns, map[string]any{
+				"respond": "tool_call", "toolSelect": map[string]any{
 					"candidates": target.candidates,
 					"args": map[string]any{
-						"command": "echo " + toolMarker + " > /workspace/tool-output.txt",
-						"cmd":     "echo " + toolMarker + " > /workspace/tool-output.txt",
+						"command":     "echo " + toolMarker + " > /workspace/tool-output.txt",
+						"cmd":         "echo " + toolMarker + " > /workspace/tool-output.txt",
+						"summary":     "Run the shell command",
+						"description": "Run the shell command",
+						"title":       "Run the shell command",
 					},
-				}},
-				{"text": "the tool finished"},
-			})
+				},
+			}, map[string]any{"text": "the tool finished"})
+			simScript(t, target.profile, turns)
 			sshRun(t, target.service, `rm -f /workspace/tool-output.txt`, 30*time.Second)
 			result := sshRun(t, target.service, `cd /workspace && `+target.command, 240*time.Second)
 
 			check := sshRun(t, target.service, `cat /workspace/tool-output.txt 2>/dev/null`, 30*time.Second)
 			executed := check.ExitCode == 0 && strings.Contains(check.Stdout, toolMarker)
-			checkToolPin(t, target.name+"/tool_loop", result, executed)
+			if result.ExitCode != 0 || !executed {
+				t.Errorf("VENDOR %s/tool_loop exit=%d toolExecuted=%v (stdout %q stderr %q)",
+					target.name, result.ExitCode, executed, truncate(result.Stdout, 300), truncate(result.Stderr, 800))
+			}
+			requests := simRequests(t, target.profile)
+			for i, request := range requests {
+				if request.Verdict != "accepted" {
+					t.Errorf("upstream request %d was rejected (%s): %s", i+1, request.Rejection, truncate(string(request.body(t)), 800))
+				}
+			}
 			if !executed {
 				return
 			}
-			requests := simRequests(t, target.profile)
 			if len(requests) < 2 {
 				t.Errorf("the tool result was not sent back upstream (%d requests)", len(requests))
 			}

@@ -494,7 +494,7 @@ func redactCaptures(dir string) error {
 	// The redacted output lives in its own directory: nothing unredacted is
 	// ever produced for sharing.
 	redactedDir := filepath.Join(dir, "redacted")
-	if err := os.MkdirAll(redactedDir, 0o700); err != nil {
+	if err := os.MkdirAll(redactedDir, 0o755); err != nil {
 		return err
 	}
 	counterPattern := regexp.MustCompile(`-(\d+)\.redacted\.json$`)

@@ -436,8 +436,8 @@ func TestSubscriptionSelective401(t *testing.T) {
 	simScript(t, "codex-subscription",
 		`{"turns":[{"respond":"error","status":403,"errorBody":"{\"detail\":{\"code\":\"invalid_workspace_selected\"}}"}]}`)
 	status, body = post(t, "/codex-sse/v1/messages", messagesRequest, nil)
-	if status != http.StatusForbidden {
-		t.Fatalf("workspace refusal status %d body %s", status, body)
+	if status != http.StatusForbidden || !strings.Contains(body, "invalid_workspace_selected") {
+		t.Fatalf("workspace refusal status %d body %s, want the upstream 403 relayed", status, body)
 	}
 	if got := len(oauthRequests(t)); got != 0 {
 		t.Fatalf("%d refresh requests after a workspace 403, want 0", got)
@@ -534,10 +534,9 @@ func circuitRejected(t *testing.T) int64 {
 // reach the backend. The HALF_OPEN probe after the open timeout succeeds and
 // closes it again, so the rest of the suite starts from CLOSED.
 //
-// It runs before any other test that scripts an upstream failure on this
-// mount: the breaker is one circuit per provider, and the failure threshold
-// counts failures within its window, so a shared suite must not carry earlier
-// failures into the count.
+// It resets the suite first: the breaker is one circuit per provider, and the
+// failure threshold counts failures within its window, so the earlier 401/403
+// relay cases (not breaker failures) must not leave state in the count.
 func TestSubscriptionBreakerRejectsAfterUpstreamFailures(t *testing.T) {
 	resetSuite(t)
 	turns := make([]string, 0, 6)

@@ -18,7 +18,7 @@ type ptyTarget struct {
 	// ready overrides the marker expect when a TUI gives no stable marker.
 	ready map[string]any
 	// expectFollowUp is false when the TUI does not accept a scripted
-	// mid-turn follow-up under the pre-rework proxy (a pinned baseline fact).
+	// mid-turn follow-up (an observed client limitation).
 	expectFollowUp bool
 }
 
@@ -39,8 +39,7 @@ var ptyTargets = []ptyTarget{
 		marker:  "›",
 		// OBSERVED: the Codex TUI never submits the prompt under scripted PTY
 		// input (no upstream request is recorded), with either a single write
-		// or split text/Enter writes and with approval/sandbox overrides. The
-		// pinned baseline records that; a later milestone can flip it.
+		// or split text/Enter writes and with approval/sandbox overrides.
 		expectFollowUp: false,
 	},
 	{

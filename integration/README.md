@@ -47,8 +47,8 @@ A genuine C++ `llama-server` (pinned immutable `ghcr.io/ggml-org/llama.cpp:serve
 
 Both suites run each agentic CLI in its own isolated SSH container against the offline simulator through the scratch `shaper`, and assert only product-observable behaviour (the simulator's recorded upstream requests, `/workspace` effects, `/metrics`, stream lifecycle events) — never the model's prose.
 
-- **Vendor suite:** claude-code, codex, gemini-cli, opencode, opencode-v1, copilot. Each target is driven through its assigned directions (native and cross-dialect), headless multi-turn, a scripted tool loop, mid-stream `SIGINT` (upstream cancel observed, `shaper_active` back to 0) plus a recovery prompt, and a mid-turn follow-up in its fixed interaction mode (`ptySteering` through a real PTY, or `headlessResume`).
-- **BYOK suite:** pi, droid, cline, kilo, qwen-code, crush, continue-cli, aider, goose, each with offline provider configs baked into its image target. Across the suite every upstream dialect is reached cross-dialect by at least two targets; each target proves tool execution (aider applies an edit block; crush is the one exception: both its headless run and its TUI replay no executed tool call in this harness, so crush has no tool-execution proof and the observation is pinned), `SIGINT` cancellation + recovery, a resumed follow-up where the CLI supports one headlessly, and a PTY follow-up for the interactive-only targets (pi, kilo, crush). pi also switches models mid-session across two upstream mounts.
+- **Vendor suite:** claude-code, codex, gemini-cli, opencode, opencode-v1, copilot. Each target is driven through its assigned directions (native and cross-dialect), headless multi-turn, a scripted tool loop, mid-stream `SIGINT` (upstream cancel observed, `shaper_active` back to 0) plus a recovery prompt, and a mid-turn follow-up where its interaction mode supports one (`ptySteering` through a real PTY, or `headlessResume`; the pinned exceptions record the CLIs that never submit a scripted follow-up).
+- **BYOK suite:** pi, droid, cline, kilo, qwen-code, crush, continue-cli, aider, goose, each with offline provider configs baked into its image target. Across the suite every upstream dialect is reached cross-dialect by at least two targets; each target proves tool execution where the CLI executes one (aider applies an edit block), `SIGINT` cancellation + recovery, a resumed follow-up where the CLI supports one headlessly, and a PTY follow-up for the interactive-only targets (pi, kilo, crush). pi also switches models mid-session across two upstream mounts.
 
 ### Reference-handle stores (`integration/envelope-reference-stores.compose.yaml`)
 
@@ -73,7 +73,7 @@ already in flight when the keyring rotates finishes on its pinned snapshot.
 
 ### Upstream chat replay (`integration/upstream-chat-replay.compose.yaml`)
 
-One shaper mount per replay mode (`off`, `reasoning_content`, `reasoning`, `reasoning_details`, `google_extra_content`) serves all four client dialects toward a scripted chat upstream the driver hosts. Each mode restores exactly its own provider member and `off` restores none; a streamed turn is covered for every record family; and a second mount with the same mode but another upstream proves the three-axis scope - a record from one backend is dropped by the other and still restores at home.
+One shaper mount per replay mode (`off`, `reasoning_content`, `reasoning`, `reasoning_details`, `google_extra_content`) serves all four client dialects toward a scripted chat upstream the driver hosts. Each mode restores exactly its own provider member and `off` restores none; a streamed turn is covered for every record family; and a second mount with the same mode but another upstream proves the account axis of the scope - a record from one backend is dropped by the other and still restores at home.
 
 ### Live Prometheus telemetry (`integration/telemetry-prometheus.compose.yaml`)
 
@@ -89,7 +89,7 @@ The production shaper runs behind a real Dex issuer, an nginx edge and a verifie
 
 ### Core reasoning envelopes (`integration/reasoning-envelopes-core.compose.yaml`)
 
-The production shaper against a scripted upstream the driver hosts. It proves sealing and restoration of opaque reasoning, the three-axis scope (principal, account, target) so a mismatch on one axis never restores, keyless native scrubbing of proxy wrappers, the aggregate request budget, malformed and tampered refusals, a post-commit refusal honoring the SSE boundary, and the exported envelope metric families - asserted on wire bytes, never on prose.
+The production shaper against a scripted upstream the driver hosts. It proves sealing and restoration of opaque reasoning, the account and target axes of the scope (the principals suite proves the principal axis), keyless native scrubbing of proxy wrappers, the aggregate request budget, malformed and tampered refusals, a post-commit refusal honoring the SSE boundary, and the exported envelope metric families - asserted on wire bytes, never on prose.
 
 ### The transcode matrix (`integration/transcode-matrix-baseline.compose.yaml`)
 
@@ -137,7 +137,7 @@ Where a suite needs a full multi-profile vendor surface it talks to one adversar
     }
     ```
   - Never use Go build tags to segment integration tests. Regular `go test ./...` compiles the package and exits 0 immediately without touching Docker.
-  - Each package provides `internal/integration/<name>/Dockerfile` built with `context: .`, compiling a static `CGO_ENABLED=0` test binary via `go test -c -o /usr/local/bin/<name> ./internal/integration/<name>` and invoking it as the Compose `main` service with `command: ["-integration", "-test.v"]`.
+  - Each package provides `internal/integration/<name>/Dockerfile` built with `context: .`, compiling a static `CGO_ENABLED=0` test binary via `go test -c -o /usr/local/bin/integration.test ./internal/integration/<name>` and invoking it as the Compose `main` service with `ENTRYPOINT ["/usr/local/bin/integration.test", "-integration", "-test.v"]` (or the equivalent `command`).
   - **NEVER install AI CLI tools into the `main` test container.** Keep `main` minimal (Go test binary + `openssh-client` + `ca-certificates` on `alpine:3.25`); every AI agent tool runs in its own separate Compose service container driven over SSH.
 - **Readiness against the `scratch` proxy image:** The root [Dockerfile](../Dockerfile) builds a minimal `FROM scratch` production image with no shell, `curl`, or `wget`. Do not add a shell or probe tools to the production image; wait for readiness from the `main` test binary (TCP dial or HTTP `GET` against `-metrics-bind` `/metrics`).
 - **Avoid host collisions:** Never publish fixed host ports in automated compose files; communicate strictly over Compose service DNS inside the isolated `internal: true` network.
@@ -151,8 +151,8 @@ Prefer **Docker Hub Official Images** (`golang:...`, `alpine:...`, `redis:...`, 
 | Go builder / test compilation | `golang:1.27.5` | Matches `go.mod`; compile static binaries with `CGO_ENABLED=0`. |
 | Minimal rootfs / cert & shell utils | `alpine:3.25` | Used by the root `Dockerfile` (`scratch` rootfs) and the `agent-harness.dockerfile` base. |
 | Musl Bun binary source | `oven/bun:1.4.5-alpine` | Official musl-linked Bun copied into `alpine:3.25` (Alpine 3.25 apk does not package `bun`). Use `oven/bun:1.4.5-slim` only if a specific agent tool target requires a glibc fallback stage. |
-| Reference store (modern Redis / RESP3) | `redis:8-alpine` | TLS (`rediss://`), ACL users, and the full RESP3 surface |
-| Reference store (Valkey drop-in) | `valkey/valkey:9-alpine` (or `8-alpine`) | Verifies BSD-licensed Valkey compatibility alongside Redis |
+| Reference store (modern Redis / RESP3) | `redis:8.12.2-alpine` | TLS (`rediss://`), ACL users, and the full RESP3 surface |
+| Reference store (Valkey drop-in) | `valkey/valkey:9.2.2-alpine` | Verifies BSD-licensed Valkey compatibility alongside Redis |
 | Reference store (legacy Redis < 6.2) | `redis:6.0-alpine` | Verifies the single-argument `AUTH` form and that the unconditional Lua compare-and-delete works unchanged on an old server |
 | Trusted reverse proxy / mTLS edge | `nginx:1.29-alpine` (or `caddy:2-alpine`, `envoyproxy/envoy:v1.40.2`) | Exercises real reverse-proxy `trusted-header` CIDR acceptance/spoofing and TLS/mTLS termination. |
 | OIDC / JWKS Identity Provider | `ghcr.io/dexidp/dex:v2.46.1-alpine` (or `ghcr.io/navikt/mock-oauth2-server:3.0.1`) | Real OIDC discovery + JWKS rotation; pair with an in-network Go JWKS server for deterministic RS256/PS256/ES256/ES384/ES512/EdDSA and negative algorithm-confusion tests. |

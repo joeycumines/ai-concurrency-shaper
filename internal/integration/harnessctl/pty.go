@@ -47,15 +47,30 @@ func (c *captured) String() string {
 	return c.buf.String()
 }
 
-// waitFor polls the transcript until the pattern matches or the deadline hits.
-func (c *captured) waitFor(pattern *regexp.Regexp, timeout time.Duration) error {
+// Len reports the transcript length.
+func (c *captured) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.Len()
+}
+
+// waitFor polls the transcript from the given offset until the pattern matches
+// or the deadline hits, returning the end offset of the match. Searching from
+// the offset means an expect after a send can never match older output.
+func (c *captured) waitFor(pattern *regexp.Regexp, from int, timeout time.Duration) (int, error) {
 	deadline := time.Now().Add(timeout)
 	for {
-		if pattern.MatchString(c.String()) {
-			return nil
+		c.mu.Lock()
+		text := c.buf.String()
+		c.mu.Unlock()
+		if from > len(text) {
+			from = len(text)
+		}
+		if loc := pattern.FindStringIndex(text[from:]); loc != nil {
+			return from + loc[1], nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out after %s waiting for %q", timeout, pattern.String())
+			return 0, fmt.Errorf("timed out after %s waiting for %q", timeout, pattern.String())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -147,6 +162,9 @@ func runPTY(args []string) error {
 			"steps":      stepTimings,
 		})
 	}()
+	// expectFrom advances past every send and every matched expect, so a later
+	// expect observes only new output.
+	expectFrom := 0
 	for i, step := range script.Steps {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -158,10 +176,12 @@ func runPTY(args []string) error {
 			if _, err := ptmx.Write([]byte(step.Send)); err != nil {
 				return fmt.Errorf("step %d send: %w", i+1, err)
 			}
+			expectFrom = transcript.Len()
 		case step.CtrlC:
 			if _, err := ptmx.Write([]byte{0x03}); err != nil {
 				return fmt.Errorf("step %d ctrl-c: %w", i+1, err)
 			}
+			expectFrom = transcript.Len()
 		case step.Expect != "":
 			pattern, err := regexp.Compile(step.Expect)
 			if err != nil {
@@ -177,9 +197,11 @@ func runPTY(args []string) error {
 			if remaining < timeout {
 				timeout = remaining
 			}
-			if err := transcript.waitFor(pattern, timeout); err != nil {
+			end, err := transcript.waitFor(pattern, expectFrom, timeout)
+			if err != nil {
 				return fmt.Errorf("step %d: %w", i+1, err)
 			}
+			expectFrom = end
 		case step.SimWaitHeld != "":
 			timeout := 30 * time.Second
 			if step.Timeout != "" {

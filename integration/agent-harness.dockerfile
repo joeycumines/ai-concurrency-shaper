@@ -138,9 +138,9 @@ ENTRYPOINT ["/usr/local/bin/agent-harness-entrypoint.sh"]
 
 FROM oven/bun:${BUN_VERSION}-slim AS bun-glibc
 
-FROM node:22-bookworm-slim AS node-bin
+FROM node:22.24.0-bookworm-slim AS node-bin
 
-FROM debian:bookworm-slim AS base-glibc
+FROM debian:bookworm-20261218-slim AS base-glibc
 
 ARG BUN_INSTALL_VERSION=latest
 

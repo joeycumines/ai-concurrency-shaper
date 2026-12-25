@@ -42,12 +42,6 @@ func activeSessions(t *testing.T) float64 {
 	return total
 }
 
-// breakerStates reads every shaper_breaker_state sample.
-func breakerStates(t *testing.T) []metricSample {
-	t.Helper()
-	return scrape(t, "shaper_breaker_state")
-}
-
 // streamHasErrorEvent reports whether a client SSE body carries a dialect
 // error terminal.
 func streamHasErrorEvent(dialect clientDialect, body []byte) bool {
@@ -138,6 +132,17 @@ func testS2ToolLoop(t *testing.T, cell matrixCell, profile string, stream bool) 
 			dumpUpstreamRequests(t, profile)
 		}
 	}
+	if res.Status == 200 && err == nil && len(turn.toolCalls) > 0 {
+		conv.appendAssistant(turn)
+		conv.appendToolResults(turn.toolCalls, []string{`{"temperature":18,"conditions":"rainy"}`})
+		res, turn, err = runTurn(t, cell, profile, conv, "Now give the final answer.", opts)
+		if !checkOutcome(t, stepKey(key, "t3"), expectStep(S2, cell, profile, "t3", stream), res, turn, err) {
+			dumpUpstreamRequests(t, profile)
+		}
+		if res.Status == 200 && err == nil && !strings.Contains(turn.text, "S2 final answer") {
+			t.Errorf("third tool-loop turn did not deliver the final answer: %q", turn.text)
+		}
+	}
 	assertNoEnvelopeLeak(t, profile)
 }
 
@@ -209,7 +214,9 @@ func testS3ReasoningReplay(t *testing.T, cell matrixCell, profile string, stream
 	}
 
 	// The native direction must forward its carrier byte-exactly; every
-	// direction must keep the proxy namespace out of the upstream.
+	// direction must keep the proxy namespace out of the upstream, and a
+	// transcoded direction that handed the client a carrier must restore the
+	// profile's own reasoning artifact on the next upstream request.
 	requests := simRequests(t, profile)
 	if cell.native && len(requests) >= 2 && len(carriers) > 0 {
 		second := string(requests[1].body(t))
@@ -217,7 +224,38 @@ func testS3ReasoningReplay(t *testing.T, cell matrixCell, profile string, stream
 			t.Errorf("native replay lost the upstream reasoning carrier %q: %s", carriers[0], truncate([]byte(second), 2048))
 		}
 	}
+	envelopeCarrier := false
+	for _, carrier := range carriers {
+		envelopeCarrier = envelopeCarrier || strings.Contains(carrier, "YWNzLWVudmVsb3Bl")
+	}
+	if !cell.native && envelopeCarrier && len(requests) >= 2 {
+		second := requests[1].body(t)
+		if !upstreamReasoningRestored(cell.upstream, second) {
+			t.Errorf("upstream request 2 lost the restored reasoning artifact for %s: %s", profile, truncate(second, 2048))
+		}
+	}
 	assertNoEnvelopeLeak(t, profile)
+}
+
+// upstreamReasoningRestored reports whether an upstream request carries the
+// profile's own reasoning artifact in the target dialect's replay position.
+func upstreamReasoningRestored(upstream upstreamProtocol, body []byte) bool {
+	switch upstream {
+	case upstreamMessages:
+		return bytes.Contains(body, []byte(`"type":"thinking"`))
+	case upstreamResponses:
+		return bytes.Contains(body, []byte(`"type":"reasoning"`))
+	case upstreamGemini:
+		return bytes.Contains(body, []byte(`"thoughtSignature"`)) || bytes.Contains(body, []byte(`"thought":true`))
+	case upstreamInteractions:
+		return bytes.Contains(body, []byte(`"type":"thought"`))
+	case upstreamChat:
+		return bytes.Contains(body, []byte(`"reasoning_content"`)) ||
+			bytes.Contains(body, []byte(`"reasoning":`)) ||
+			bytes.Contains(body, []byte(`"reasoning_details"`)) ||
+			bytes.Contains(body, []byte(`"thought_signature"`))
+	}
+	return false
 }
 
 // testS4Cancel cancels a client mid-stream and proves the upstream observed the
@@ -319,6 +357,12 @@ func tamperEnvelope(document string) string {
 func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) {
 	simReset(t)
 	key := expectationKey{scenario: S5, cell: cellKey(cell), profile: profile, stream: stream}
+	// A native route carries the upstream's own signature and never a proxy
+	// envelope, so there is nothing here to tamper with; S3 covers native
+	// carrier forwarding.
+	if cell.native {
+		return
+	}
 
 	// Turn 1: a reasoning-bearing answer whose carrier the client keeps.
 	simScript(t, profile, []map[string]any{
@@ -330,31 +374,33 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 	if res.Status == 200 && !carrierErrorEvent {
 		carrierErrorEvent = streamHasErrorEvent(cell.client, res.Body)
 	}
-	if res.Status != 200 || carrierErrorEvent {
-		carrierKey := stepKey(key, "carrier")
-		carrierWant := expectStep(S5, cell, profile, "carrier", stream)
-		if res.Status != carrierWant.carrierStatus || carrierErrorEvent != carrierWant.carrierErrorEvent {
-			t.Errorf("PIN %s %s %s %s carrierStatus=%d carrierErrorEvent=%v (pinned %d %v; err %v; body %s)",
-				carrierKey.scenario, carrierKey.cell, carrierKey.profile, streamName(carrierKey.stream), res.Status, carrierErrorEvent, carrierWant.carrierStatus, carrierWant.carrierErrorEvent, err, truncate(res.Body, 400))
-		}
+	carrierKey := stepKey(key, "carrier")
+	carrierWant := expectStep(S5, cell, profile, "carrier", stream)
+	wantCarrierStatus := carrierWant.carrierStatus
+	if wantCarrierStatus == 0 {
+		wantCarrierStatus = http.StatusOK
+	}
+	if res.Status != wantCarrierStatus || carrierErrorEvent != carrierWant.carrierErrorEvent {
+		t.Errorf("PIN %s %s %s %s carrierStatus=%d carrierErrorEvent=%v (pinned %d %v; err %v; body %s)",
+			carrierKey.scenario, carrierKey.cell, carrierKey.profile, streamName(carrierKey.stream), res.Status, carrierErrorEvent, wantCarrierStatus, carrierWant.carrierErrorEvent, err, truncate(res.Body, 400))
+	}
+	if res.Status != http.StatusOK || carrierErrorEvent {
+		assertNoEnvelopeLeak(t, profile)
 		return
 	}
 	conv.appendAssistant(turn)
-	// The noCarrier observation is advisory, not pinned: whether a
-	// re-embeddable carrier is delivered races the upstream's scripted turn
-	// consumption (and a native route scrubs proxy-owned values keylessly,
-	// so it has no re-embedding decision to make). Observed runs differ on
-	// identical code. The carrier status and error event stay pinned above.
 	hasCarrier := len(carrierValues(t, turn)) > 0
+	if hasCarrier != !carrierWant.carrierNoCarrier {
+		t.Errorf("PIN %s %s %s %s carrier=%v (pinned %v)",
+			carrierKey.scenario, carrierKey.cell, carrierKey.profile, streamName(carrierKey.stream), hasCarrier, !carrierWant.carrierNoCarrier)
+	}
 	if hasCarrier {
 		hasCarrier = tamperCarrier(conv)
 	}
 	if !hasCarrier {
-		t.Logf("carrier turn %s %s %s delivered no re-embeddable carrier; the tamper phase is skipped", key.cell, key.profile, streamName(key.stream))
+		assertNoEnvelopeLeak(t, profile)
 		return
 	}
-
-	before := breakerStates(t)
 
 	// Turn 2 blocks the single slot; turn 3 answers the tampered request if
 	// it ever reaches the upstream.
@@ -370,6 +416,7 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 		blockerDone <- res
 	}()
 	simWaitHeld(t, profile)
+	requestsBeforeTamper := len(simRequests(t, profile))
 
 	tamperedBody := conv.renderRequest("Replay the tampered carrier.", requestOptions{thinking: true, stream: stream})
 	tamperedDone := make(chan httpResult, 1)
@@ -401,10 +448,43 @@ func testS5Tampered(t *testing.T, cell matrixCell, profile string, stream bool) 
 	if cell.client == dialectGemini && bytes.Contains(out.Body, []byte(": queue-wait")) {
 		t.Errorf("Gemini client received SSE comment lines")
 	}
-	after := breakerStates(t)
-	if fmt.Sprint(before) != fmt.Sprint(after) {
-		t.Errorf("breaker state changed by a local refusal: before %v after %v", before, after)
+	// A refusal must be the proxy's own: an upstream rejection of a forwarded
+	// tampered carrier matches the same status and would hide a broken
+	// authentication boundary.
+	if mainWant.status != http.StatusOK || mainWant.errorEvent {
+		if after := len(simRequests(t, profile)); after != requestsBeforeTamper {
+			t.Errorf("the tampered request reached the upstream (%d requests before, %d after): %s",
+				requestsBeforeTamper, after, truncate([]byte(dumpUpstreamSummary(t, profile)), 2048))
+		}
 	}
+	assertNoEnvelopeLeak(t, profile)
+}
+
+// dumpUpstreamSummary renders the last recorded upstream request's status and
+// verdict for a failure message.
+func dumpUpstreamSummary(t *testing.T, profile string) string {
+	t.Helper()
+	requests := simRequests(t, profile)
+	if len(requests) == 0 {
+		return "no requests"
+	}
+	last := requests[len(requests)-1]
+	return fmt.Sprintf("last verdict %s %s body %s", last.Verdict, last.Rejection, truncate(last.body(t), 1024))
+}
+
+// requestsTotal sums the shaper_requests_total series for one provider and
+// status class.
+func requestsTotal(t *testing.T, provider, class string) float64 {
+	t.Helper()
+	var total float64
+	for _, sample := range scrape(t, "shaper_requests_total") {
+		if sample.Labels["provider"] == provider && sample.Labels["status"] == class {
+			var value float64
+			fmt.Sscanf(sample.Value, "%g", &value)
+			total += value
+		}
+	}
+	return total
 }
 
 // testS6Relay drives an upstream 429 and 503 and checks the client sees the
@@ -415,6 +495,7 @@ func testS6Relay(t *testing.T, cell matrixCell, profile string, stream bool) {
 			simReset(t)
 			simScript(t, profile, []map[string]any{{"respond": "error", "status": status}})
 			conv := newConversation(cell.client, modelFor(profile))
+			requestsTotalBefore := requestsTotal(t, profile, fmt.Sprintf("%dxx", status/100))
 			res, turn, err := runTurn(t, cell, profile, conv, "Trigger an upstream error.", requestOptions{stream: stream})
 			key := expectationKey{scenario: S6, cell: cellKey(cell), profile: profile, stream: stream}
 			want := expect(S6, cell, profile, stream)
@@ -431,14 +512,8 @@ func testS6Relay(t *testing.T, cell matrixCell, profile string, stream bool) {
 			}
 			checkOutcome(t, pinKey, base, res, turn, err)
 			class := fmt.Sprintf("%dxx", status/100)
-			found := false
-			for _, sample := range scrape(t, "shaper_requests_total") {
-				if sample.Labels["provider"] == profile && sample.Labels["status"] == class && sample.Value != "0" {
-					found = true
-				}
-			}
-			if !found {
-				t.Errorf("shaper_requests_total has no %s series for provider %q", class, profile)
+			if after, before := requestsTotal(t, profile, class), requestsTotalBefore; after <= before {
+				t.Errorf("shaper_requests_total %s for provider %q did not increase: before %g after %g", class, profile, before, after)
 			}
 		})
 	}

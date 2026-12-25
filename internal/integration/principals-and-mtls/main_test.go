@@ -6,9 +6,15 @@ package integration
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"io"
@@ -108,6 +114,17 @@ func (u *scriptedUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.requests[r.URL.Path] = append(u.requests[r.URL.Path], recordedRequest{body: body, header: r.Header.Clone()})
 	u.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
+	if bytes.Contains(body, []byte("suite-reasoning")) {
+		_, _ = io.WriteString(w, `{
+			"id":"resp_up_r","object":"response","created_at":1710000000,"status":"completed","model":"wire",
+			"output":[
+				{"id":"rs_up_1","type":"reasoning","status":"completed","summary":[],"encrypted_content":"upstream-opaque-reasoning"},
+				{"id":"msg_up_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"answer","annotations":[]}]}
+			],
+			"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}
+		}`)
+		return
+	}
 	_, _ = io.WriteString(w, `{
 		"id":"resp_up_1","object":"response","created_at":1710000000,"status":"completed","model":"wire",
 		"output":[{"id":"msg_up_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"answer","annotations":[]}]}],
@@ -398,24 +415,94 @@ func TestJWTVerifiedAndHeaderStripped(t *testing.T) {
 	}
 }
 
-// TestJWTRejections proves the RFC 8725 refusal set fails 401.
-func TestJWTRejections(t *testing.T) {
-	header := func(members map[string]any) string {
-		raw, err := json.Marshal(members)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rawBase64(raw)
+// suiteSigningKey loads the suite-owned EC signing key whose public half the
+// jwks mirror publishes.
+func suiteSigningKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	raw, err := os.ReadFile("/fixtures/jwks-key.pem")
+	if err != nil {
+		t.Fatal(err)
 	}
-	claims := rawBase64([]byte(`{"iss":"http://dex:5556/dex","aud":"shaper-client","sub":"x","exp":9999999999}`))
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		t.Fatal("the suite signing key is not PEM")
+	}
+	key, err := x509.ParseECPrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// suiteJWT signs a token with the suite key.
+func suiteJWT(t *testing.T, header, claims map[string]any) string {
+	t.Helper()
+	head, err := json.Marshal(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := base64.RawURLEncoding.EncodeToString(head) + "." + base64.RawURLEncoding.EncodeToString(payload)
+	digest := sha256.Sum256([]byte(input))
+	r, s, err := ecdsa.Sign(rand.Reader, suiteSigningKey(t), digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature := append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
+	return input + "." + base64.RawURLEncoding.EncodeToString(signature)
+}
+
+// TestJWTRejections proves the RFC 8725 refusal set with correctly signed
+// tokens: the control token authenticates, and each variation of one header or
+// claim is refused, so a refusal cannot come from a bad signature.
+func TestJWTRejections(t *testing.T) {
+	now := time.Now()
+	validClaims := func() map[string]any {
+		return map[string]any{
+			"iss": "http://dex:5556/dex", "aud": "shaper-client", "sub": "suite-user",
+			"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+		}
+	}
+	validHeader := func() map[string]any {
+		return map[string]any{"alg": "ES256", "kid": "suite-jwks", "typ": "JWT"}
+	}
+	control := suiteJWT(t, validHeader(), validClaims())
+	if status, _, body := post(t, nil, shaperURL+"/jwt/v1/messages", messagesBody(), map[string]string{"Authorization": "Bearer " + control}); status != http.StatusOK {
+		t.Fatalf("control token status = %d, want 200: %s", status, body)
+	}
+
+	hmacHeader, _ := json.Marshal(map[string]any{"alg": "HS256", "kid": "suite-jwks"})
+	hmacPayload, _ := json.Marshal(validClaims())
+	hmacInput := base64.RawURLEncoding.EncodeToString(hmacHeader) + "." + base64.RawURLEncoding.EncodeToString(hmacPayload)
+	mac := hmac.New(sha256.New, []byte("test-hmac-secret"))
+	mac.Write([]byte(hmacInput))
+	hs256 := hmacInput + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+
+	expired := validClaims()
+	expired["exp"] = now.Add(-time.Hour).Unix()
+	wrongIssuer := validClaims()
+	wrongIssuer["iss"] = "http://evil.example/dex"
+	wrongAudience := validClaims()
+	wrongAudience["aud"] = "another-client"
+	missingExp := validClaims()
+	delete(missingExp, "exp")
+
 	for name, token := range map[string]string{
-		"alg none":       header(map[string]any{"alg": "none"}) + "." + claims + ".",
-		"alg HS256":      header(map[string]any{"alg": "HS256"}) + "." + claims + ".c2ln",
-		"crit parameter": header(map[string]any{"alg": "RS256", "crit": []string{"exp"}}) + "." + claims + ".c2ln",
-		"jku parameter":  header(map[string]any{"alg": "RS256", "jku": "https://evil.example/jwks"}) + "." + claims + ".c2ln",
-		"jwk parameter":  header(map[string]any{"alg": "RS256", "jwk": map[string]any{"kty": "RSA"}}) + "." + claims + ".c2ln",
-		"x5u parameter":  header(map[string]any{"alg": "RS256", "x5u": "https://evil.example/cert"}) + "." + claims + ".c2ln",
-		"x5c parameter":  header(map[string]any{"alg": "RS256", "x5c": []string{"cert"}}) + "." + claims + ".c2ln",
+		"alg none":       base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"http://dex:5556/dex","aud":"shaper-client","sub":"x","exp":9999999999}`)) + ".",
+		"alg HS256":      hs256,
+		"crit parameter": suiteJWT(t, map[string]any{"alg": "ES256", "kid": "suite-jwks", "crit": []string{"exp"}}, validClaims()),
+		"jku parameter":  suiteJWT(t, map[string]any{"alg": "ES256", "kid": "suite-jwks", "jku": "https://evil.example/jwks"}, validClaims()),
+		"jwk parameter":  suiteJWT(t, map[string]any{"alg": "ES256", "kid": "suite-jwks", "jwk": map[string]any{"kty": "EC"}}, validClaims()),
+		"x5u parameter":  suiteJWT(t, map[string]any{"alg": "ES256", "kid": "suite-jwks", "x5u": "https://evil.example/cert"}, validClaims()),
+		"x5c parameter":  suiteJWT(t, map[string]any{"alg": "ES256", "kid": "suite-jwks", "x5c": []string{"cert"}}, validClaims()),
+		"wrong issuer":   suiteJWT(t, validHeader(), wrongIssuer),
+		"wrong audience": suiteJWT(t, validHeader(), wrongAudience),
+		"expired":        suiteJWT(t, validHeader(), expired),
+		"missing exp":    suiteJWT(t, validHeader(), missingExp),
+		"unknown kid":    suiteJWT(t, map[string]any{"alg": "ES256", "kid": "unknown"}, validClaims()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, _, body := post(t, nil, shaperURL+"/jwt/v1/messages", messagesBody(), map[string]string{"Authorization": "Bearer " + token})
@@ -437,23 +524,64 @@ func TestJWTRejections(t *testing.T) {
 	}
 }
 
-// rawBase64 is unpadded base64url.
-func rawBase64(data []byte) string {
-	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-	var out strings.Builder
-	for i := 0; i < len(data); i += 3 {
-		var chunk [3]byte
-		n := copy(chunk[:], data[i:])
-		out.WriteByte(alphabet[chunk[0]>>2])
-		out.WriteByte(alphabet[(chunk[0]&0x03)<<4|chunk[1]>>4])
-		if n > 1 {
-			out.WriteByte(alphabet[(chunk[1]&0x0f)<<2|chunk[2]>>6])
-		}
-		if n > 2 {
-			out.WriteByte(alphabet[chunk[2]&0x3f])
+// TestPrincipalScopesEnvelopeReplay proves a reasoning envelope sealed for one
+// caller is restored only for that caller: the trusted-header mount's
+// transcoded Messages route opens alice's carrier for alice and drops it for
+// bob.
+func TestPrincipalScopesEnvelopeReplay(t *testing.T) {
+	first := `{"model":"m","max_tokens":32,"messages":[{"role":"user","content":"suite-reasoning"}]}`
+	status, _, body := post(t, nil, nginxURL+"/trusted/v1/messages", first, map[string]string{"X-Forwarded-User": "alice"})
+	if status != http.StatusOK {
+		t.Fatalf("alice turn 1: %d %s", status, body)
+	}
+	var reply struct {
+		Content []struct {
+			Type      string `json:"type"`
+			Signature string `json:"signature"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(body), &reply); err != nil {
+		t.Fatalf("decode alice reply: %v: %s", err, body)
+	}
+	carrier := ""
+	for _, block := range reply.Content {
+		if block.Type == "thinking" && block.Signature != "" {
+			carrier = block.Signature
 		}
 	}
-	return out.String()
+	if carrier == "" {
+		t.Fatalf("alice's reply carried no envelope carrier: %s", body)
+	}
+	quoted, err := json.Marshal(carrier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay := `{"model":"m","max_tokens":32,"messages":[` +
+		`{"role":"user","content":"suite-reasoning"},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":` + string(quoted) + `},{"type":"text","text":"answer"}]},` +
+		`{"role":"user","content":"continue"}]}`
+	for _, tc := range []struct {
+		name, user string
+		want       bool
+	}{
+		{"same principal", "alice", true},
+		{"other principal", "bob", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := scripted.count("/trusted/v1/responses")
+			status, _, body := post(t, nil, nginxURL+"/trusted/v1/messages", replay, map[string]string{"X-Forwarded-User": tc.user})
+			if status != http.StatusOK {
+				t.Fatalf("replay: %d %s", status, body)
+			}
+			if scripted.count("/trusted/v1/responses") != before+1 {
+				t.Fatal("the replay did not reach the upstream once")
+			}
+			recorded, _ := scripted.last("/trusted/v1/responses")
+			if restored := strings.Contains(string(recorded.body), "upstream-opaque-reasoning"); restored != tc.want {
+				t.Errorf("restored = %v, want %v (body %s)", restored, tc.want, recorded.body)
+			}
+		})
+	}
 }
 
 // TestMTLSAccepted proves a verified client certificate admits the request and

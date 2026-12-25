@@ -37,10 +37,6 @@ func TestClaudeCodeHeadless(t *testing.T) {
 		t.Errorf("simulator rejected the upstream request: %s", requests[0].Rejection)
 	}
 
-	// A live key rotation between turns: the session's envelope handles must
-	// survive it.
-	rotateEnvelopeKey(t)
-
 	// A second headless turn resumes the same session and proves multi-turn.
 	beforeResume := len(simRequests(t, "anthropic-fable-strict"))
 	second := sshRun(t, "claude-code",
@@ -56,8 +52,10 @@ func TestClaudeCodeHeadless(t *testing.T) {
 		t.Errorf("the resumed request does not carry the prior history: %s", truncate(string(requests[beforeResume].body(t)), 1200))
 	}
 
-	// Last, so the reset cannot disturb the assertions above: the chat
-	// upstream receives the replayed reasoning on the resumed turn.
+	// Last, so the reset cannot disturb the assertions above: the transcoded
+	// chat direction proves a live key rotation between turns keeps the
+	// session's envelope handles usable, and the resumed upstream request
+	// carries the replayed reasoning.
 	simReset(t)
 	simScript(t, "chat-deepseek-kimi-strict", []map[string]any{
 		{"text": "chat first answer", "thinking": map[string]any{"text": "hidden reasoning"}},
@@ -67,10 +65,22 @@ func TestClaudeCodeHeadless(t *testing.T) {
 		`ANTHROPIC_BASE_URL=http://shaper:8080/claude-code-chat claude -p "Say hello" --model model-claude-code-chat`,
 		90*time.Second)
 	checkVendorPin(t, "claude-code/chat", chat)
+	rotateEnvelopeKey(t)
+	beforeChatResume := len(simRequests(t, "chat-deepseek-kimi-strict"))
 	chatResume := sshRun(t, "claude-code",
 		`ANTHROPIC_BASE_URL=http://shaper:8080/claude-code-chat claude -p "Continue" --model model-claude-code-chat --continue`,
 		90*time.Second)
 	checkVendorPin(t, "claude-code/chat_second", chatResume)
+	replayed := false
+	for i, request := range simRequests(t, "chat-deepseek-kimi-strict") {
+		if i < beforeChatResume {
+			continue
+		}
+		replayed = replayed || strings.Contains(string(request.body(t)), `"reasoning_content"`)
+	}
+	if !replayed {
+		t.Error("the resumed chat turn did not carry the replayed reasoning across the key rotation")
+	}
 }
 
 func truncate(s string, n int) string {

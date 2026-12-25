@@ -280,18 +280,66 @@ func anthropicHasBeta(h http.Header, name string) bool {
 }
 
 // anthropicPrefixDigest hashes the canonical system, tools, and the first
-// upTo messages. Cache-control markers and key order are ignored.
+// upTo messages. Cache-control markers and key order are ignored, and a
+// text-only content or system value hashes the same whether it is spelled as a
+// string or as a single text block: Claude Code switches between the two as
+// cache breakpoints move, and both spell the same conversation prefix.
 func anthropicPrefixDigest(system json.RawMessage, tools []anthropicTool, messages []json.RawMessage, upTo int) [32]byte {
 	h := sha256.New()
 	h.Write([]byte("mockupstream-anthropic-prefix\x00"))
-	writeDigestPart(h, system)
+	writeDigestPart(h, canonicalAnthropicText(system))
 	toolsRaw, _ := json.Marshal(tools)
 	writeDigestPart(h, toolsRaw)
 	for _, msg := range messages[:upTo] {
-		writeDigestPart(h, msg)
+		writeDigestPart(h, canonicalAnthropicMessageContent(msg))
 	}
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
+	return out
+}
+
+// canonicalAnthropicText folds a string-valued system prompt into the
+// equivalent single text block array.
+func canonicalAnthropicText(raw json.RawMessage) json.RawMessage {
+	var value any
+	dec := json.NewDecoder(bytesReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&value); err != nil {
+		return raw
+	}
+	text, ok := value.(string)
+	if !ok {
+		return raw
+	}
+	out, err := json.Marshal([]any{map[string]any{"type": "text", "text": text}})
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// canonicalAnthropicMessageContent folds a string-valued content member of a
+// message into the equivalent single text block array.
+func canonicalAnthropicMessageContent(raw json.RawMessage) json.RawMessage {
+	var value any
+	dec := json.NewDecoder(bytesReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&value); err != nil {
+		return raw
+	}
+	message, ok := value.(map[string]any)
+	if !ok {
+		return raw
+	}
+	text, ok := message["content"].(string)
+	if !ok {
+		return raw
+	}
+	message["content"] = []any{map[string]any{"type": "text", "text": text}}
+	out, err := json.Marshal(message)
+	if err != nil {
+		return raw
+	}
 	return out
 }
 
@@ -560,10 +608,11 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 		}
 	}
 
-	if b.finalToolLoopThinking && thinking.enabled() && len(req.Messages) > 0 {
-		last := req.Messages[len(req.Messages)-1]
-		msg, blocks, err := parseAnthropicMessage(last)
-		if err == nil && msg.Role == "assistant" && hasToolUse(blocks) && !startsWithThinking(blocks) {
+	// Only extended thinking requires the turn in progress to open with its
+	// thinking; an adaptive turn may legitimately have none.
+	if b.finalToolLoopThinking && thinking != nil && thinking.Type == "enabled" {
+		blocks := pendingToolTurn(req.Messages)
+		if hasToolUse(blocks) && !startsWithThinking(blocks) {
 			ex.reject(http.StatusBadRequest, "tool-loop thinking missing",
 				anthropicError("a final assistant message must start with a thinking block"))
 			return
@@ -572,6 +621,30 @@ func handleAnthropic(ex *exchange, b anthropicBehavior) {
 
 	ex.accept()
 	ex.anthropicRespond(&req, b, thinking, transformations)
+}
+
+// pendingToolTurn returns the blocks of the assistant message whose tool
+// results end the conversation, or nil when no tool loop is in progress.
+// Consecutive user messages read as one, so a prompt sent after the results
+// still belongs to the loop.
+func pendingToolTurn(messages []json.RawMessage) []anthropicInboundBlock {
+	hasResult := false
+	for _, raw := range slices.Backward(messages) {
+		msg, blocks, err := parseAnthropicMessage(raw)
+		if err != nil {
+			return nil
+		}
+		if msg.Role == "assistant" {
+			if !hasResult {
+				return nil
+			}
+			return blocks
+		}
+		for _, block := range blocks {
+			hasResult = hasResult || block.Type == "tool_result"
+		}
+	}
+	return nil
 }
 
 func hasToolUse(blocks []anthropicInboundBlock) bool {

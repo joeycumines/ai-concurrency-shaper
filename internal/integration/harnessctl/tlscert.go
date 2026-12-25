@@ -43,8 +43,10 @@ func (l *listFlag) Set(value string) error {
 }
 
 // runTLSCert writes a fresh CA and a server certificate for the given DNS and
-// IP names. Suites generate their TLS material at run time, so no private key
-// is ever committed.
+// IP names. Suites that need ephemeral material (the subscription OAuth/TLS
+// flow and the SSH harness) generate it at run time; the static CA and
+// certificates under internal/integration/*/fixtures are test-only fixtures
+// trusted by nothing but the suites that mount them.
 func runTLSCert(args []string) error {
 	fs := newFlagSet("tlscert")
 	dir := fs.String("dir", "", "output directory (required)")

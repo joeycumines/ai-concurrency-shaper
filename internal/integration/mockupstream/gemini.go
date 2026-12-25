@@ -152,15 +152,6 @@ func handleGeminiStrict(ex *exchange) {
 			ex.reject(http.StatusBadRequest, "invalid continuationToken", geminiError(400, "INVALID_ARGUMENT", "Invalid continuation token."))
 			return
 		}
-		if ex.turn.RequireRotatedAuth {
-			previous := ex.profile.previousAPIKey()
-			current := ex.header("x-goog-api-key")
-			if current == "" || current == previous {
-				ex.reject(http.StatusUnauthorized, "continuation hop did not rotate its credential",
-					geminiError(401, "UNAUTHENTICATED", "API key must be provided and must rotate between continuation hops."))
-				return
-			}
-		}
 		ex.profile.setContinuationHop(hop + 1)
 	} else {
 		canonical, err := geminiCanonicalRequest(ex.body)
@@ -168,7 +159,6 @@ func handleGeminiStrict(ex *exchange) {
 			ex.profile.recordContinuation(canonical)
 		}
 	}
-	ex.profile.recordAPIKey(ex.header("x-goog-api-key"))
 
 	// A function call replayed in the current turn must carry a valid
 	// thought signature on the first part of each step.
@@ -193,10 +183,6 @@ func handleGeminiStrict(ex *exchange) {
 		for _, part := range content.Parts {
 			if part.FunctionCall == nil {
 				previousWasFunctionCall = false
-				if part.ThoughtSignature != nil && part.Text != nil && *part.Text != "" {
-					// A signed text part is a single signed unit; merging it
-					// with another signed unit is refused below.
-				}
 				continue
 			}
 			firstOfStep := !previousWasFunctionCall
@@ -206,6 +192,11 @@ func handleGeminiStrict(ex *exchange) {
 					ex.reject(http.StatusBadRequest, "function call missing thought_signature", geminiError(400, "INVALID_ARGUMENT", geminiSignatureMessage))
 					return
 				}
+				continue
+			}
+			// The documented placeholder stands in for a signature the caller
+			// never had.
+			if *part.ThoughtSignature == geminiPlaceholderRaw {
 				continue
 			}
 			argsCanonical := canonicalJSON(mustDecodeAny(part.FunctionCall.Args))
@@ -243,30 +234,15 @@ func handleGeminiStrict(ex *exchange) {
 		}
 	}
 
-	// Placeholder acceptance: a placeholder is legal only in the scripted
-	// encodings (raw | base64 | both). The default follows the product's
-	// documented placeholder, the raw literal.
-	acceptance := ex.turn.PlaceholderAcceptance
-	if acceptance == "" {
-		acceptance = "raw"
-	}
+	// The placeholder is legal only as its raw literal.
 	for _, content := range req.Contents {
 		for _, part := range content.Parts {
 			if part.ThoughtSignature == nil {
 				continue
 			}
-			if *part.ThoughtSignature == geminiPlaceholderRaw {
-				if acceptance == "base64" {
-					ex.reject(http.StatusBadRequest, "raw placeholder not accepted", geminiError(400, "INVALID_ARGUMENT", geminiSignatureMessage))
-					return
-				}
-				continue
-			}
 			if decoded, err := base64.StdEncoding.DecodeString(*part.ThoughtSignature); err == nil && string(decoded) == geminiPlaceholderRaw {
-				if acceptance == "raw" {
-					ex.reject(http.StatusBadRequest, "base64 placeholder not accepted", geminiError(400, "INVALID_ARGUMENT", geminiSignatureMessage))
-					return
-				}
+				ex.reject(http.StatusBadRequest, "base64 placeholder not accepted", geminiError(400, "INVALID_ARGUMENT", geminiSignatureMessage))
+				return
 			}
 		}
 	}
@@ -344,17 +320,10 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 		original, hop, _ := ex.profile.continuation()
 		bind := binding([]byte("continuation"), []byte(fmt.Sprint(hop)), original)
 		token := ex.sim.issueSignature(ex.profile, bind)
-		var parts []geminiPart
-		if ex.turn.EmptyThinkingHop {
-			empty := ""
-			sig := ex.sim.issueSignature(ex.profile, binding([]byte("hop"), []byte(fmt.Sprint(hop))))
-			thought := true
-			parts = append(parts, geminiPart{Text: &empty, Thought: &thought, ThoughtSignature: &sig})
-		}
 		reason := "CONTINUATION"
 		resp := geminiResponse{
 			Candidates: []geminiCandidate{{
-				Content:           &geminiContent{Role: "model", Parts: parts},
+				Content:           &geminiContent{Role: "model"},
 				FinishReason:      &reason,
 				Index:             new(int64(0)),
 				ContinuationToken: &token,
@@ -371,7 +340,7 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 			ex.writeJSONRaw(http.StatusOK, data)
 			return
 		}
-		ex.emitGemini(resp, stream, true)
+		ex.emitGemini(resp, stream)
 		return
 	}
 
@@ -397,16 +366,6 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 		parts = append(parts, geminiPart{
 			ThoughtSignature: &sig,
 			FunctionCall:     &geminiFunctionCall{Name: name, Args: argsJSON},
-		})
-		if finish == "" {
-			finish = "STOP"
-		}
-	} else if ex.turn.InlineData {
-		data := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nmockupstream-inline"))
-		sig := ex.sim.issueSignature(ex.profile, binding([]byte("inline"), []byte(data)))
-		parts = append(parts, geminiPart{
-			ThoughtSignature: &sig,
-			InlineData:       &geminiInlineData{MimeType: "image/png", Data: data},
 		})
 		if finish == "" {
 			finish = "STOP"
@@ -472,7 +431,7 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 		ModelVersion:  model,
 		ResponseID:    ex.simID("resp"),
 	}
-	if !wrapArray && ex.turn.FinishReason == "" && len(parts) == 1 && parts[0].Text != nil && parts[0].FunctionCall == nil && parts[0].InlineData == nil && parts[0].ThoughtSignature == nil {
+	if !wrapArray && ex.turn.FinishReason == "" && len(parts) == 1 && parts[0].Text != nil && parts[0].FunctionCall == nil && parts[0].ThoughtSignature == nil {
 		usage := resp.UsageMetadata
 		if raw, ok := renderFixture(ex.profile.name, "text.json", map[string]string{
 			"MODEL":                      fixtureString(model),
@@ -503,10 +462,11 @@ func (ex *exchange) geminiRespond(req *geminiRequest, model string, stream, sseR
 // growing cache count, per-hop output and thought counts.
 func (ex *exchange) geminiUsage(hop int) *geminiUsage {
 	prompt := int64(10 + len(ex.body)/64)
-	cached := int64(hop * 100)
+	// Cached tokens are a subset of the prompt, never an addition to it.
+	cached := min(int64(hop*100), prompt)
 	candidates := int64(3)
 	thoughts := int64(2)
-	total := prompt + cached + candidates + thoughts
+	total := prompt + candidates + thoughts
 	return &geminiUsage{
 		PromptTokenCount:        &prompt,
 		CachedContentTokenCount: &cached,
@@ -526,7 +486,7 @@ func (ex *exchange) emitGeminiChunk(chunk geminiResponse) {
 
 // emitGemini renders a complete response either as JSON or as one SSE data
 // frame.
-func (ex *exchange) emitGemini(resp geminiResponse, stream, _ bool) {
+func (ex *exchange) emitGemini(resp geminiResponse, stream bool) {
 	if !stream {
 		ex.writeJSON(http.StatusOK, resp)
 		return

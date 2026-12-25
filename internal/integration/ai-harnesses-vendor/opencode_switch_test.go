@@ -6,16 +6,16 @@ import (
 	"time"
 )
 
-// noRestorePins records directions where the pre-rework proxy does not
-// restore replayed reasoning on the return hop (a later milestone flips them).
+// noRestorePins records directions where the return hop does not restore
+// replayed reasoning.
 var noRestorePins = map[string]bool{
 	"opencode/model_switch_return": true,
 }
 
 // TestOpencodeModelSwitch proves a session that switches to another upstream
 // and back keeps the first upstream's replay state out of the middle hop, and
-// pins whether the return hop restores it (noRestorePins records the current
-// no-restore outcome; a later milestone flips it).
+// pins whether the return hop restores it (noRestorePins records the observed
+// no-restore outcome).
 func TestOpencodeModelSwitch(t *testing.T) {
 	simReset(t)
 	const origin = "responses-openai-gpt62-strict"

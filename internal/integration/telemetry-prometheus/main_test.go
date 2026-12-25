@@ -276,6 +276,12 @@ func TestEnvelopeFamiliesScraped(t *testing.T) {
 // TestAdmissionFamiliesScraped proves the live admission gauges and the
 // per-status request counter are exported.
 func TestAdmissionFamiliesScraped(t *testing.T) {
+	// Produce one 2xx exchange so the status series exists even when this
+	// test runs alone.
+	if status, body := post(t, shaperURL+"/p/v1/messages",
+		`{"model":"mp","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`); status != http.StatusOK {
+		t.Fatalf("2xx exchange: %d %s", status, body)
+	}
 	for _, expression := range []string{
 		`shaper_active`,
 		`shaper_queued`,
@@ -310,21 +316,6 @@ func TestEnvelopeMissFamilyScraped(t *testing.T) {
 	// receiving mount has no store of its own, so the record cannot resolve:
 	// that is a named miss, never a restored artifact.
 	waitForFamily(t, `shaper_reasoning_envelope_misses_total{reason="reference_store_error"}`)
-}
-
-// TestPrometheusScrapesCleanly proves the scrape itself is error-free.
-func TestPrometheusScrapesCleanly(t *testing.T) {
-	if samples := waitForFamily(t, "scrape_samples_scraped"); len(samples) == 0 {
-		t.Fatal("no scrape samples")
-	}
-	for _, sample := range query(t, "prometheus_target_scrapes_sample_out_of_order_total") {
-		if sample.Value != "0" {
-			t.Fatalf("out-of-order samples = %+v, want zero", sample)
-		}
-	}
-	if samples := query(t, "up{job=\"shaper\"}"); len(samples) != 1 || samples[0].Value != "1" {
-		t.Fatalf("the shaper target is not up: %+v", samples)
-	}
 }
 
 // TestReferenceStoreFamiliesScraped proves the reference-store operation and

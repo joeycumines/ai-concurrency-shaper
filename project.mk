@@ -75,10 +75,13 @@ INTEGRATE ?= hack/run-tests-in-docker-compose.sh
 INTEGRATE_FLAGS ?=
 INTEGRATE_BASE ?= $(INTEGRATE) $(INTEGRATE_FLAGS)
 INTEGRATION_TESTS ?= $(sort $(wildcard integration/*.compose.yaml))
+# Spelled through printf so no bare '#' appears inside $(shell): GNU Make
+# 4.0-4.2 misparses it as a comment.
+PROFILE_SLOW_MARKER := $(shell printf '\043test:profile:slow')
 ifneq ($(IS_WINDOWS),true)
 # the -l option lists _matching_ files, while -L lists _non-matching_ files
-INTEGRATION_TESTS_SLOW ?= $(if $(strip $(INTEGRATION_TESTS)),$(shell grep -lxF '#test:profile:slow' $(INTEGRATION_TESTS)),)
-INTEGRATION_TESTS_FAST ?= $(if $(strip $(INTEGRATION_TESTS)),$(shell grep -LxF '#test:profile:slow' $(INTEGRATION_TESTS)),)
+INTEGRATION_TESTS_SLOW ?= $(if $(strip $(INTEGRATION_TESTS)),$(shell grep -lxF '$(PROFILE_SLOW_MARKER)' $(INTEGRATION_TESTS)),)
+INTEGRATION_TESTS_FAST ?= $(if $(strip $(INTEGRATION_TESTS)),$(shell grep -LxF '$(PROFILE_SLOW_MARKER)' $(INTEGRATION_TESTS)),)
 else
 INTEGRATION_TESTS_SLOW ?=
 INTEGRATION_TESTS_FAST ?= $(INTEGRATION_TESTS)

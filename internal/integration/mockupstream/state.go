@@ -61,10 +61,13 @@ type profileState struct {
 	mu       sync.Mutex
 	turns    []turn
 	requests []requestRecord
-	events   map[int]*eventRecord
-	held     map[int]*heldStream
-	conv     conversationState
-	oauth    oauthState
+	// lastIndex numbers requests across resets, so a request that outlives a
+	// reset can never write its outcome onto a later test's record.
+	lastIndex int
+	events    map[int]*eventRecord
+	held      map[int]*heldStream
+	conv      conversationState
+	oauth     oauthState
 
 	// handle renders this profile's upstream responses.
 	handle func(*exchange)
@@ -87,8 +90,6 @@ type conversationState struct {
 	// continuationHop the hop currently being served.
 	continuationRequest []byte
 	continuationHop     int
-	// apiKey is the most recent x-goog-api-key seen.
-	apiKey string
 	// chatReasoning records reasoning text a chat profile issued.
 	chatReasoning []string
 }
@@ -159,7 +160,8 @@ func (s *simulator) reset() {
 func (p *profileState) recordRequest(rec requestRecord) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	rec.Index = len(p.requests) + 1
+	p.lastIndex++
+	rec.Index = p.lastIndex
 	rec.Verdict = "accepted"
 	p.requests = append(p.requests, rec)
 	p.events[rec.Index] = &eventRecord{Index: rec.Index}
@@ -347,20 +349,6 @@ func (p *profileState) setContinuationHop(hop int) {
 	p.conv.continuationHop = hop
 }
 
-func (p *profileState) recordAPIKey(key string) (previous string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	previous = p.conv.apiKey
-	p.conv.apiKey = key
-	return previous
-}
-
-func (p *profileState) previousAPIKey() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.conv.apiKey
-}
-
 // hasIssuedReasoning reports whether this profile ever issued reasoning text,
 // which is what a thinking-mode client is required to pass back.
 func (p *profileState) hasIssuedReasoning() bool {
@@ -420,8 +408,8 @@ func (p *profileState) snapshotEvents() []eventRecord {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := make([]eventRecord, 0, len(p.events))
-	for i := 1; i <= len(p.requests); i++ {
-		if ev := p.events[i]; ev != nil {
+	for i := range p.requests {
+		if ev := p.events[p.requests[i].Index]; ev != nil {
 			out = append(out, *ev)
 		}
 	}

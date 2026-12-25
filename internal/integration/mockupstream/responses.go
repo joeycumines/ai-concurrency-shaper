@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 )
 
 // OpenAI Responses upstream: independent request validation and
@@ -56,7 +55,6 @@ type responsesOutputMessage struct {
 	Type    string                `json:"type"`
 	Role    string                `json:"role"`
 	Status  string                `json:"status"`
-	Phase   string                `json:"phase,omitempty"`
 	Content []responsesOutputText `json:"content"`
 }
 
@@ -578,26 +576,15 @@ func (ex *exchange) responsesOutput(t *responsesTurnRequest) ([]any, responsesUs
 		if text == "" {
 			text = "The simulator answered the request."
 		}
-		phases := ex.turn.Phases
-		if len(phases) == 0 {
-			phases = []string{""}
-		}
-		for i, phase := range phases {
-			content := text
-			if i < len(phases)-1 {
-				content = "Considering the request."
-			}
-			itemID := ex.simID("msg", strconv.Itoa(i))
-			followingIDs = append(followingIDs, itemID)
-			output = append(output, responsesOutputMessage{
-				ID:      itemID,
-				Type:    "message",
-				Role:    "assistant",
-				Status:  "completed",
-				Phase:   phase,
-				Content: []responsesOutputText{{Type: "output_text", Text: content, Annotations: []any{}}},
-			})
-		}
+		itemID := ex.simID("msg")
+		followingIDs = append(followingIDs, itemID)
+		output = append(output, responsesOutputMessage{
+			ID:      itemID,
+			Type:    "message",
+			Role:    "assistant",
+			Status:  "completed",
+			Content: []responsesOutputText{{Type: "output_text", Text: text, Annotations: []any{}}},
+		})
 	}
 
 	if reasoningID != "" && len(followingIDs) > 0 {

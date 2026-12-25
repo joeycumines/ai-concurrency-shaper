@@ -1,8 +1,8 @@
 # Paths in this file resolve relative to the repository root.
 #
 # Telemetry suite: a real Prometheus scrapes the shaper's /metrics endpoint and
-# the driver queries it through the Prometheus HTTP API, so every exported
-# family is verified as the operator would see it.
+# the driver queries it through the Prometheus HTTP API, verifying the families
+# the test driver exercises as the operator would see them.
 include:
   - integration/shaper-compose-include.yaml
 

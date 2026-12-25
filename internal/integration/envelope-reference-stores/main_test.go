@@ -336,6 +336,9 @@ func TestStoreOutageIsReported(t *testing.T) {
 	if got := scripted.last("/outage/v1/responses"); strings.Contains(got, upstreamSignature) {
 		t.Fatalf("a dead store restored the artifact: %s", got)
 	}
+	if strings.Contains(body, "YWNzLWVudmVsb3Bl") {
+		t.Fatalf("a dead store fell back to an inline envelope: %s", body)
+	}
 	if got := metricSeries(t, "http://shaper-outage:9090", "shaper_reasoning_envelope_misses_total", `reason="reference_store_error"`); got < 1 {
 		t.Fatalf("reference_store_error misses = %v, want at least 1", got)
 	}
