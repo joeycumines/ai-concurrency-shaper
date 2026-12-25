@@ -170,6 +170,15 @@ func (h *TranscodeHandler) logRequestError(r *http.Request, err error) {
 		logSafeText(r.Method), logSafeText(r.URL.Path), logSafeText(err.Error()))
 }
 
+// logSealFailures writes one line naming why the exchange could not seal some of
+// its reasoning. The loss each dialect records says only that the reasoning did
+// not reach the client.
+func (h *TranscodeHandler) logSealFailures(r *http.Request, context *ExchangeContext) {
+	if reasons := context.envelope.sealFailures; len(reasons) > 0 {
+		h.logRequestError(r, fmt.Errorf("reasoning envelope not sealed: %s", strings.Join(reasons, ", ")))
+	}
+}
+
 // logUpstreamFailure records exactly one bounded, sanitized line for an
 // upstream-side failure of the exchange's FIRST outcome. The provenance labels
 // the failure, the observed upstream status is included when there is one, and

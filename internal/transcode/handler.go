@@ -359,6 +359,7 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fl.setUpstreamRequest(upstreamBody, context.StreamIntent)
+	defer h.logSealFailures(r, context)
 
 	if CommittedStreamFromContext(r.Context()) && !context.StreamIntent {
 		h.logRequestError(r, fmt.Errorf("[%s] stream:false is incompatible with committed event-stream representation", ProvenanceLocalRequestConversionError))
@@ -369,6 +370,21 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Message: "stream:false is incompatible with committed event-stream representation",
 		}, ProvenanceLocalRequestConversionError)
 		return
+	}
+
+	if preset := h.cfg.Mapping.Opencode; preset.Enabled {
+		// The conversation key derives from the client model so the same
+		// conversation keeps one key whether it is served natively or
+		// converted; without user text it degrades to the client-derived key.
+		keyModel := context.RequestedClientModel
+		if keyModel == "" {
+			keyModel = context.UpstreamModel
+		}
+		key := DeriveClientKey(preset.Provider, r.RemoteAddr)
+		if firstText := FirstUserText(clientProtocolToNative(h.cfg.Mapping.ClientProtocol), body); firstText != "" {
+			key = DeriveConversationKey(preset.Provider, keyModel, firstText)
+		}
+		context.opencodeSession = preset.ResolveSession(r.Header, key)
 	}
 
 	outReq, err := h.buildUpstreamRequest(r, upstreamBody, context)
@@ -394,24 +410,6 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fl.setUpstreamTarget(outReq)
-
-	if preset := h.cfg.Mapping.Opencode; preset.Enabled {
-		// First-party headers go on after authentication (applied
-		// inside buildUpstreamRequest): the mock never clobbers
-		// credentials. The conversation key derives from the client
-		// model so the same conversation keeps one key whether it is
-		// served natively or converted; without user text it degrades to
-		// the client-derived key.
-		keyModel := context.RequestedClientModel
-		if keyModel == "" {
-			keyModel = context.UpstreamModel
-		}
-		key := DeriveClientKey(preset.Provider, r.RemoteAddr)
-		if firstText := FirstUserText(clientProtocolToNative(h.cfg.Mapping.ClientProtocol), body); firstText != "" {
-			key = DeriveConversationKey(preset.Provider, keyModel, firstText)
-		}
-		preset.ApplyHeaders(outReq.Header, r.Header, preset.ResolveSession(r.Header, key))
-	}
 
 	resp, err := h.roundTrip(outReq)
 	// The response headers arrived: anchor Retry-After and the 403

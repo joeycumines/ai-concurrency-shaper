@@ -68,6 +68,9 @@ func (s *chatResponsesStreamState) convertChunk(
 		// reasoning, refusal, tool calls, a different finish reason)
 		// stays corrupt upstream wire.
 		if isRepeatedTerminalChunk(chunk, s.finishReason) {
+			if err := s.loseLateReplay(chunk); err != nil {
+				return nil, err
+			}
 			if err := s.absorbPhase2Accounting(chunk); err != nil {
 				return nil, err
 			}
@@ -188,19 +191,6 @@ func (s *chatResponsesStreamState) convertChunk(
 			events = append(events, deltaEvents...)
 		}
 		if choice.FinishReason != nil {
-			sealed, err := s.sealStreamReplay()
-			if err != nil {
-				return nil, err
-			}
-			events = append(events, sealed...)
-			// An undecided think probe settles as ordinary content.
-			if pending := s.probeThink("", true); pending != "" {
-				emitted, err := s.emitText(pending)
-				if err != nil {
-					return nil, err
-				}
-				events = append(events, emitted...)
-			}
 			terminal, err := s.finish(*choice.FinishReason)
 			if err != nil {
 				return nil, err
@@ -282,7 +272,7 @@ func (s *chatResponsesStreamState) convertContent(
 		"choices[].delta.reasoning_content",
 	)
 	if reasoningText != "" {
-		s.reasoningSeen.WriteString(reasoningText)
+		s.captureReasoning(reasoningText)
 		s.reasoningSourceField = strings.TrimPrefix(reasoningPath, "choices[].delta.")
 	}
 	if conflict {
@@ -494,24 +484,19 @@ func (s *chatResponsesStreamState) convertContent(
 	}
 
 	if delta.Content != nil && *delta.Content != "" {
-		content := s.probeThink(*delta.Content, false)
-		if s.thinkDuplicate {
-			s.thinkDuplicate = false
-			if err := s.report.Note(FeatureProviderReasoningText, "choices[].delta.content",
-				"chat_think_tag_duplicate: a leading think span duplicated the reasoning field and was stripped"); err != nil {
-				return nil, err
-			}
+		emitted, err := s.emitProbedText(*delta.Content, false)
+		if err != nil {
+			return nil, err
 		}
-		if content != "" {
-			emitted, err := s.emitText(content)
-			if err != nil {
-				return nil, err
-			}
-			events = append(events, emitted...)
-		}
+		events = append(events, emitted...)
 	}
 
 	if delta.Refusal != nil && *delta.Refusal != "" {
+		settled, err := s.settleThinkProbe()
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, settled...)
 		item, addedEvents, err := s.openMessageItemForPart("refusal")
 		if err != nil {
 			return nil, err

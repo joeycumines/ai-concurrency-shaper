@@ -27,6 +27,10 @@ type Outcome struct {
 	// receives, which is not an upstream status (Set=false when no
 	// response of any kind was rendered).
 	UpstreamStatus Optional[int]
+	// GatewayStatus is true when UpstreamStatus holds a status the gateway
+	// rendered, not one the upstream sent: a transport failure has no upstream
+	// status, and an unusable 2xx body is rendered as a 502.
+	GatewayStatus bool
 	// UpstreamFailure is true for a definitive upstream failure: corrupt
 	// upstream wire, a transport error, an upstream HTTP >= 500, a 429, or
 	// a rate-signalled 403. Local conversion errors are never upstream

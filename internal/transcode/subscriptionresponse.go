@@ -33,7 +33,14 @@ func (h *TranscodeHandler) subscriptionJSONResponse(w http.ResponseWriter, r *ht
 			h.writeUpstreamSemanticFailure(r, w, apiErr, exchange.inBandStatus.Value)
 			return
 		}
-		h.writeDialectHTTPError(r, w, apiErr, ProvenanceUpstreamBodyError)
+		provenance := ProvenanceUpstreamBodyError
+		if _, ok := errors.AsType[*UnsupportedFeatureError](err); ok {
+			// A valid event this conversion does not support is a local
+			// failure, exactly as on the streaming path.
+			provenance = ProvenanceLocalResponseConversionError
+			apiErr.Code = "response_conversion_error"
+		}
+		h.writeDialectHTTPError(r, w, apiErr, provenance)
 		return
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
@@ -64,22 +71,13 @@ func readSubscriptionTerminal(body io.Reader, limits BodyLimits, onErrorStatus f
 			}
 			continue
 		}
+		// The frame state has already checked the event name and consumed the
+		// transport telemetry.
 		var probe struct {
-			Type     string          `json:"type"`
 			Response json.RawMessage `json:"response"`
 		}
 		if err := json.Unmarshal(frame.Data, &probe); err != nil {
 			return nil, err
-		}
-		if frame.Event != "" {
-			if err := validateEventNameMatchesJSONType(frame); err != nil {
-				return nil, err
-			}
-		}
-		switch probe.Type {
-		case "codex.rate_limits", "codex.response.metadata":
-			// Transport telemetry is outside the Responses model event stream.
-			continue
 		}
 		event, err := decodeResponsesSSEEvent(frame.Data)
 		if err != nil {

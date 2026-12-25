@@ -181,7 +181,7 @@ func TestClassifyEnvelope(t *testing.T) {
 }
 
 func TestPadmeTargetLen(t *testing.T) {
-	// Values follow the blueprint formula: for n > 1, round n up with the mask
+	// Values follow the Padmé formula: for n > 1, round n up with the mask
 	// derived from the bit length of its bit length.
 	cases := map[int]int{
 		0: 0, 1: 1, 2: 2, 3: 3, 7: 7,

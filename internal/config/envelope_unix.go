@@ -22,11 +22,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
 	"syscall"
 )
+
+// envelopeLeafOpenFlags opens a key file for reading. O_NONBLOCK keeps a FIFO
+// swapped in after the regular-file check from blocking the open.
+const envelopeLeafOpenFlags = os.O_RDONLY | syscall.O_NONBLOCK
 
 // initEnvelopeKeyFile reads or creates the keyfile described by path.
 func initEnvelopeKeyFile(path string) ([][]byte, error) {
@@ -49,16 +54,8 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	defer root.Close()
 	name := filepath.Base(path)
 
-	if info, err := root.Lstat(name); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("key file %s is a symlink; refusing", path)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("inspect key file %s: %w", path, err)
-	}
-	if data, err := readEnvelopeLeaf(root, name); err == nil {
-		warnEnvelopeKeyFileMode(path)
-		return parseEnvelopeKeyset(path, data)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("read key file %s: %w", path, err)
+	if keys, err := readEnvelopeKeyLeaf(root, path); !errors.Is(err, fs.ErrNotExist) {
+		return keys, err
 	}
 
 	// Creation is serialized by an OS advisory lock on <path>.lock, so
@@ -74,11 +71,8 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	defer release()
 
 	// Re-check under the lock: another process may have won.
-	if data, err := readEnvelopeLeaf(root, name); err == nil {
-		warnEnvelopeKeyFileMode(path)
-		return parseEnvelopeKeyset(path, data)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("read key file %s: %w", path, err)
+	if keys, err := readEnvelopeKeyLeaf(root, path); !errors.Is(err, fs.ErrNotExist) {
+		return keys, err
 	}
 
 	key := make([]byte, 32)
@@ -118,13 +112,15 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 		}
 		if linkUnsupported(err) {
 			// No hard links on this filesystem: the lock makes a rename safe.
-			if renameErr := root.Rename(tmpName, name); renameErr == nil {
+			renameErr := root.Rename(tmpName, name)
+			if renameErr == nil {
 				if err := syncEnvelopeDir(root); err != nil {
 					return nil, err
 				}
-				warnEnvelopeKeyFileMode(path)
+				warnEnvelopeKeyFileAccess(path)
 				return [][]byte{key}, nil
 			}
+			err = errors.Join(err, renameErr)
 		}
 		discard()
 		return nil, fmt.Errorf("publish key file %s: %w", path, err)
@@ -133,7 +129,7 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	if err := syncEnvelopeDir(root); err != nil {
 		return nil, err
 	}
-	warnEnvelopeKeyFileMode(path)
+	warnEnvelopeKeyFileAccess(path)
 	return [][]byte{key}, nil
 }
 
@@ -171,24 +167,33 @@ func syncEnvelopeDir(root *os.Root) error {
 		return fmt.Errorf("open key directory for sync: %w", err)
 	}
 	defer dir.Close()
-	if err := dir.Sync(); err != nil {
-		return fmt.Errorf("sync key directory: %w", err)
-	}
-	return nil
+	return envelopeDirSyncResult(root.Name(), dir.Sync())
 }
 
-func readEnvelopeLeaf(root *os.Root, name string) ([]byte, error) {
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+// envelopeDirSyncResult accepts a filesystem that cannot sync a directory at
+// all (some network and FUSE mounts): the key is already published there, so
+// refusing it would only fail the first start. The weaker durability is logged.
+// Any other failure is returned.
+func envelopeDirSyncResult(dir string, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, syscall.EINVAL), errors.Is(err, errors.ErrUnsupported):
+		log.Printf("-transcode-envelope-key: note: the filesystem of %s cannot sync a directory; a crash before it writes back can lose a key file created just now", dir)
+		return nil
+	default:
+		return fmt.Errorf("sync key directory: %w", err)
+	}
+}
+
+// warnEnvelopeKeyFileAccess warns when a key file is readable by another user.
+func warnEnvelopeKeyFileAccess(path string) {
+	info, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		log.Printf("-transcode-envelope-key init-file:%s: cannot inspect the key file permissions: %v", path, err)
+		return
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		log.Printf("-transcode-envelope-key init-file:%s: key file permissions %04o allow other users to read the key; use 0600", path, perm)
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("key file is not a regular file")
-	}
-	return readBoundedEnvelopeKey(file)
 }

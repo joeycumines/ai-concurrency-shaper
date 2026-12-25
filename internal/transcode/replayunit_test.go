@@ -16,6 +16,7 @@ func TestReplayAnchorRoundTrip(t *testing.T) {
 		PairedItemIDs: []string{
 			"msg_1", "fc_1",
 		},
+		PairedItemTypes: []string{"message", "function_call"},
 	}
 	raw, err := anchor.Encode()
 	if err != nil {
@@ -32,7 +33,8 @@ func TestReplayAnchorRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if decoded.TurnPos != 2 || decoded.CallID != "call-1" || decoded.MsgOrdinal == nil || *decoded.MsgOrdinal != 0 ||
-		!decoded.HasText || len(decoded.PairedItemIDs) != 2 || decoded.PairedItemIDs[1] != "fc_1" {
+		!decoded.HasText || len(decoded.PairedItemIDs) != 2 || decoded.PairedItemIDs[1] != "fc_1" ||
+		len(decoded.PairedItemTypes) != 2 || decoded.PairedItemTypes[1] != "function_call" {
 		t.Fatalf("round trip = %+v", decoded)
 	}
 
@@ -52,6 +54,22 @@ func TestReplayAnchorRoundTrip(t *testing.T) {
 		}
 		if _, err := DecodeReplayAnchor([]byte(`{"turn_pos":1,"call_id":"x"}`)); err == nil {
 			t.Fatal("unsorted anchor accepted")
+		}
+	})
+
+	t.Run("paired ids without types still decode", func(t *testing.T) {
+		decoded, err := DecodeReplayAnchor([]byte(`{"paired_item_ids":["msg_1"]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if items := decoded.pairedItems(); len(items) != 1 || items[0] != (pairedItemID{ID: "msg_1"}) {
+			t.Fatalf("paired items = %+v, want the id with no type", items)
+		}
+	})
+
+	t.Run("mismatched paired types are refused", func(t *testing.T) {
+		if _, err := DecodeReplayAnchor([]byte(`{"paired_item_ids":["msg_1"],"paired_item_types":["message","function_call"]}`)); err == nil {
+			t.Fatal("anchor with more types than ids accepted")
 		}
 	})
 

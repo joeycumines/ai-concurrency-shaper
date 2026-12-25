@@ -110,9 +110,11 @@ type Collector struct {
 	mu     sync.RWMutex
 	routes map[string]*routeStats
 
-	// Reasoning-envelope drops by cause. Bounded by the small closed reason
-	// set the transcoder reports.
-	envelopeMu     sync.Mutex
+	// envelopeMu guards every reasoning counter from here down to
+	// envelopeBytes.
+	envelopeMu sync.Mutex
+	// envelopeMisses counts reasoning-envelope drops by cause, bounded by the
+	// small closed reason set the transcoder reports.
 	envelopeMisses map[string]int64
 	// transformations counts upstream reasoning transformations by
 	// dialect and reason.
@@ -123,8 +125,7 @@ type Collector struct {
 	continuationHops map[string]int64
 
 	// Envelope operations by {op,outcome}, rejections by reason, native
-	// scrubs by kind, and one bytes histogram per op. envelopeMu guards all
-	// four.
+	// scrubs by kind, and one bytes histogram per op.
 	envelopeOps        map[EnvelopeOpKey]int64
 	envelopeRejections map[string]int64
 	nativeScrubbed     map[string]int64
@@ -224,131 +225,10 @@ func (c *Collector) IncCircuitRejected() { c.totalCircuitReject.Add(1) }
 // request never waited for a slot.
 func (c *Collector) IncQueueRejected() { c.totalQueueReject.Add(1) }
 
-// EnvelopeOpKey labels one envelope operation series.
-type EnvelopeOpKey struct {
-	Op      string
-	Outcome string
-}
-
 // PrincipalRejectionKey labels one principal refusal series.
 type PrincipalRejectionKey struct {
 	Mode   string
 	Reason string
-}
-
-// EnvelopeBytesBuckets are the exported upper bounds of the envelope-size
-// histogram; the implicit final bucket is +Inf.
-var EnvelopeBytesBuckets = []float64{256, 1024, 4096, 16384, 65536, 262144, 1048576}
-
-// EnvelopeByteHistogram is one envelope-size histogram. Counts holds one
-// count per EnvelopeBytesBuckets entry (the implicit +Inf bucket is derived);
-// the export accumulates them into the cumulative form.
-type EnvelopeByteHistogram struct {
-	Counts []int64
-	Sum    float64
-	Count  int64
-}
-
-// ObserveEnvelope records one envelope operation: its {op,outcome} series,
-// the rejection reason, and the encoded size in the per-op histogram.
-func (c *Collector) ObserveEnvelope(op, outcome, reason string, size int) {
-	if op == "" || outcome == "" {
-		return
-	}
-	c.envelopeMu.Lock()
-	defer c.envelopeMu.Unlock()
-	if c.envelopeOps == nil {
-		c.envelopeOps = make(map[EnvelopeOpKey]int64)
-	}
-	c.envelopeOps[EnvelopeOpKey{Op: op, Outcome: outcome}]++
-	if outcome == "miss" && reason != "" {
-		if c.envelopeMisses == nil {
-			c.envelopeMisses = make(map[string]int64)
-		}
-		c.envelopeMisses[reason]++
-	}
-	if outcome == "reject" && reason != "" {
-		if c.envelopeRejections == nil {
-			c.envelopeRejections = make(map[string]int64)
-		}
-		c.envelopeRejections[reason]++
-	}
-	if size <= 0 {
-		return
-	}
-	if c.envelopeBytes == nil {
-		c.envelopeBytes = make(map[string]*EnvelopeByteHistogram)
-	}
-	histogram := c.envelopeBytes[op]
-	if histogram == nil {
-		histogram = &EnvelopeByteHistogram{Counts: make([]int64, len(EnvelopeBytesBuckets)+1)}
-		c.envelopeBytes[op] = histogram
-	}
-	histogram.Sum += float64(size)
-	histogram.Count++
-	for i, bound := range EnvelopeBytesBuckets {
-		if float64(size) <= bound {
-			histogram.Counts[i]++
-			return
-		}
-	}
-	histogram.Counts[len(EnvelopeBytesBuckets)]++
-}
-
-// IncReasoningTransformation records one reasoning transformation an upstream
-// applied to a replayed input, by dialect and closed reason.
-func (c *Collector) IncReasoningTransformation(dialect, reason string) {
-	if dialect == "" || reason == "" {
-		return
-	}
-	c.envelopeMu.Lock()
-	if c.transformations == nil {
-		c.transformations = make(map[string]int64)
-	}
-	c.transformations[dialect+"\x00"+reason]++
-	c.envelopeMu.Unlock()
-}
-
-// IncGeminiSignatureStoreOperation records one signature-store operation
-// outcome (op put|get|commit, outcome ok|hit|miss|ambiguous|oversized|evicted|rollback).
-func (c *Collector) IncGeminiSignatureStoreOperation(op, outcome string) {
-	if op == "" || outcome == "" {
-		return
-	}
-	c.envelopeMu.Lock()
-	if c.signatureOps == nil {
-		c.signatureOps = make(map[string]int64)
-	}
-	c.signatureOps[op+"\x00"+outcome]++
-	c.envelopeMu.Unlock()
-}
-
-// IncContinuationHop records one continuation hop outcome (completed,
-// hop_limit, upstream_error, local_error, client_canceled) by upstream dialect.
-func (c *Collector) IncContinuationHop(dialect, outcome string) {
-	if dialect == "" || outcome == "" {
-		return
-	}
-	c.envelopeMu.Lock()
-	if c.continuationHops == nil {
-		c.continuationHops = make(map[string]int64)
-	}
-	c.continuationHops[dialect+"\x00"+outcome]++
-	c.envelopeMu.Unlock()
-}
-
-// IncNativeScrubbed records one proxy-owned reasoning value scrubbed from a
-// native request, by kind.
-func (c *Collector) IncNativeScrubbed(kind string) {
-	if kind == "" {
-		return
-	}
-	c.envelopeMu.Lock()
-	if c.nativeScrubbed == nil {
-		c.nativeScrubbed = make(map[string]int64)
-	}
-	c.nativeScrubbed[kind]++
-	c.envelopeMu.Unlock()
 }
 
 // IncPrincipalAuthRejection increments the pre-admission principal refusal
@@ -363,39 +243,6 @@ func (c *Collector) IncPrincipalAuthRejection(mode, reason string) {
 	}
 	c.principalAuthRejections[PrincipalRejectionKey{Mode: mode, Reason: reason}]++
 	c.principalMu.Unlock()
-}
-
-// ObserveSubscriptionQuota merges one subscription upstream quota report.
-// Only fields the report actually carried overwrite the retained state, so an
-// in-band event with just the primary window keeps a known secondary window.
-// source is "header" or "stream".
-func (c *Collector) ObserveSubscriptionQuota(report SubscriptionQuota, source string) {
-	c.quotaMu.Lock()
-	defer c.quotaMu.Unlock()
-	if report.Plan != "" {
-		c.quota.Plan = report.Plan
-	}
-	if report.Active != "" {
-		c.quota.Active = report.Active
-	}
-	if report.Primary.Known {
-		c.quota.Primary = report.Primary
-	}
-	if report.Secondary.Known {
-		c.quota.Secondary = report.Secondary
-	}
-	if report.Credits.Known {
-		c.quota.Credits = report.Credits
-	}
-	if !report.ObservedAt.IsZero() {
-		c.quota.ObservedAt = report.ObservedAt
-	}
-	switch source {
-	case "header":
-		c.quota.HeaderUpdates++
-	case "stream":
-		c.quota.StreamUpdates++
-	}
 }
 
 // RecordStatus records an HTTP status code.
@@ -748,7 +595,9 @@ func (c *Collector) Reset() {
 	c.principalAuthRejections = nil
 	c.principalMu.Unlock()
 	c.quotaMu.Lock()
-	c.quota = SubscriptionQuota{}
+	// The windows, plan and credits are the upstream's current state, not
+	// cumulative counters: they stay until the next report replaces them.
+	c.quota.HeaderUpdates, c.quota.StreamUpdates = 0, 0
 	c.quotaMu.Unlock()
 	c.logMu.Lock()
 	c.logHead = 0
@@ -946,37 +795,6 @@ type Snapshot struct {
 	// SubscriptionQuota is the latest quota telemetry a subscription
 	// upstream reported through HTTP headers or in-band stream frames.
 	SubscriptionQuota SubscriptionQuota
-}
-
-// SubscriptionQuota is the most recent vendor-reported quota state for one
-// subscription mount. A zero window or credits value means "not reported";
-// ObservedAt marks the last accepted report.
-type SubscriptionQuota struct {
-	Plan       string
-	Active     string
-	Primary    SubscriptionWindow
-	Secondary  SubscriptionWindow
-	Credits    SubscriptionCredits
-	ObservedAt time.Time
-	// HeaderUpdates and StreamUpdates count accepted reports by source.
-	HeaderUpdates int64
-	StreamUpdates int64
-}
-
-// SubscriptionWindow is one rolling quota window. ResetAt is absolute.
-type SubscriptionWindow struct {
-	Known         bool
-	UsedPercent   float64
-	WindowMinutes int64
-	ResetAt       time.Time
-}
-
-// SubscriptionCredits is the credit balance a plan may spill into.
-type SubscriptionCredits struct {
-	Known      bool
-	HasCredits bool
-	Unlimited  bool
-	Balance    float64
 }
 
 // CBStats is a snapshot of circuit breaker state for the TUI.

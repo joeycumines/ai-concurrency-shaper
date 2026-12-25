@@ -55,14 +55,26 @@ const DefaultReferenceStoreTimeout = 2 * time.Second
 // redisIdlePool bounds idle connections kept for reuse.
 const redisIdlePool = 16
 
+// redisIdleTimeout bounds how long an idle connection stays reusable: a server
+// or a middlebox may drop a quiet connection, and the drop shows only when a
+// command on it fails.
+const redisIdleTimeout = 30 * time.Second
+
+// redisIdleConn is one pooled connection and when it was last used.
+type redisIdleConn struct {
+	conn  net.Conn
+	since time.Time
+}
+
 // RedisReferenceStore is the pooled Redis-backed ReasoningReferenceStore.
 type RedisReferenceStore struct {
 	cfg RedisReferenceConfig
 
 	mu     sync.Mutex
-	idle   []net.Conn
+	idle   []redisIdleConn // least recently used first
 	open   int
 	closed bool
+	now    func() time.Time
 }
 
 // compareAndDeleteScript atomically deletes a key only when its value matches.
@@ -78,7 +90,7 @@ func NewRedisReferenceStore(ctx context.Context, cfg RedisReferenceConfig) (*Red
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultReferenceStoreTimeout
 	}
-	store := &RedisReferenceStore{cfg: cfg}
+	store := &RedisReferenceStore{cfg: cfg, now: time.Now}
 	reply, err := store.do(ctx, "PING")
 	if err != nil {
 		_ = store.Close()
@@ -137,21 +149,29 @@ func (s *RedisReferenceStore) reportDialError(err error) {
 	}
 }
 
-// acquire takes a pooled connection or dials a fresh one.
-func (s *RedisReferenceStore) acquire(ctx context.Context) (net.Conn, bool, error) {
+// acquire takes the most recently used pooled connection or dials a fresh one.
+// When fresh is set, or when even that connection sat idle too long, the whole
+// pool is dropped first: what made one idle connection stale (a server restart,
+// an idle timeout) made the others stale too.
+func (s *RedisReferenceStore) acquire(ctx context.Context, fresh bool) (net.Conn, bool, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return nil, false, errors.New("redis reference store is closed")
 	}
-	if n := len(s.idle); n > 0 {
-		conn := s.idle[n-1]
+	if n := len(s.idle); !fresh && n > 0 && s.now().Sub(s.idle[n-1].since) < redisIdleTimeout {
+		conn := s.idle[n-1].conn
 		s.idle = s.idle[:n-1]
 		s.mu.Unlock()
 		return conn, true, nil
 	}
-	s.open++
+	dropped := s.idle
+	s.idle = nil
+	s.open += 1 - len(dropped)
 	s.mu.Unlock()
+	for _, idle := range dropped {
+		idle.conn.Close()
+	}
 	conn, err := s.dial(ctx)
 	if err != nil {
 		s.mu.Lock()
@@ -171,7 +191,7 @@ func (s *RedisReferenceStore) release(conn net.Conn) {
 		s.open--
 		return
 	}
-	s.idle = append(s.idle, conn)
+	s.idle = append(s.idle, redisIdleConn{conn: conn, since: s.now()})
 }
 
 // discard closes a broken connection.
@@ -182,24 +202,16 @@ func (s *RedisReferenceStore) discard(conn net.Conn) {
 	s.mu.Unlock()
 }
 
-// staleError reports an error that a fresh connection may cure: a pooled
-// socket the server closed while idle.
-func staleError(err error) bool {
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, net.ErrClosed) || strings.Contains(err.Error(), "connection reset") ||
-		strings.Contains(err.Error(), "broken pipe")
-}
-
 // do runs one command, retrying once on a fresh connection when a POOLED one
-// turns out to be stale before any reply byte arrived.
+// fails before any reply byte arrived: the server closed it while idle.
 func (s *RedisReferenceStore) do(ctx context.Context, args ...string) (any, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
-	for attempt := 0; ; attempt++ {
+	for fresh := false; ; fresh = true {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		conn, pooled, err := s.acquire(ctx)
+		conn, pooled, err := s.acquire(ctx, fresh)
 		if err != nil {
 			return nil, err
 		}
@@ -214,10 +226,9 @@ func (s *RedisReferenceStore) do(ctx context.Context, args ...string) (any, erro
 		}
 		// EVAL may have deleted a record before the connection failed; a
 		// second call cannot distinguish this from an unauthorized miss.
-		if pooled && attempt == 0 && beforeReply && args[0] != "EVAL" && staleError(err) {
-			continue
+		if !pooled || !beforeReply || args[0] == "EVAL" {
+			return nil, err
 		}
-		return nil, err
 	}
 }
 
@@ -275,8 +286,8 @@ func (s *RedisReferenceStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
-	for _, conn := range s.idle {
-		conn.Close()
+	for _, idle := range s.idle {
+		idle.conn.Close()
 	}
 	s.open -= len(s.idle)
 	s.idle = nil

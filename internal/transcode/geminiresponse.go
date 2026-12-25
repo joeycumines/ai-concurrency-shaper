@@ -305,7 +305,7 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 			return nil
 		}
 		// seal appends opaque reasoning at its place in the reply.
-		seal := func(kind reasoningFamily, signed geminiSignature) (bool, error) {
+		seal := func(signed geminiSignature) (bool, error) {
 			if context == nil || context.ReasoningCodec == nil {
 				// The caller records its own loss at this position.
 				return false, nil
@@ -314,7 +314,7 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 			if err != nil {
 				return false, err
 			}
-			unit, err := replayUnitFromArtifact(kind, raw)
+			unit, err := replayUnitFromArtifact(reasoningGeminiPart, raw)
 			if err != nil {
 				return false, err
 			}
@@ -328,7 +328,7 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 			return true, nil
 		}
 		signedPart := func(part geminigeneratecontent.Part, path string) error {
-			if sealed, err := seal(reasoningGeminiPart, geminiPartSignature(part, capabilities)); sealed || err != nil {
+			if sealed, err := seal(geminiPartSignature(part, capabilities)); sealed || err != nil {
 				return err
 			}
 			return report.Lose(
@@ -443,8 +443,19 @@ func decodeGeminiResponse(body []byte, context *ExchangeContext) (CanonicalRespo
 				// namespace qualifier, exactly like the streaming decode.
 				name, namespace := names.clientCallName(call.Name)
 				if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
-					if _, err := seal(reasoningGeminiCall, geminiSignature{Signature: *part.ThoughtSignature, CallID: callID, Namespace: namespace, Function: name, ArgsSHA256: canonicalArgsSHA256(args)}); err != nil {
+					raw, err := json.Marshal(geminiSignature{Signature: *part.ThoughtSignature, CallID: callID, Namespace: namespace, Function: name, ArgsSHA256: canonicalArgsSHA256(args)})
+					if err != nil {
 						return CanonicalResponse{}, report, err
+					}
+					// The carrier precedes its call, as in the stream. The
+					// signature store retains the signature as well, so a
+					// carrier that cannot be sealed is not a loss.
+					if token, ok := context.sealReasoning(reasoningGeminiCall, raw); ok {
+						item, err := canonicalSealedReasoning(ids, token)
+						if err != nil {
+							return CanonicalResponse{}, report, err
+						}
+						response.Items = append(response.Items, item)
 					}
 				}
 				item := &CanonicalFunctionCallItem{
@@ -668,10 +679,6 @@ func geminiPartSignature(part geminigeneratecontent.Part, capabilities ChatCapab
 		Text:          part.Text,
 		Thought:       thought,
 		TextInContent: !thought || (capabilities.ProviderReasoningText && !capabilities.ProviderReasoningThinking),
-	}
-	if part.InlineData != nil {
-		signed.InlineData = part.InlineData.Data
-		signed.InlineMimeType = part.InlineData.MimeType
 	}
 	return signed
 }

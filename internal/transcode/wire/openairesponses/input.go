@@ -708,7 +708,6 @@ func (r *ItemReferenceInput) Validate() error {
 	return nil
 }
 
-// InputItems is the item-list arm of the request input union.
 // AdditionalToolsInput carries tool definitions inside the input list, the
 // shape the Responses-Lite surface requires instead of top-level tools. The
 // proxy only renders it: inbound clients cannot send it (there is no decoder
@@ -741,6 +740,7 @@ func (i *AdditionalToolsInput) Validate() error {
 	return nil
 }
 
+// InputItems is the item-list arm of the request input union.
 type InputItems []InputItem
 
 // UnmarshalJSON decodes each item through its tagged variant.

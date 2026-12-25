@@ -144,6 +144,21 @@ func (p *Provider) validateChatGPTCredential() error {
 	return nil
 }
 
+// resolveChatGPTSubscription verifies the subscription credential and applies
+// the capabilities its model catalog reports.
+func (p *Provider) resolveChatGPTSubscription(ctx context.Context) error {
+	if err := p.validateChatGPTCredential(); err != nil {
+		return err
+	}
+	if err := p.fetchChatGPTCatalog(ctx); err != nil {
+		return err
+	}
+	for i := range p.transcodeMappings {
+		p.transcodeMappings[i].Mapping.SubscriptionLiteModels = p.chatGPTLiteModels
+	}
+	return nil
+}
+
 // LoginChatGPT handles a login-only invocation without opening proxy listeners
 // or constructing the provider's admission state.
 func (c *Config) LoginChatGPT(ctx context.Context, output io.Writer) (bool, error) {

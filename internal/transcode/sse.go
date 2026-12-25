@@ -59,7 +59,7 @@ type SSEEvent struct {
 	Data  []byte
 	// PairedItemIDs are authenticated replay metadata from a following
 	// Responses output item announcement, never an SSE wire member.
-	PairedItemIDs []string
+	PairedItemIDs []pairedItemID
 }
 
 // readSSEEvent reads the next SSE event from r with the package default

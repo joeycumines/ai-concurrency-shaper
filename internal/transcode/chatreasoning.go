@@ -64,6 +64,24 @@ const chatProviderReasoningBothDetail = "chat response carries conflicting reaso
 // fragment, and cross-delta deduplication would require buffering the whole
 // stream. The caller supplies the per-surface report paths and owns the
 // surface-specific rejection/encoding decision.
+func resolveChatReasoningSpelling(
+	reasoning, reasoningContent *string,
+	reasoningPath, reasoningContentPath string,
+) (text, path string, conflict bool) {
+	switch {
+	case nonEmpty(reasoning) && nonEmpty(reasoningContent):
+		if *reasoning == *reasoningContent {
+			return *reasoningContent, reasoningContentPath, false
+		}
+		return "", "", true
+	case nonEmpty(reasoningContent):
+		return *reasoningContent, reasoningContentPath, false
+	case nonEmpty(reasoning):
+		return *reasoning, reasoningPath, false
+	}
+	return "", "", false
+}
+
 // The think tag delimiters, spelled once.
 const (
 	openThinkTag  = "<" + "think>"
@@ -109,10 +127,12 @@ func (s *chatResponsesStreamState) probeThink(content string, final bool) string
 		return content
 	}
 	if s.reasoningSeen.Len() == 0 {
-		// Nothing to duplicate: raw think content is ordinary content.
+		// Nothing to duplicate: raw think content is ordinary content, and so
+		// is whatever was held before the reasoning outgrew its bound.
 		s.thinkDecided = true
+		probe := s.thinkProbe.String() + content
 		s.thinkProbe.Reset()
-		return content
+		return probe
 	}
 	s.thinkProbe.WriteString(content)
 	probe := s.thinkProbe.String()
@@ -129,6 +149,41 @@ func (s *chatResponsesStreamState) probeThink(content string, final bool) string
 		s.thinkProbe.Reset()
 		return probe
 	}
+}
+
+// emitProbedText passes content through the think probe and emits what it
+// releases, noting a stripped duplicate.
+func (s *chatResponsesStreamState) emitProbedText(content string, final bool) ([]ResponsesSSEEvent, error) {
+	text := s.probeThink(content, final)
+	if s.thinkDuplicate {
+		s.thinkDuplicate = false
+		if err := s.report.Note(FeatureProviderReasoningText, "choices[].delta.content",
+			"chat_think_tag_duplicate: a leading think span duplicated the reasoning field and was stripped"); err != nil {
+			return nil, err
+		}
+	}
+	if text == "" {
+		return nil, nil
+	}
+	// Reasoning may have resumed while the content was held.
+	events, err := s.closeOpenReasoningItem()
+	if err != nil {
+		return nil, err
+	}
+	emitted, err := s.emitText(text)
+	if err != nil {
+		return nil, err
+	}
+	return append(events, emitted...), nil
+}
+
+// settleThinkProbe releases content still held by the think probe, before an
+// item that arrived after it opens.
+func (s *chatResponsesStreamState) settleThinkProbe() ([]ResponsesSSEEvent, error) {
+	if s.thinkProbe.Len() == 0 {
+		return nil, nil
+	}
+	return s.emitProbedText("", true)
 }
 
 // googleThoughtSignature reads extra_content.google.thought_signature.
@@ -150,22 +205,4 @@ func (c *ExchangeContext) chatReplayMode() string {
 		return ""
 	}
 	return c.ChatReasoningReplay
-}
-
-func resolveChatReasoningSpelling(
-	reasoning, reasoningContent *string,
-	reasoningPath, reasoningContentPath string,
-) (text, path string, conflict bool) {
-	switch {
-	case nonEmpty(reasoning) && nonEmpty(reasoningContent):
-		if *reasoning == *reasoningContent {
-			return *reasoningContent, reasoningContentPath, false
-		}
-		return "", "", true
-	case nonEmpty(reasoningContent):
-		return *reasoningContent, reasoningContentPath, false
-	case nonEmpty(reasoning):
-		return *reasoning, reasoningPath, false
-	}
-	return "", "", false
 }

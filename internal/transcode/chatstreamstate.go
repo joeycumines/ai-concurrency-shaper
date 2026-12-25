@@ -60,21 +60,23 @@ type chatResponsesStreamState struct {
 	// thinkProbe holds undecided leading content while a duplicated think
 	// span may still be forming; thinkDecided ends the probe, thinkDuplicate
 	// records that the span was stripped, and reasoningSeen is the reasoning
-	// text streamed so far.
-	thinkProbe strings.Builder
-	// replayNoted gates the one sealed reasoning carrier per turn, and
+	// text streamed so far, kept only while the probe or a text replay mode
+	// needs it. reasoningOverflow records that it outgrew its bound and was
+	// released.
+	thinkProbe        strings.Builder
+	thinkDecided      bool
+	thinkDuplicate    bool
+	reasoningSeen     strings.Builder
+	reasoningOverflow bool
 	// reasoningSourceField is the provider member the reasoning came from.
-	replayNoted          bool
 	reasoningSourceField string
-	// detailsMerged merges streamed reasoning_details fragments by index.
-	detailsMerged map[int]map[string]any
-	// extraCalls maps a streamed call id to its Google thought signature, and
-	// extraMessage is the message-level one.
-	extraCalls     map[string]string
-	extraMessage   string
-	thinkDecided   bool
-	thinkDuplicate bool
-	reasoningSeen  strings.Builder
+	// details merges the streamed reasoning_details fragments.
+	details chatReasoningDetails
+	// extraMessage is the message-level Google thought signature.
+	extraMessage string
+	// lateReplayLost gates the loss of replay data that follows the terminal
+	// to once per stream.
+	lateReplayLost bool
 
 	items        []openResponsesItem
 	itemIndex    int64
@@ -92,11 +94,6 @@ type chatResponsesStreamState struct {
 	heldContent      []*ChatStreamDelta
 	heldBytes        int
 	heldContentNoted bool
-	// heldCarriers are sealed reasoning items whose events must follow the
-	// terminal's item closures: a carrier emitted while a tool-use block is
-	// still open would fail the downstream stream lifecycle. Their events are
-	// built at release so sequence numbers stay strictly increasing.
-	heldCarriers []heldCarrier
 
 	// toolIndexNoted and chunkObjectNoted gate the absorbed-defect notes to
 	// exactly once per stream.
@@ -388,10 +385,4 @@ func (s *chatResponsesStreamState) Convert(
 func (s *chatResponsesStreamState) isReasoningItem(item *openResponsesItem) bool {
 	_, ok := item.item.(*ResponsesReasoningOutputItem)
 	return ok
-}
-
-// heldCarrier is one sealed reasoning item awaiting its stream events.
-type heldCarrier struct {
-	outputIndex int64
-	item        ResponsesOutputItem
 }

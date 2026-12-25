@@ -254,7 +254,7 @@ func WritePrometheusFleet(w io.Writer, providers []ProviderSnapshot) error {
 	}
 
 	// Subscription upstream quota, one family per signal: the latest report
-	// per mount. Unknown windows and credits are omitted rather than
+	// per mount. Unknown windows, credits and balances are omitted rather than
 	// published as zeroes. Every label value is from a closed set.
 	var usedLines, resetLines, windowLines, balanceLines, creditLines, updateLines []string
 	for i, p := range providers {
@@ -281,8 +281,10 @@ func WritePrometheusFleet(w io.Writer, providers []ProviderSnapshot) error {
 			}
 		}
 		if credits := quota.Credits; credits.Known {
-			balanceLines = append(balanceLines, fmt.Sprintf(
-				"shaper_subscription_credits_balance{%s} %g\n", labels[i], credits.Balance))
+			if credits.BalanceKnown {
+				balanceLines = append(balanceLines, fmt.Sprintf(
+					"shaper_subscription_credits_balance{%s} %g\n", labels[i], credits.Balance))
+			}
 			for _, flag := range []struct {
 				kind  string
 				value bool

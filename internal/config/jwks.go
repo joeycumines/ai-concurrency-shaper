@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -143,16 +144,15 @@ type jwkSet struct {
 	refresh     time.Duration
 	onRefresh   func(result string)
 
-	refreshMu    sync.Mutex
-	closeOnce    sync.Once
-	mu           sync.Mutex
-	keys         []jwk
-	lastLoad     time.Time
-	lastAttempt  time.Time
-	ctx          context.Context
-	cancel       context.CancelFunc
-	refreshDone  chan struct{}
-	refreshFails int
+	// refreshSlot admits one fetch at a time; a waiter can give up.
+	refreshSlot chan struct{}
+	closeOnce   sync.Once
+	mu          sync.Mutex
+	keys        []jwk
+	lastAttempt time.Time
+	ctx         context.Context
+	cancel      context.CancelFunc
+	refreshDone chan struct{}
 }
 
 // parseJWKSSource parses the -transcode-principal-jwks grammar.
@@ -189,6 +189,7 @@ func parseJWKSSource(raw, caRaw string) (jwksSource, bool, error) {
 			return nil, false, err
 		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil // The ambient proxy environment is not configuration.
 		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
 		client := &http.Client{
 			Transport: transport,
@@ -227,7 +228,7 @@ func newJWKSet(raw, caRaw string, refresh time.Duration, onRefresh func(string))
 	if err != nil {
 		return nil, err
 	}
-	set := &jwkSet{source: source, refreshable: refreshable, refresh: refresh, onRefresh: onRefresh}
+	set := &jwkSet{source: source, refreshable: refreshable, refresh: refresh, onRefresh: onRefresh, refreshSlot: make(chan struct{}, 1)}
 	set.mu.Lock()
 	if err := set.loadLocked(context.Background()); err != nil {
 		set.mu.Unlock()
@@ -254,7 +255,6 @@ func (s *jwkSet) loadLocked(ctx context.Context) error {
 		return err
 	}
 	s.keys = keys
-	s.lastLoad = time.Now()
 	return nil
 }
 
@@ -282,34 +282,41 @@ func (s *jwkSet) refreshLoop() {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
-			if !s.refreshMu.TryLock() {
-				continue
+			select {
+			case s.refreshSlot <- struct{}{}:
+			default:
+				continue // An on-demand fetch is already running.
 			}
-			s.mu.Lock()
-			s.lastAttempt = time.Now()
-			s.mu.Unlock()
-			body, err := s.source.load(s.ctx)
-			var keys []jwk
-			if err == nil {
-				keys, err = parseJWKS(body)
-			}
-			s.mu.Lock()
-			if err != nil {
-				s.refreshFails++
-			} else {
-				s.refreshFails = 0
-				s.keys = keys
-				s.lastLoad = time.Now()
-			}
-			s.mu.Unlock()
-			s.refreshMu.Unlock()
-			if err != nil {
-				s.reportRefresh("error")
-			} else {
-				s.reportRefresh("success")
-			}
+			s.fetch()
+			<-s.refreshSlot
 		}
 	}
+}
+
+// fetch replaces the key set from the source and reports the outcome. A failed
+// fetch keeps the previous keys. It runs on the set's own lifetime, never a
+// caller's, so a departing client cannot waste the rate-limited attempt. The
+// caller holds refreshSlot.
+func (s *jwkSet) fetch() {
+	s.mu.Lock()
+	s.lastAttempt = time.Now()
+	s.mu.Unlock()
+	body, err := s.source.load(s.ctx)
+	var keys []jwk
+	if err == nil {
+		keys, err = parseJWKS(body)
+	}
+	if err != nil {
+		if s.ctx.Err() == nil {
+			log.Printf("transcode: principal JWKS refresh failed, keeping the previous keys: %v", err)
+		}
+		s.reportRefresh("error")
+		return
+	}
+	s.mu.Lock()
+	s.keys = keys
+	s.mu.Unlock()
+	s.reportRefresh("success")
 }
 
 // Close stops the refresh loop.
@@ -321,8 +328,7 @@ func (s *jwkSet) Close() error {
 		s.cancel()
 		<-s.refreshDone
 		// Join an on-demand fetch as well. A new one refuses the closed context.
-		s.refreshMu.Lock()
-		defer s.refreshMu.Unlock()
+		s.refreshSlot <- struct{}{}
 		s.mu.Lock()
 		s.keys = nil
 		s.mu.Unlock()
@@ -340,9 +346,26 @@ func (s *jwkSet) keysFor(ctx context.Context, kid, alg string) ([]jwk, error) {
 	if !s.refreshable {
 		return nil, invalidJWKSKeyError()
 	}
-	if !s.maybeRefresh(ctx) {
+	// Wait for a fetch already under way: it may be bringing this very key.
+	select {
+	case s.refreshSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, invalidJWKSKeyError()
+	case <-s.ctx.Done():
 		return nil, invalidJWKSKeyError()
 	}
+	defer func() { <-s.refreshSlot }()
+	if keys := s.snapshot(kid, alg); len(keys) > 0 {
+		return keys, nil
+	}
+	s.mu.Lock()
+	limited := time.Since(s.lastAttempt) < jwksUnknownKidRefresh
+	s.mu.Unlock()
+	if limited {
+		s.reportRefresh("rate_limited")
+		return nil, invalidJWKSKeyError()
+	}
+	s.fetch()
 	if keys := s.snapshot(kid, alg); len(keys) > 0 {
 		return keys, nil
 	}
@@ -394,49 +417,6 @@ func (k jwk) supports(alg string) bool {
 		return k.Kty == "OKP" && k.Crv == "Ed25519"
 	}
 	return false
-}
-
-// maybeRefresh reloads the set at most once per jwksUnknownKidRefresh,
-// reporting the attempt's outcome for the refresh metric. The fetch runs
-// outside the lock: a slow IdP must not stall every verification.
-func (s *jwkSet) maybeRefresh(ctx context.Context) bool {
-	if !s.refreshMu.TryLock() {
-		s.reportRefresh("rate_limited")
-		return false
-	}
-	defer s.refreshMu.Unlock()
-	if s.ctx.Err() != nil || ctx.Err() != nil {
-		return false
-	}
-	s.mu.Lock()
-	if time.Since(s.lastAttempt) < jwksUnknownKidRefresh {
-		s.mu.Unlock()
-		s.reportRefresh("rate_limited")
-		return false
-	}
-	// Claim the attempt so concurrent unknowns do not each fetch.
-	s.lastAttempt = time.Now()
-	s.mu.Unlock()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(s.ctx, cancel)
-	defer stop()
-	body, err := s.source.load(ctx)
-	if err != nil {
-		s.reportRefresh("error")
-		return false
-	}
-	keys, err := parseJWKS(body)
-	if err != nil {
-		s.reportRefresh("error")
-		return false
-	}
-	s.mu.Lock()
-	s.keys = keys
-	s.lastLoad = time.Now()
-	s.mu.Unlock()
-	s.reportRefresh("success")
-	return true
 }
 
 // reportRefresh publishes one refresh outcome.

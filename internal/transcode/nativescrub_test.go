@@ -84,6 +84,41 @@ func TestScrubNativeEnvelopes(t *testing.T) {
 			`{"messages":[{"content":[{"type":"compaction","content":"summary","encrypted_content":"provider-state","signature":"` + env + `"}]}]}`,
 			`{"messages":[{"content":[{"type":"compaction","content":"summary","encrypted_content":"provider-state"}]}]}`,
 		},
+		"compaction keeps its summary but loses the proxy state": {
+			NativeMessages,
+			`{"messages":[{"role":"assistant","content":[ {"type":"compaction", "encrypted_content" : "` + env + `", "content":"a <summary>"} ]}]}`,
+			`{"messages":[{"role":"assistant","content":[ {"type":"compaction", "content":"a <summary>"} ]}]}`,
+		},
+		"compaction that is only the proxy state is removed": {
+			NativeMessages,
+			`{"messages":[{"role":"assistant","content":[{"type":"compaction","content":null,"encrypted_content":"` + env + `"}]},{"role":"user","content":"x"}]}`,
+			`{"messages":[{"role":"user","content":"x"}]}`,
+		},
+		"reasoning nested in a tool result": {
+			NativeMessages,
+			`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[ {"type":"thinking","thinking":"","signature":"` + env + `"}, {"type":"text","text":"<ok>"} ],"is_error":false}]}]}`,
+			`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[ {"type":"text","text":"<ok>"} ],"is_error":false}]}]}`,
+		},
+		"a tool result left empty still answers its call": {
+			NativeMessages,
+			`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"redacted_thinking","data":"` + env + `"}]},{"type":"mcp_tool_result","content":[{"type":"thinking","signature":"` + env + `"}],"tool_use_id":"m"}]}]}`,
+			`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t"},{"type":"mcp_tool_result","tool_use_id":"m"}]}]}`,
+		},
+		"another tool result is untouched": {
+			NativeMessages,
+			`{"messages":[{"content":[{"type":"tool_result","tool_use_id":"t","content":[]},{"type":"tool_result","tool_use_id":"u","content":"` + env + `"}]}]}`,
+			`{"messages":[{"content":[{"type":"tool_result","tool_use_id":"t","content":[]},{"type":"tool_result","tool_use_id":"u","content":"` + env + `"}]}]}`,
+		},
+		"responses opaque state under any item type": {
+			NativeResponses,
+			`{"input":[{"type":"compaction_summary","encrypted_content":"` + env + `"}, {"encrypted_content":"` + env + `"}, {"type":"context_compaction","encrypted_content":"real"}]}`,
+			`{"input":[{"type":"context_compaction","encrypted_content":"real"}]}`,
+		},
+		"responses conversation items keep themselves": {
+			NativeResponses,
+			`{"input":[{"type":"message","role":"user","encrypted_content":"` + env + `","content":"a <b>"},{"type":"function_call","call_id":"c","name":"f","arguments":"{}","encrypted_content":"` + env + `"},{"type":"function_call_output","encrypted_content":"` + env + `","call_id":"c","output":"o"}]}`,
+			`{"input":[{"type":"message","role":"user","content":"a <b>"},{"type":"function_call","call_id":"c","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"o"}]}`,
+		},
 		"another spelling of a name does not hide one": {
 			NativeMessages,
 			`{"messages":[{"content":[{"type":"thinking","signature":"` + env + `","Signature":"x"},{"type":"thinking","Type":7,"signature":"` + env + `"},{"type":"redacted_thinking","data":"` + env + `"},1]}]}`,

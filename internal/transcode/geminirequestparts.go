@@ -14,11 +14,6 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminigeneratecontent"
 )
 
-// part converts one Gemini part of a turn. content is the index of the
-// containing contents entry (-1 for the system instruction) and idless counts
-// the id-less functionResponse parts of the same content, by name. A part may
-// convert to nothing when its only content is an approved loss; every such
-// drop has already been recorded.
 // geminiPartHasPayload reports whether a part carries content besides its
 // signature.
 func geminiPartHasPayload(part geminigeneratecontent.Part) bool {
@@ -26,6 +21,11 @@ func geminiPartHasPayload(part geminigeneratecontent.Part) bool {
 		part.FunctionCall != nil || part.FunctionResponse != nil
 }
 
+// part converts one Gemini part of a turn. content is the index of the
+// containing contents entry (-1 for the system instruction) and idless counts
+// the id-less functionResponse parts of the same content, by name. A part may
+// convert to nothing when its only content is an approved loss; every such
+// drop has already been recorded.
 func (d *geminiDecoder) part(
 	path string,
 	role CanonicalRole,

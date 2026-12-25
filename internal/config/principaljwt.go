@@ -58,7 +58,7 @@ type jwtPrincipalResolver struct {
 }
 
 func newJWTPrincipalResolver(settings principalSettings, onRefresh func(string)) (transcode.PrincipalResolver, error) {
-	keys, err := newJWKSet(settings.JWKS, settings.JWKSCA, settings.JWKSRefresh, onRefresh)
+	keys, err := newJWKSet(settings.JWKS, settings.JWKSCA, settings.JWKSRefresh.value, onRefresh)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +70,7 @@ func newJWTPrincipalResolver(settings principalSettings, onRefresh func(string))
 		claim:       settings.Claim,
 		grantClaims: settings.GrantClaims,
 		typ:         settings.Typ,
-		skew:        settings.ClockSkew,
+		skew:        settings.ClockSkew.value,
 		now:         time.Now,
 	}, nil
 }

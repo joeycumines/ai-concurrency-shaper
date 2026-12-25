@@ -78,6 +78,15 @@ type ChatGPTSource struct {
 	refreshAfter    time.Time
 	refreshErr      error
 	refreshTerminal bool
+	// pending is a rotated grant the token endpoint already issued but that is
+	// not committed yet. The refresh token it replaced is spent, so a failed
+	// verification or save resumes from here instead of replaying that token.
+	pending *chatGPTPendingGrant
+}
+
+// chatGPTPendingGrant pairs an issued grant with the stored one it replaces.
+type chatGPTPendingGrant struct {
+	previous, next chatGPTTokens
 }
 
 func NewChatGPTSource(cfg ChatGPTConfig) (*ChatGPTSource, error) {
@@ -133,9 +142,12 @@ func NewChatGPTSource(cfg ChatGPTConfig) (*ChatGPTSource, error) {
 	if cfg.RefreshTimeout < 0 || cfg.RefreshSkew < 0 {
 		return nil, errors.New("invalid ChatGPT refresh timeout/skew")
 	}
-	client := http.DefaultClient
-	if cfg.HTTPClient != nil {
-		client = cfg.HTTPClient
+	client := cfg.HTTPClient
+	if client == nil {
+		// The ambient proxy environment is not configuration.
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		client = &http.Client{Transport: transport}
 	}
 	clone := *client
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -197,8 +209,16 @@ func (s *ChatGPTSource) credential(ctx context.Context, expected string) (ChatGP
 	if !forced && (!expiring || (!c.ExpiresAt.IsZero() && time.Now().Before(c.ExpiresAt) && time.Now().Before(tokens.EarliestRefresh))) {
 		return c, nil
 	}
+	// Refreshing starts ahead of expiry, so a failed refresh does not take away
+	// a token that still works and that nothing has rejected.
+	unavailable := func(err error) (ChatGPTCredential, error) {
+		if !forced && time.Now().Before(c.ExpiresAt) {
+			return c, nil
+		}
+		return ChatGPTCredential{}, err
+	}
 	if s.failedRevision == c.Revision && (s.refreshTerminal || time.Now().Before(s.refreshAfter)) {
-		return ChatGPTCredential{}, s.refreshErr
+		return unavailable(s.refreshErr)
 	}
 	if err := ctx.Err(); err != nil {
 		return ChatGPTCredential{}, err
@@ -206,24 +226,14 @@ func (s *ChatGPTSource) credential(ctx context.Context, expected string) (ChatGP
 	// Once submitted, rotation and persistence must survive caller cancellation.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.RefreshTimeout)
 	defer cancel()
-	next, err := s.refresh(ctx, tokens)
+	candidate, err := s.rotate(ctx, path, doc, tokens)
 	if err != nil {
 		s.failedRevision = c.Revision
 		s.refreshAfter = time.Now().Add(5 * time.Second)
 		s.refreshErr = err
 		var endpointError *chatGPTTokenHTTPError
 		s.refreshTerminal = errors.As(err, &endpointError) && (endpointError.status == 400 || endpointError.status == 401 || endpointError.status == 403)
-		return ChatGPTCredential{}, err
-	}
-	candidate, err := s.identity(next)
-	if err != nil {
-		return ChatGPTCredential{}, err
-	}
-	if err = s.checkOwner(candidate); err != nil {
-		return ChatGPTCredential{}, err
-	}
-	if err = s.save(path, doc, tokens, next); err != nil {
-		return ChatGPTCredential{}, err
+		return unavailable(err)
 	}
 	s.failedRevision = ""
 	s.refreshErr = nil
@@ -233,6 +243,36 @@ func (s *ChatGPTSource) credential(ctx context.Context, expected string) (ChatGP
 		s.invalid = ""
 	}
 	s.invalidMu.Unlock()
+	return candidate, nil
+}
+
+// rotate obtains the grant that replaces previous, verifies it and commits it.
+// The caller holds the grant.
+func (s *ChatGPTSource) rotate(ctx context.Context, path string, doc map[string]json.RawMessage, previous chatGPTTokens) (ChatGPTCredential, error) {
+	if s.pending == nil || s.pending.previous != previous {
+		next, err := s.refresh(ctx, previous)
+		if err != nil {
+			return ChatGPTCredential{}, err
+		}
+		s.pending = &chatGPTPendingGrant{previous: previous, next: next}
+	}
+	next := s.pending.next
+	if s.cfg.Profile == ChatGPTSIWC && previous.IDToken != "" && next.IDToken != previous.IDToken {
+		if err := s.verifySIWCIdentity(ctx, next.IDToken, previous.ClientID, ""); err != nil {
+			return ChatGPTCredential{}, err
+		}
+	}
+	candidate, err := s.identity(next)
+	if err != nil {
+		return ChatGPTCredential{}, err
+	}
+	if err = s.checkOwner(candidate); err != nil {
+		return ChatGPTCredential{}, err
+	}
+	if err = s.save(path, doc, previous, next); err != nil {
+		return ChatGPTCredential{}, err
+	}
+	s.pending = nil
 	return candidate, nil
 }
 
@@ -415,8 +455,11 @@ func (s *ChatGPTSource) exchange(ctx context.Context, previous chatGPTTokens, fi
 			next.EarliestRefresh = time.Unix(epoch, 0)
 		}
 	}
+	// A refresh response may omit the refresh token (RFC 6749 section 6): the
+	// presented one then stays valid. A login has no previous token to keep.
+	next.RefreshToken = firstNonempty(next.RefreshToken, previous.RefreshToken)
 	if next.AccessToken == "" || next.RefreshToken == "" {
-		return chatGPTTokens{}, errors.New("ChatGPT token response missing access or replacement refresh token")
+		return chatGPTTokens{}, errors.New("ChatGPT token response missing access or refresh token")
 	}
 	if s.cfg.Profile == ChatGPTSIWC {
 		if next.ClientID != "" && next.ClientID != fields.Get("client_id") {
@@ -427,11 +470,6 @@ func (s *ChatGPTSource) exchange(ctx context.Context, previous chatGPTTokens, fi
 		}
 		if !hasChatGPTPlanScope(next.Scope) {
 			return chatGPTTokens{}, errors.New("SIWC plan usage permission missing")
-		}
-		if next.IDToken != "" && previous.IDToken != "" {
-			if err = s.verifySIWCIdentity(ctx, next.IDToken, previous.ClientID, ""); err != nil {
-				return chatGPTTokens{}, err
-			}
 		}
 	}
 	next.IDToken = firstNonempty(next.IDToken, previous.IDToken)

@@ -34,7 +34,7 @@ func (t *subscriptionTransport) observeQuota(header http.Header) {
 		return
 	}
 	report := parseSubscriptionQuotaHeaders(header, time.Now())
-	if report.Plan != "" || report.Active != "" || report.Primary.Known || report.Secondary.Known || report.Credits.Known {
+	if quotaReported(report) {
 		t.quota.ObserveSubscriptionQuota(report, "header")
 	}
 }
@@ -102,6 +102,12 @@ func (t *subscriptionTransport) RoundTrip(req *http.Request) (*http.Response, er
 		resp, err := t.socket(req, key)
 		if resp != nil || err != nil {
 			_ = req.Body.Close() // The socket used a replay copy.
+			if resp != nil && resp.StatusCode >= http.StatusBadRequest {
+				// A refused upgrade carries the same quota headers and the
+				// same possibly unhealthy routing as a refused HTTP attempt.
+				t.observeQuota(resp.Header)
+				t.discardAffinity(key)
+			}
 			return resp, err
 		}
 		if req.Context().Err() != nil {

@@ -240,25 +240,29 @@ func RenderResponsesRequest(
 			"the source request has no turn that can be represented in the Responses input",
 		)
 	}
-	// The sealed phase record names the ordinal of its assistant message, so
-	// the renderer matches it to the assistant items it actually emits.
+	// The sealed phase record names the ordinal of its assistant message within
+	// the response that produced it, so the renderer matches it to the assistant
+	// items it emits since the last non-assistant turn.
 	assistantOrdinal := 0
 	lastAssistantOrdinal := -1
 	// Sibling upstream ids restored with a reasoning item are applied to the
 	// items that follow it, in order.
-	var pendingPaired []string
+	var pendingPaired []pairedItemID
 	var pairedReasoning *ResponsesReasoningInput
 	type pairedUpdate struct {
 		target   *string
 		original string
 	}
 	var pairedUpdates []pairedUpdate
-	takePairedID := func(target *string) {
-		if len(pendingPaired) == 0 {
+	// An id belongs to one item type. When the client dropped the item it named,
+	// the ids stay pending and finishPair undoes the group: another type of item
+	// must never carry it.
+	takePairedID := func(itemType string, target *string) {
+		if len(pendingPaired) == 0 || pendingPaired[0].Type != itemType {
 			return
 		}
 		pairedUpdates = append(pairedUpdates, pairedUpdate{target, *target})
-		*target = pendingPaired[0]
+		*target = pendingPaired[0].ID
 		pendingPaired = pendingPaired[1:]
 	}
 	finishPair := func() error {
@@ -286,6 +290,9 @@ func RenderResponsesRequest(
 		// A phase is only reproduced on assistant previous-output messages;
 		// every other role loses it observably.
 		if turn.Role != CanonicalAssistant {
+			// The next assistant item starts a new response, whose sealed
+			// ordinals start at zero again.
+			assistantOrdinal, lastAssistantOrdinal = 0, -1
 			if err := loseTurnPhase(context.lossPolicy(), &report, turn, turnPath); err != nil {
 				return nil, report, err
 			}
@@ -373,7 +380,7 @@ func RenderResponsesRequest(
 				if len(item.Content) == 0 {
 					return nil
 				}
-				takePairedID(&item.ID)
+				takePairedID("message", &item.ID)
 				input = append(input, item)
 				lastAssistantOrdinal = assistantOrdinal
 				assistantOrdinal++
@@ -391,7 +398,7 @@ func RenderResponsesRequest(
 			// Paired ids belong to assistant output items only: a user turn
 			// must never consume one.
 			if len(item.Content.Parts) > 0 && turn.Role == CanonicalAssistant {
-				takePairedID(&item.ID)
+				takePairedID("message", &item.ID)
 				lastAssistantOrdinal = assistantOrdinal
 				assistantOrdinal++
 			}
@@ -416,7 +423,7 @@ func RenderResponsesRequest(
 					Namespace: value.Namespace,
 					Arguments: arguments,
 				}
-				takePairedID(&call.ID)
+				takePairedID("function_call", &call.ID)
 				input = append(input, call)
 				produced++
 
@@ -491,12 +498,13 @@ func RenderResponsesRequest(
 					if err := json.Unmarshal(value.Data, &item); err != nil {
 						return nil, report, fmt.Errorf("%s: %w", turnPath, errInvalidReasoning)
 					}
+					takePairedID("compaction", &item.ID)
 					input = append(input, &item)
 					produced++
 					continue
 				}
 				var pairedProbe struct {
-					PairedItemIDs []string `json:"paired_item_ids"`
+					PairedItemIDs []pairedItemID `json:"paired_item_ids"`
 				}
 				if err := finishPair(); err != nil {
 					return nil, report, err
@@ -889,7 +897,7 @@ func RenderResponsesRequest(
 	}
 
 	if context != nil && context.subscriptionLite {
-		if err := applyResponsesLite(&out, request, context, &report); err != nil {
+		if err := applyResponsesLite(&out, context, &report); err != nil {
 			return nil, report, err
 		}
 	}
@@ -906,7 +914,6 @@ func RenderResponsesRequest(
 // reasoning context. Only an explicitly configured Lite mount reaches it.
 func applyResponsesLite(
 	out *openairesponses.Request,
-	request CanonicalRequest,
 	context *ExchangeContext,
 	report *ConversionReport,
 ) error {
@@ -934,9 +941,10 @@ func applyResponsesLite(
 	}
 	out.Input.Items = append(prefix, out.Input.Items...)
 	// The Lite surface runs tool calls serially. Only an explicit parallel
-	// request is a loss: an unset field expresses no preference, so pinning it
-	// serial is a compatible restriction, not a drop of client intent.
-	if request.ParallelTools != nil && *request.ParallelTools {
+	// request that could take effect is a loss: an unset or inert setting
+	// expresses no preference, so pinning it serial is a compatible restriction,
+	// not a drop of client intent.
+	if out.ParallelToolCalls != nil && *out.ParallelToolCalls {
 		if err := report.Lose(context.lossPolicy(), FeatureParallelToolCalls, "parallel_tool_calls",
 			"Responses-Lite upstreams run tool calls serially"); err != nil {
 			return err

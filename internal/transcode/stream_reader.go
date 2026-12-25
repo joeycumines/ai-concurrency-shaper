@@ -70,7 +70,7 @@ func (r *SSEReader) Next() (SSEEvent, error) {
 	// single-frame peek recorded only the first sibling and a later pruned
 	// sibling left the reasoning unpaired. The read-ahead stays bounded and
 	// the frames are replayed in order.
-	var ids []string
+	var ids []pairedItemID
 	for len(ids) < maxPairedItemIDs {
 		next, nextErr := r.nextVisibleFrame()
 		r.pending = append(r.pending, next)
@@ -81,7 +81,7 @@ func (r *SSEReader) Next() (SSEEvent, error) {
 			break
 		}
 		id := responsesFollowingItemID(next)
-		if id == "" {
+		if id.ID == "" {
 			break
 		}
 		ids = append(ids, id)
@@ -179,6 +179,11 @@ type convertingReader struct {
 	source *SSEReader
 	conv   frameConverter
 	buf    bytes.Buffer
+
+	// onTerminal, when set, runs once before the first bytes of a batch that
+	// ends the stream without an error leave Read. Conversion is complete by
+	// then, but nothing of that batch has reached the client.
+	onTerminal func()
 
 	stopAfterDrain bool
 	err            error
@@ -323,7 +328,22 @@ func (r *convertingReader) Read(p []byte) (int, error) {
 		}
 	}
 
+	if r.onTerminal != nil && r.sawTerminal && !r.sawErrorEvent && r.err == nil {
+		r.onTerminal()
+		r.onTerminal = nil
+	}
 	return r.buf.Read(p)
+}
+
+// stop ends conversion: once it returns, no Read converts another frame or runs
+// onTerminal.
+func (r *convertingReader) stop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onTerminal = nil
+	if r.err == nil {
+		r.err = errStreamWriterSealed
+	}
 }
 
 // appendErrorEvent appends the converter's client-dialect error event frame

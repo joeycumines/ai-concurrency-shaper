@@ -74,6 +74,15 @@ func TestSubscriptionResponsesLiteShaping(t *testing.T) {
 		t.Errorf("the serialized tool calls were not recorded: %+v", report.Losses)
 	}
 
+	// With no tool to call, the setting is inert: serializing it loses nothing.
+	inert := request
+	inert.Tools = nil
+	context.LossPolicy = StrictLossPolicy()
+	if _, report, err := RenderResponsesRequest(inert, context); err != nil {
+		t.Errorf("a strict policy refused an inert parallel setting: %v (%+v)", err, report.Losses)
+	}
+	context.LossPolicy = policy
+
 	// Classic keeps the top-level shape.
 	context.subscriptionLite = false
 	classic, _, err := RenderResponsesRequest(request, context)
@@ -92,8 +101,6 @@ func TestSubscriptionResponsesLiteShaping(t *testing.T) {
 	}
 }
 
-// adapter removes the controls the backend rejects, records each one under the
-// subscription loss key, and refuses under a strict policy.
 // TestSubscriptionRequestControlsAreDroppedObservably proves the subscription
 // adapter removes the controls the backend rejects, records each one under the
 // subscription loss key, and refuses under a strict policy.

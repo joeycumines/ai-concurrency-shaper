@@ -2,9 +2,6 @@ package transcode
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 
@@ -61,11 +58,6 @@ type geminiSignature struct {
 	// Replay consumes that copy before restoring this signed part, so its
 	// signature stays on the original text without duplicating the answer.
 	TextInContent bool `json:"visible,omitempty"`
-
-	// InlineData is the base64 payload of a signed inline part and
-	// InlineMimeType its media type, carried so the part restores exactly.
-	InlineData     string `json:"inline,omitempty"`
-	InlineMimeType string `json:"inline_mime,omitempty"`
 }
 
 // CanonicalReasoning is opaque reasoning at its place in an assistant turn. A
@@ -76,6 +68,10 @@ type CanonicalReasoning struct {
 	Kind           reasoningFamily
 	Data           []byte
 	GeminiPosition *geminiCarrierPosition
+
+	// Call identifies the tool call the record was anchored to, or is zero when
+	// it was anchored to none.
+	Call GeminiSignatureKey
 }
 
 func (CanonicalReasoning) isCanonicalPart() {}
@@ -87,38 +83,21 @@ type geminiCallSignature struct {
 	Signature string
 }
 
-// inlineDataSHA256 hashes an inline payload, decoding base64 when valid so a
-// re-spelled encoding of the same bytes hashes the same.
-func inlineDataSHA256(data string) string {
-	// Every RFC 4648 spelling of the same bytes hashes the same.
-	raw := []byte(nil)
-	for _, encoding := range []*base64.Encoding{
-		base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
-	} {
-		if decoded, err := encoding.DecodeString(data); err == nil {
-			raw = decoded
-			break
-		}
-	}
-	if raw == nil {
-		raw = []byte(data)
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
-
 // sealReasoning packs one artifact into a v2 replay unit and seals it.
 func (c *ExchangeContext) sealReasoning(family reasoningFamily, data []byte) (token string, ok bool) {
 	return c.sealReasoningPaired(family, data, nil)
 }
 
 // sealReasoningPaired seals one artifact with explicit anchor metadata.
-func (c *ExchangeContext) sealReasoningPaired(family reasoningFamily, data []byte, pairedItemIDs []string) (token string, ok bool) {
+func (c *ExchangeContext) sealReasoningPaired(family reasoningFamily, data []byte, pairedItemIDs []pairedItemID) (token string, ok bool) {
 	unit, err := replayUnitFromArtifact(family, data)
 	if err != nil {
+		if c.sealsReasoning() {
+			c.envelope.noteSealFailure(EnvelopeReasonMalformed)
+		}
 		return "", false
 	}
-	unit.Anchor.PairedItemIDs = pairedItemIDs
+	unit.Anchor.setPairedItems(pairedItemIDs)
 	return c.sealReasoningUnits(nil, unit)
 }
 
@@ -190,14 +169,6 @@ func replayUnitFromArtifact(family reasoningFamily, data []byte) (ReplayUnit, er
 			if signed.Text != nil {
 				unit.Anchor.HasText = true
 				unit.setField(2, EnvelopeEncodingUTF8, []byte(*signed.Text))
-			}
-			if signed.InlineData != "" {
-				unit.Anchor.InlineSHA256 = inlineDataSHA256(signed.InlineData)
-				inline, err := json.Marshal(map[string]string{"mime": signed.InlineMimeType, "data": signed.InlineData})
-				if err != nil {
-					return unit, err
-				}
-				unit.setField(3, EnvelopeEncodingUTF8, inline)
 			}
 		}
 		unit.setField(1, tag, raw)
@@ -385,7 +356,7 @@ func restoreReasoningUnits(units []ReplayUnit) ([]CanonicalPart, map[GeminiSigna
 			mergeGeminiSignature(signatures, call.Key, call.Signature)
 			continue
 		}
-		restored := CanonicalReasoning{Kind: family, Data: artifact}
+		restored := CanonicalReasoning{Kind: family, Data: artifact, Call: unit.Anchor.callKey()}
 		if unit.Anchor.GeminiTextBytes != nil {
 			restored.GeminiPosition = &geminiCarrierPosition{TextBytes: *unit.Anchor.GeminiTextBytes, Calls: *unit.Anchor.GeminiCalls}
 		}
@@ -438,7 +409,7 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 		if len(unit.Anchor.PairedItemIDs) > 0 {
 			// The renderer applies these to the following replayed items and
 			// strips the member before emitting the reasoning input.
-			paired, pairedErr := json.Marshal(unit.Anchor.PairedItemIDs)
+			paired, pairedErr := json.Marshal(unit.Anchor.pairedItems())
 			if pairedErr != nil {
 				return nil, "", nil, pairedErr
 			}
@@ -454,16 +425,6 @@ func artifactFromReplayUnit(unit ReplayUnit) (data []byte, family reasoningFamil
 			return nil, "", nil, packErr
 		}
 		signed := geminiSignature{Signature: packed, Thought: unit.Anchor.Thought, TextInContent: unit.Anchor.TextInContent}
-		if inline, _ := unit.field(3); inline != nil {
-			var carried struct {
-				Mime string `json:"mime"`
-				Data string `json:"data"`
-			}
-			if err := json.Unmarshal(inline, &carried); err != nil {
-				return nil, "", nil, err
-			}
-			signed.InlineData, signed.InlineMimeType = carried.Data, carried.Mime
-		}
 		if text, _ := unit.field(2); unit.Anchor.HasText {
 			value := string(text)
 			signed.Text = &value
@@ -682,7 +643,7 @@ func sealCompactionItems(items []CanonicalResponseItem, context *ExchangeContext
 // reasoningItemToken returns the envelope for a Responses reasoning item. An
 // item built from another dialect already holds it; an item from a Responses
 // upstream is sealed whole, because the upstream takes back the item it sent.
-func (c *ExchangeContext) reasoningItemToken(item *ResponsesReasoningOutputItem, pairedItemIDs []string) (string, bool) {
+func (c *ExchangeContext) reasoningItemToken(item *ResponsesReasoningOutputItem, pairedItemIDs []pairedItemID) (string, bool) {
 	if encrypted := string(item.EncryptedContent); isReasoningEnvelope(encrypted) || c.hasDeferredGeminiCarrier(encrypted) {
 		return encrypted, true
 	} else if encrypted == "" {

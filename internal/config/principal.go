@@ -19,13 +19,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
-	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
@@ -56,14 +56,14 @@ type principalSettings struct {
 	Mode           string
 	JWKS           string
 	JWKSCA         string
-	JWKSRefresh    time.Duration
+	JWKSRefresh    optionalDuration
 	JWTHeader      string
 	Issuer         string
 	Audiences      []string
 	Claim          string
 	GrantClaims    []string
 	Typ            string
-	ClockSkew      time.Duration
+	ClockSkew      optionalDuration
 	Header         string
 	TrustedProxies []string
 	MTLSSource     string
@@ -94,21 +94,35 @@ func (p *Provider) sectionSet(name string) bool {
 	return ok
 }
 
+// principalModeName resolves the documented default for an unset mode.
+func principalModeName(mode string) string {
+	if mode == "" {
+		return PrincipalModeAuto
+	}
+	return mode
+}
+
 // effectivePrincipalSettings overlays a provider's set fields on the server's.
 func (p *Provider) effectivePrincipalSettings(server principalSettings) principalSettings {
 	own := p.Principal
+	mode := dualScalar(p.sectionSet("transcode-principal-mode"), own.Mode, server.Mode, "")
+	if principalModeName(mode) != principalModeName(server.Mode) {
+		// The server's remaining settings configure the mode this provider
+		// replaced; inheriting them would refuse every mode override.
+		server = principalSettings{}
+	}
 	return principalSettings{
-		Mode:           dualScalar(p.sectionSet("transcode-principal-mode"), own.Mode, server.Mode, ""),
+		Mode:           mode,
 		JWKS:           dualScalar(p.sectionSet("transcode-principal-jwks"), own.JWKS, server.JWKS, ""),
 		JWKSCA:         dualScalar(p.sectionSet("transcode-principal-jwks-ca"), own.JWKSCA, server.JWKSCA, ""),
-		JWKSRefresh:    dualScalar(p.sectionSet("transcode-principal-jwks-refresh"), own.JWKSRefresh, server.JWKSRefresh, 0),
+		JWKSRefresh:    dualScalar(p.sectionSet("transcode-principal-jwks-refresh"), own.JWKSRefresh, server.JWKSRefresh, optionalDuration{}),
 		JWTHeader:      dualScalar(p.sectionSet("transcode-principal-jwt-header"), own.JWTHeader, server.JWTHeader, ""),
 		Issuer:         dualScalar(p.sectionSet("transcode-principal-issuer"), own.Issuer, server.Issuer, ""),
 		Audiences:      dualList(p.sectionSet("transcode-principal-audience"), own.Audiences, server.Audiences),
 		Claim:          dualScalar(p.sectionSet("transcode-principal-claim"), own.Claim, server.Claim, ""),
 		GrantClaims:    dualList(p.sectionSet("transcode-principal-grant-claim"), own.GrantClaims, server.GrantClaims),
 		Typ:            dualScalar(p.sectionSet("transcode-principal-typ"), own.Typ, server.Typ, ""),
-		ClockSkew:      dualScalar(p.sectionSet("transcode-principal-clock-skew"), own.ClockSkew, server.ClockSkew, 0),
+		ClockSkew:      dualScalar(p.sectionSet("transcode-principal-clock-skew"), own.ClockSkew, server.ClockSkew, optionalDuration{}),
 		Header:         dualScalar(p.sectionSet("transcode-principal-header"), own.Header, server.Header, ""),
 		TrustedProxies: dualList(p.sectionSet("transcode-principal-trusted-proxy"), own.TrustedProxies, server.TrustedProxies),
 		MTLSSource:     dualScalar(p.sectionSet("transcode-principal-mtls-source"), own.MTLSSource, server.MTLSSource, ""),
@@ -117,21 +131,15 @@ func (p *Provider) effectivePrincipalSettings(server principalSettings) principa
 
 // principalDefaults fills the documented defaults.
 func principalDefaults(settings principalSettings) principalSettings {
-	if settings.Mode == "" {
-		settings.Mode = PrincipalModeAuto
-	}
-	if settings.JWKSRefresh <= 0 {
-		settings.JWKSRefresh = 15 * time.Minute
-	}
+	settings.Mode = principalModeName(settings.Mode)
+	settings.JWKSRefresh = optionalDuration{value: settings.JWKSRefresh.or(defaultPrincipalJWKSRefresh), set: true}
 	if settings.JWTHeader == "" {
 		settings.JWTHeader = "Authorization"
 	}
 	if settings.Claim == "" {
 		settings.Claim = "sub"
 	}
-	if settings.ClockSkew <= 0 {
-		settings.ClockSkew = 30 * time.Second
-	}
+	settings.ClockSkew = optionalDuration{value: settings.ClockSkew.or(defaultPrincipalClockSkew), set: true}
 	if settings.MTLSSource == "" {
 		settings.MTLSSource = MTLSSourceSPIFFE
 	}
@@ -141,20 +149,17 @@ func principalDefaults(settings principalSettings) principalSettings {
 // validatePrincipalSettings refuses an inconsistent configuration at startup,
 // before any socket binds.
 func (p *Provider) validatePrincipalSettings(settings principalSettings, server *Server) error {
-	if settings.JWKSRefresh < 0 {
-		return errors.New("-transcode-principal-jwks-refresh must be non-negative")
+	if settings.JWKSRefresh.set && settings.JWKSRefresh.value <= 0 {
+		return errors.New("-transcode-principal-jwks-refresh must be positive")
 	}
-	if settings.ClockSkew < 0 {
+	if settings.ClockSkew.value < 0 {
 		return errors.New("-transcode-principal-clock-skew must be non-negative")
 	}
-	mode := settings.Mode
-	if mode == "" {
-		mode = PrincipalModeAuto
-	}
+	mode := principalModeName(settings.Mode)
 	if mode != PrincipalModeJWT && (settings.JWKS != "" || settings.JWKSCA != "" ||
-		settings.JWKSRefresh != 0 || settings.JWTHeader != "" || settings.Issuer != "" ||
+		settings.JWKSRefresh.set || settings.JWTHeader != "" || settings.Issuer != "" ||
 		len(settings.Audiences) != 0 || settings.Claim != "" || len(settings.GrantClaims) != 0 ||
-		settings.Typ != "" || settings.ClockSkew != 0) {
+		settings.Typ != "" || settings.ClockSkew.set) {
 		return errors.New("-transcode-principal-jwks and other JWT settings require -transcode-principal-mode jwt")
 	}
 	if mode != PrincipalModeTrustedHeader && (settings.Header != "" || len(settings.TrustedProxies) != 0) {
@@ -210,8 +215,12 @@ func (p *Provider) validatePrincipalSettings(settings principalSettings, server 
 		}
 	}
 	for _, prefix := range settings.TrustedProxies {
-		if _, err := netip.ParsePrefix(prefix); err != nil {
+		parsed, err := netip.ParsePrefix(prefix)
+		if err != nil {
 			return fmt.Errorf("-transcode-principal-trusted-proxy %q: %w", prefix, err)
+		}
+		if parsed.Addr().Is4In6() {
+			return fmt.Errorf("-transcode-principal-trusted-proxy %q: write an IPv4-mapped prefix in its IPv4 form, because peers are matched unmapped", prefix)
 		}
 	}
 	return nil
@@ -283,10 +292,10 @@ func (c *Config) resolvePrincipalResolvers() error {
 // principalSettingsKey identifies one effective configuration for sharing.
 func principalSettingsKey(settings principalSettings) string {
 	parts := []string{
-		settings.Mode, settings.JWKS, settings.JWKSCA, settings.JWKSRefresh.String(),
+		settings.Mode, settings.JWKS, settings.JWKSCA, settings.JWKSRefresh.value.String(),
 		settings.JWTHeader, settings.Issuer, strings.Join(settings.Audiences, "\x00"),
 		settings.Claim, strings.Join(settings.GrantClaims, "\x00"), settings.Typ,
-		settings.ClockSkew.String(), settings.Header, strings.Join(settings.TrustedProxies, "\x00"),
+		settings.ClockSkew.value.String(), settings.Header, strings.Join(settings.TrustedProxies, "\x00"),
 		settings.MTLSSource,
 	}
 	sum := sha256.Sum256(lenPrefixedJoin(parts))
@@ -405,13 +414,14 @@ func (r *trustedHeaderResolver) trusted(addr netip.Addr) bool {
 
 // peerAddr parses a RemoteAddr into an unmapped address. Unmapping is
 // mandatory: a dual-stack listener delivers IPv4 peers as ::ffff:a.b.c.d,
-// which netip.Prefix.Contains never matches against an IPv4 prefix.
+// which netip.Prefix.Contains never matches against an IPv4 prefix. A zone is
+// dropped for the same reason: Contains refuses every zoned address.
 func peerAddr(remote string) (netip.Addr, error) {
 	addrPort, err := netip.ParseAddrPort(remote)
 	if err != nil {
 		return netip.Addr{}, err
 	}
-	return addrPort.Addr().Unmap(), nil
+	return addrPort.Addr().Unmap().WithZone(""), nil
 }
 
 // mtlsPrincipalResolver extracts the verified client identity from the TLS
@@ -449,6 +459,9 @@ func (r *mtlsPrincipalResolver) Close() error { return nil }
 // PrincipalMode implements transcode.PrincipalModeNamer.
 func (r *mtlsPrincipalResolver) PrincipalMode() string { return "mtls" }
 
+// commonNameOID is the X.520 commonName attribute type.
+var commonNameOID = asn1.ObjectIdentifier{2, 5, 4, 3}
+
 // mtlsIdentity reads exactly one identity of the requested field from a
 // verified leaf certificate.
 func mtlsIdentity(leaf *x509.Certificate, source string) (string, bool) {
@@ -460,13 +473,12 @@ func mtlsIdentity(leaf *x509.Certificate, source string) (string, bool) {
 	}
 	switch source {
 	case MTLSSourceSPIFFE:
-		var spiffe []string
-		for _, uri := range leaf.URIs {
-			if uri.Scheme == "spiffe" {
-				spiffe = append(spiffe, uri.String())
-			}
+		// An X.509-SVID carries exactly one URI SAN; a second one of any scheme
+		// makes the certificate invalid, not merely ambiguous.
+		if len(leaf.URIs) != 1 || leaf.URIs[0].Scheme != "spiffe" {
+			return "", false
 		}
-		return unique(spiffe)
+		return leaf.URIs[0].String(), true
 	case MTLSSourceSANURI:
 		uris := make([]string, 0, len(leaf.URIs))
 		for _, uri := range leaf.URIs {
@@ -478,10 +490,14 @@ func mtlsIdentity(leaf *x509.Certificate, source string) (string, bool) {
 	case MTLSSourceSANEmail:
 		return unique(leaf.EmailAddresses)
 	case MTLSSourceCN:
-		if leaf.Subject.CommonName == "" {
-			return "", false
+		// Subject.CommonName keeps only the last of several common names.
+		var names []string
+		for _, name := range leaf.Subject.Names {
+			if value, ok := name.Value.(string); ok && name.Type.Equal(commonNameOID) {
+				names = append(names, value)
+			}
 		}
-		return leaf.Subject.CommonName, true
+		return unique(names)
 	case MTLSSourceFingerprint:
 		sum := sha256.Sum256(leaf.Raw)
 		return hex.EncodeToString(sum[:]), true

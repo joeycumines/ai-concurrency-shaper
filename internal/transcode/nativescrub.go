@@ -35,38 +35,38 @@ func ScrubNativeReasoning(protocol NativeProtocol, body []byte, onScrub func(kin
 	}
 	switch protocol {
 	case NativeMessages:
+		scrubBlock := func(block []byte) ([]byte, bool) { return scrubMessagesReasoning(block, report) }
 		return editMember(body, "messages", func(message []byte) ([]byte, bool) {
 			return editNested(message, "content", func(block []byte) ([]byte, bool) {
 				switch stringMember(block, "type") {
-				case string(AnthropicContentBlockTypeThinking), string(AnthropicContentBlockTypeRedactedThinking):
-					for _, name := range []string{"signature", "data"} {
-						if scrubKind, owned := ownedSignatureKind(stringMember(block, name)); owned {
-							report(scrubKind)
-							return block, false
-						}
+				case string(AnthropicContentBlockTypeToolResult), string(AnthropicContentBlockTypeMCPToolResult):
+					// The result answers a call, so it stays even when nothing
+					// is left in it: a result without content is an empty one.
+					scrubbed, keep := editNested(block, "content", scrubBlock)
+					if !keep {
+						scrubbed, _ = dropMember(scrubbed, "content")
 					}
-				case string(AnthropicContentBlockTypeCompaction):
-					// A compaction block's encrypted content is the provider's
-					// own state: strip only the proxy-owned signature.
-					if scrubKind, owned := ownedSignatureKind(stringMember(block, "signature")); owned {
-						report(scrubKind)
-						block, _ = dropMember(block, "signature")
-						return block, true
-					}
+					return scrubbed, true
 				}
-				return block, true
+				return scrubBlock(block)
 			})
 		})
 	case NativeResponses:
 		return editMember(body, "input", func(item []byte) ([]byte, bool) {
-			switch stringMember(item, "type") {
-			case "reasoning", "compaction":
-				if scrubKind, owned := ownedSignatureKind(stringMember(item, "encrypted_content")); owned {
-					report(scrubKind)
-					return item, false
-				}
+			scrubKind, owned := ownedSignatureKind(stringMember(item, "encrypted_content"))
+			if !owned {
+				return item, true
 			}
-			return item, true
+			report(scrubKind)
+			// A message, call or call output is the client's own conversation and
+			// loses the member alone; any other item is only the opaque state.
+			_, message := jsonMember(item, "role")
+			_, call := jsonMember(item, "call_id")
+			if message || call {
+				item, _ = dropMember(item, "encrypted_content")
+				return item, true
+			}
+			return item, false
 		})
 	case NativeInteractions:
 		// Both flat input[] steps and the steps nested in a multi-turn
@@ -120,6 +120,34 @@ func ScrubNativeReasoning(protocol NativeProtocol, body []byte, onScrub func(kin
 		})
 	}
 	return body
+}
+
+// scrubMessagesReasoning scrubs one Messages content block that is not a
+// container; keep is false when the block was only the proxy's reasoning.
+func scrubMessagesReasoning(block []byte, report func(kind string)) (out []byte, keep bool) {
+	switch stringMember(block, "type") {
+	case string(AnthropicContentBlockTypeThinking), string(AnthropicContentBlockTypeRedactedThinking):
+		for _, name := range []string{"signature", "data"} {
+			if scrubKind, owned := ownedSignatureKind(stringMember(block, name)); owned {
+				report(scrubKind)
+				return block, false
+			}
+		}
+	case string(AnthropicContentBlockTypeCompaction):
+		// The summary stands in for the history it replaced, so the block keeps
+		// it, along with any state of the provider's own, and loses the
+		// proxy-owned values alone.
+		if scrubKind, owned := ownedSignatureKind(stringMember(block, "signature")); owned {
+			report(scrubKind)
+			block, _ = dropMember(block, "signature")
+		}
+		if scrubKind, owned := ownedSignatureKind(stringMember(block, "encrypted_content")); owned {
+			report(scrubKind)
+			block, _ = dropMember(block, "encrypted_content")
+			return block, stringMember(block, "content") != ""
+		}
+	}
+	return block, true
 }
 
 // ownedSignatureKind classifies a value this proxy owns for the scrub metric.

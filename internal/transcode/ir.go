@@ -408,6 +408,7 @@ type ExchangeContext struct {
 	// prefix binding is enabled: the request history preceding the position
 	// the artifact will occupy on replay.
 	sealPrefixDigest       []byte
+	envelope               envelopeExchange
 	deferGeminiCarriers    bool
 	deferredGeminiCarriers map[string][]ReplayUnit
 	// subscriptionLite selects the ChatGPT Responses-Lite request shape
@@ -455,12 +456,21 @@ type ExchangeContext struct {
 	continuityMappingKey string
 
 	// pendingSignatures holds thought signatures the stream accepted; they
-	// are written to GeminiSignatures only when the whole stream succeeds.
+	// are written to GeminiSignatures as the terminal is released.
 	pendingSignatures []pendingSignature
-	// LaterHopStatus and LaterHopRetryAfter carry a continuation hop's own
-	// failure facts so the exchange classifies with them, not with hop one.
+	// committedSignatures holds those already written, so a stream that then
+	// fails can withdraw them.
+	committedSignatures []pendingSignature
+	// LaterHopStatus, LaterHopFailure and LaterHopRetryAfter carry a
+	// continuation hop's own error facts so the exchange classifies with them,
+	// not with hop one. LaterHopFailure is false for a status that says nothing
+	// about upstream health, such as a 400.
 	LaterHopStatus     Optional[int]
+	LaterHopFailure    bool
 	LaterHopRetryAfter Optional[time.Duration]
+	// opencodeSession is the session value the opencode preset sends on every
+	// upstream request of this exchange, continuation hops included.
+	opencodeSession string
 	// streamContinuation shares a continuation handle between a Gemini
 	// upstream stream state and the reader that switches bodies between hops.
 	streamContinuation *continuationHandle
@@ -771,7 +781,7 @@ type CanonicalReasoningItem struct {
 	// PairedItemIDs are the actual upstream ids of the sibling output items
 	// that immediately followed this reasoning item. They are recorded into the
 	// sealed anchor and restored so a replayed pair keeps matching ids.
-	PairedItemIDs []string
+	PairedItemIDs []pairedItemID
 }
 
 func (*CanonicalReasoningItem) isCanonicalResponseItem() {}

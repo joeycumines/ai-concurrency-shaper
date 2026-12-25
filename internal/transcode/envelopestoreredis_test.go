@@ -29,6 +29,7 @@ type fakeRedis struct {
 	evalCalls     int
 	closeOn       int // close the connection before replying to this many more commands
 	down          bool
+	conns         map[net.Conn]struct{}
 }
 
 type fakeRedisValue struct {
@@ -42,7 +43,7 @@ func newFakeRedis(t *testing.T) *fakeRedis {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeRedis{listener: listener, data: map[string]fakeRedisValue{}}
+	f := &fakeRedis{listener: listener, data: map[string]fakeRedisValue{}, conns: map[net.Conn]struct{}{}}
 	go f.serve()
 	t.Cleanup(func() { listener.Close() })
 	return f
@@ -61,7 +62,15 @@ func (f *fakeRedis) serve() {
 }
 
 func (f *fakeRedis) handleConn(conn net.Conn) {
-	defer conn.Close()
+	f.mu.Lock()
+	f.conns[conn] = struct{}{}
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		delete(f.conns, conn)
+		f.mu.Unlock()
+		conn.Close()
+	}()
 	reader := bufio.NewReader(conn)
 	for {
 		reply, err := readRESP(reader)
@@ -155,6 +164,16 @@ func (f *fakeRedis) closeConnections(n int) {
 	f.mu.Unlock()
 }
 
+// dropConnections closes every open connection, as a restart or an idle timeout
+// does, and keeps accepting new ones.
+func (f *fakeRedis) dropConnections() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for conn := range f.conns {
+		conn.Close()
+	}
+}
+
 // leak returns the raw stored value for assertions.
 func (f *fakeRedis) leak(key string) ([]byte, bool) {
 	f.mu.Lock()
@@ -218,6 +237,72 @@ func TestRedisReferenceStoreStaleSocketRetry(t *testing.T) {
 	}
 	if value, _ := fake.leak("k"); string(value) != "v2" {
 		t.Fatalf("stored = %q, want v2", value)
+	}
+}
+
+// TestRedisReferenceStoreRecoversFromStalePool proves that when the server
+// drops every pooled connection, the first command after it succeeds: the retry
+// dials rather than drawing another dead connection from the pool.
+func TestRedisReferenceStoreRecoversFromStalePool(t *testing.T) {
+	const pooled = 4
+	fake := newFakeRedis(t)
+	store, err := NewRedisReferenceStore(context.Background(), RedisReferenceConfig{Addr: fake.addr(), Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	// Hold every reply until all the commands are in flight, so each one needs
+	// its own connection.
+	fake.mu.Lock()
+	results := make(chan error, pooled)
+	for range pooled {
+		go func() { results <- store.Put(ctx, "k", []byte("v"), time.Minute) }()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for store.Stats().OpenConns < pooled && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	fake.mu.Unlock()
+	for range pooled {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stats := store.Stats(); stats.IdleConns != pooled {
+		t.Fatalf("stats = %+v, want %d idle connections", stats, pooled)
+	}
+
+	fake.dropConnections()
+	if err := store.Put(ctx, "k", []byte("v2"), time.Minute); err != nil {
+		t.Fatalf("a healthy server behind a stale pool failed: %v", err)
+	}
+	if stats := store.Stats(); stats.IdleConns != 1 || stats.OpenConns != 1 {
+		t.Fatalf("stats = %+v, want only the fresh connection", stats)
+	}
+}
+
+// TestRedisReferenceStoreRetiresIdleConnections proves a connection idle past
+// the bound is replaced before use. The compare-and-delete is the command that
+// needs it: a failure there is ambiguous, so it is never retried.
+func TestRedisReferenceStoreRetiresIdleConnections(t *testing.T) {
+	fake := newFakeRedis(t)
+	store, err := NewRedisReferenceStore(context.Background(), RedisReferenceConfig{Addr: fake.addr(), Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	if err := store.Put(ctx, "k", []byte("v"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	fake.dropConnections()
+	store.now = func() time.Time { return time.Now().Add(redisIdleTimeout) }
+	if deleted, err := store.CompareAndDelete(ctx, "k", []byte("v")); err != nil || !deleted {
+		t.Fatalf("delete after a long idle period = %v, %v", deleted, err)
+	}
+	if stats := store.Stats(); stats.IdleConns != 1 || stats.OpenConns != 1 {
+		t.Fatalf("stats = %+v, want only the replacement connection", stats)
 	}
 }
 

@@ -685,10 +685,9 @@ func classifyEnvelopeRaw(token string, maxEncodedBytes int) (raw []byte, class E
 	if strings.ContainsAny(token, "\r\n \t\v\f") {
 		return nil, EnvelopeMalformed, errEnvelopeMalformed
 	}
-	// The fixed family prefix itself contains '-' and ends on a whole
-	// 4-character group boundary, so alphabet detection runs on the payload
-	// after it: a std-encoded body carrying '+' or '/' must never be
-	// mistaken for a mixed alphabet.
+	// The fixed family prefix ends on a whole 4-character group boundary and
+	// reads the same in both alphabets, so only the payload after it can show
+	// which alphabet and padding the token uses.
 	rest := token[len(EnvelopeEncodedFamily):]
 	if strings.ContainsAny(rest, "+/") && strings.ContainsAny(rest, "-_") {
 		return nil, EnvelopeMalformed, errEnvelopeMalformed
@@ -706,9 +705,8 @@ func classifyEnvelopeRaw(token string, maxEncodedBytes int) (raw []byte, class E
 	default:
 		variant = base64.RawStdEncoding
 	}
-	// Decode the payload after the prefix separately: the prefix's own '-'
-	// is valid only in the URL alphabet, so the full token cannot be decoded
-	// as one std-encoded string even when the payload is std.
+	// The prefix is already matched, so only the payload is decoded; the raw
+	// form is reassembled from the family bytes it stands for.
 	decoded, err := variant.Strict().DecodeString(rest)
 	if err != nil || variant.EncodeToString(decoded) != rest {
 		return nil, EnvelopeMalformed, errEnvelopeMalformed

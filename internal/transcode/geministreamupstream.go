@@ -19,14 +19,6 @@ type continuityTurnSource interface {
 	continuityTurns(requestTurns []CanonicalTurn, depth int) (string, []CanonicalTurn, int, int, bool)
 }
 
-// geminiResponsesStreamState converts Gemini upstream stream chunks (data-only
-// SSE frames carrying GenerateContentResponse JSON) into typed Responses SSE
-// events. Text parts are deltas; a functionCall part arrives complete and is
-// emitted as one output_item.added + arguments delta + arguments done +
-// output_item.done sequence, storing its thoughtSignature at that moment. A
-// chunk carrying finishReason is terminal: the terminal events are held until
-// EOF (Gemini has no [DONE] sentinel) so a trailing usage-only chunk is
-// reflected in the terminal envelope's usage.
 // continuationHandle passes an upstream continuation token from the source
 // stream state to the client sink, which forwards it (Gemini or Interactions
 // client) or refuses it.
@@ -38,7 +30,12 @@ type continuationHandle struct {
 	pending string
 	// ready becomes true only after an upstream terminal, so a truncated
 	// hop cannot be mistaken for a continuation boundary.
-	ready    bool
+	ready bool
+	// ended is set when the hop's own sentinel finished it, so the reader opens
+	// the next hop without waiting for the upstream to close the body.
+	ended bool
+	// advanced is set when the next hop's body is opened, and cleared by its
+	// first event.
 	advanced bool
 	reason   string
 	offered  string
@@ -46,6 +43,20 @@ type continuationHandle struct {
 
 // hopPending reports whether another upstream hop is queued.
 func (h *continuationHandle) hopPending() bool { return h != nil && h.pending != "" }
+
+// hopUnanswered reports whether the hop that was opened has sent nothing yet.
+// The terminal still held is then the previous hop's, and does not end this one.
+func (h *continuationHandle) hopUnanswered() bool { return h != nil && h.advanced }
+
+// endHop reports whether another upstream hop is queued, and marks the current
+// one finished when it is.
+func (h *continuationHandle) endHop() bool {
+	if !h.hopPending() {
+		return false
+	}
+	h.ended = true
+	return true
+}
 
 // offer delivers the token when a sink is wired, and refuses it otherwise.
 func (h *continuationHandle) offer(token string) error {
@@ -73,6 +84,14 @@ func (h *continuationHandle) offer(token string) error {
 	return h.deliver(token)
 }
 
+// geminiResponsesStreamState converts Gemini upstream stream chunks (data-only
+// SSE frames carrying GenerateContentResponse JSON) into typed Responses SSE
+// events. Text parts are deltas; a functionCall part arrives complete and is
+// emitted as one output_item.added + arguments delta + arguments done +
+// output_item.done sequence, storing its thoughtSignature at that moment. A
+// chunk carrying finishReason is terminal: the terminal events are held until
+// EOF (Gemini has no [DONE] sentinel) so a trailing usage-only chunk is
+// reflected in the terminal envelope's usage.
 type geminiResponsesStreamState struct {
 	// continuation carries an upstream continuation token to the client sink
 	// or to the next hop.
@@ -105,9 +124,9 @@ type geminiResponsesStreamState struct {
 	// call and FinalizeEOF propagate it instead of releasing a success
 	// terminal.
 	streamError error
-	// sawCandidate records that any earlier chunk carried a candidate, and
-	// promptBlocked that an earlier chunk was prompt-blocked, so the
-	// blockReason+candidates contradiction is rejected even when split
+	// sawCandidate records that any earlier chunk of this hop carried a
+	// candidate, and promptBlocked that an earlier chunk was prompt-blocked, so
+	// the blockReason+candidates contradiction is rejected even when split
 	// across chunks in either order.
 	sawCandidate  bool
 	promptBlocked bool

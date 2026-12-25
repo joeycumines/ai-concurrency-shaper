@@ -123,7 +123,7 @@ func (s *geminiResponsesStreamState) FinalizeEOF() ([]ResponsesSSEEvent, error) 
 // finalizeEOF releases the held terminal at EOF, leaving failure latching to
 // FinalizeEOF.
 func (s *geminiResponsesStreamState) finalizeEOF() ([]ResponsesSSEEvent, error) {
-	if s.sawTerm {
+	if s.sawTerm && !s.continuation.hopUnanswered() {
 		if s.terminalDone {
 			return nil, nil
 		}
@@ -167,6 +167,7 @@ func (s *geminiResponsesStreamState) advanceContinuation() []ResponsesSSEEvent {
 	held := s.heldTerminal
 	s.heldTerminal = nil
 	s.sawTerm = false
+	s.sawCandidate = false
 	s.refused = false
 	s.finishReason = ""
 	s.hopUsage = foldHopUsage(s.hopUsage, s.usage)

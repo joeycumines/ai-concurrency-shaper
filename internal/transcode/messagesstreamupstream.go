@@ -85,7 +85,10 @@ type anthropicStreamBlock struct {
 	text        strings.Builder
 	args        strings.Builder
 	signature   strings.Builder
-	redacted    string
+	// signed records that a signature member was received, even an empty
+	// one, so an unsigned block replays with the member absent.
+	signed   bool
+	redacted string
 	// encrypted is the compaction payload; compactionContent retains the raw
 	// content member so null and absent stay distinct, and contentStreamed
 	// marks text deltas that supersede it.
@@ -305,19 +308,30 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 		return events, nil
 
 	case anthropicmessages.ContentBlockTypeCompaction:
+		if err := s.budget.addStateEntries(1); err != nil {
+			return nil, s.wireError(err)
+		}
 		tracked := &anthropicStreamBlock{kind: block.Type}
 		if block.EncryptedContent != nil {
 			tracked.encrypted = *block.EncryptedContent
+			if err := s.budget.addSemanticBytes(int64(len(tracked.encrypted))); err != nil {
+				return nil, s.wireError(err)
+			}
 		}
 		if len(block.CompactionContent) > 0 {
 			tracked.compactionContent = append(json.RawMessage(nil), block.CompactionContent...)
 			var content string
 			if err := json.Unmarshal(block.CompactionContent, &content); err == nil {
+				if err := s.budget.addSemanticBytes(int64(len(content))); err != nil {
+					return nil, s.wireError(err)
+				}
 				tracked.text.WriteString(content)
 			}
 		}
 		if block.Signature != nil {
-			tracked.signature.WriteString(*block.Signature)
+			if err := s.signatureDelta(tracked, *block.Signature); err != nil {
+				return nil, err
+			}
 		}
 		s.blocks[index] = tracked
 		return nil, nil
@@ -389,8 +403,10 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 		if err := s.budget.addSemanticBytes(int64(len(tracked.redacted))); err != nil {
 			return nil, s.wireError(err)
 		}
-		if err := s.signatureDelta(tracked, derefString(block.Signature)); err != nil {
-			return nil, err
+		if block.Signature != nil {
+			if err := s.signatureDelta(tracked, *block.Signature); err != nil {
+				return nil, err
+			}
 		}
 		return s.thinkingDelta(tracked, derefString(block.Thinking))
 
@@ -684,6 +700,7 @@ func (s *anthropicUpstreamResponsesStreamState) signatureDelta(tracked *anthropi
 	if err := s.budget.addSemanticBytes(int64(len(signature))); err != nil {
 		return s.wireError(err)
 	}
+	tracked.signed = true
 	tracked.signature.WriteString(signature)
 	return nil
 }
@@ -772,7 +789,10 @@ func (s *anthropicUpstreamResponsesStreamState) thinkingStop(tracked *anthropicS
 	if tracked.kind == anthropicmessages.ContentBlockTypeRedactedThinking {
 		block.Data = &tracked.redacted
 	} else {
-		block.Thinking, block.Signature = &text, new(tracked.signature.String())
+		block.Thinking = &text
+		if tracked.signed {
+			block.Signature = new(tracked.signature.String())
+		}
 	}
 	raw, err := json.Marshal(block)
 	if err != nil {

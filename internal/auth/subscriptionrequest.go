@@ -43,8 +43,8 @@ func (s *ChatGPTSource) GatewayInbound(req *http.Request) (ChatGPTCredential, bo
 		return ChatGPTCredential{}, false, nil
 	}
 	value := strings.TrimSpace(req.Header.Get(name))
-	token, ok := strings.CutPrefix(value, "Bearer ")
-	if !ok || strings.TrimSpace(token) == "" {
+	scheme, token, ok := strings.Cut(value, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(token) == "" {
 		return ChatGPTCredential{}, true, fmt.Errorf("missing %s inference credential", name)
 	}
 	credential, err := s.identity(chatGPTTokens{AccessToken: strings.TrimSpace(token)})

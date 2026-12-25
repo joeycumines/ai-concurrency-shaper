@@ -34,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -109,8 +110,7 @@ type Config struct {
 	// ResolveAndValidate with the same store configuration must not dial a
 	// second pool while requests may still hold the first. Close closes each
 	// accumulated store exactly once.
-	referenceStoresByIdentity    map[string]transcode.ReasoningReferenceStore
-	rawReferenceStoresByIdentity map[string]transcode.ReasoningReferenceStore
+	referenceStoresByIdentity map[string]transcode.ReasoningReferenceStore
 	// keyring is the fleet-wide atomically reloadable envelope key state.
 	keyring *transcode.EnvelopeKeyring
 	// envelopeSettings and envelopeStores are the resolved per-provider
@@ -118,11 +118,8 @@ type Config struct {
 	// reload never changes modes or stores.
 	envelopeSettings []envelopeSettings
 	envelopeStores   []transcode.ReasoningReferenceStore
-	// reloadMu serializes keyring reloads; a trigger during a reload sets
-	// reloadPending so exactly one follow-up runs.
-	reloadMu      sync.Mutex
-	reloading     bool
-	reloadPending bool
+	// reloadMu serializes keyring reloads.
+	reloadMu sync.Mutex
 }
 
 // Server holds the server/global section settings (legacy -bind/-tui/-version).
@@ -644,6 +641,21 @@ func (p *Provider) AuthPolicy() *auth.AuthPolicy { return p.authPolicy }
 // dial directly through the default transport.
 func (p *Provider) RCDialer() *rcclient.Dialer { return p.rcDialer }
 
+// ConfigureUpstreamDial routes a transport's upstream connections through the
+// provider's RemoteControl.NetConn stream when -rc-server is configured.
+func (p *Provider) ConfigureUpstreamDial(transport *http.Transport) {
+	if p.rcDialer == nil {
+		return
+	}
+	transport.DialContext = p.rcDialer.DialContext
+	if p.rcDialer.RemoteTerminate() {
+		// TLS is terminated at the RC server: the returned connection already
+		// carries the decrypted stream, so the transport must not perform its
+		// own TLS handshake over it.
+		transport.DialTLSContext = p.rcDialer.DialContext
+	}
+}
+
 // UpstreamTLSConfig builds the TLS configuration for the proxy's own
 // upstream handshake (direct dialing, or the RC tunnel where the RC server
 // only moves bytes). It returns nil when no trust flag is set, keeping the
@@ -734,10 +746,9 @@ func (c *Config) Close() {
 		_ = store.Close()
 	}
 	c.referenceStores = nil
-	// The identity maps would hand a closed store to the next resolve; a
+	// The identity map would hand a closed store to the next resolve; a
 	// re-resolve after Close must build fresh ones.
 	c.referenceStoresByIdentity = nil
-	c.rawReferenceStoresByIdentity = nil
 	c.envelopeStores = nil
 	for _, p := range c.Providers {
 		p.closeRCDialer()
@@ -832,8 +843,22 @@ func (c *Config) resolveAndValidate() error {
 		return err
 	}
 	// Principal resolvers depend on the bind TLS settings, so they resolve
-	// last, once every provider and the server are final.
-	return c.resolvePrincipalResolvers()
+	// once every provider and the server are final.
+	if err := c.resolvePrincipalResolvers(); err != nil {
+		return err
+	}
+	// Reading a subscription credential can refresh and persist tokens, and the
+	// catalog fetch is network I/O with it, so both wait until every check on
+	// every provider has passed.
+	for i, p := range c.Providers {
+		if err := p.resolveChatGPTSubscription(context.Background()); err != nil {
+			if multi {
+				return fmt.Errorf("provider section %d: %w", i+1, err)
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // EffectiveName is the provider name the global model table references: the
@@ -955,19 +980,6 @@ func (p *Provider) resolve(index int, multi bool, modelTable []modelTableEntry) 
 
 	if err := p.resolveTranscode(modelTable); err != nil {
 		return fmt.Errorf("%s%w", ctx(), err)
-	}
-
-	// Reading a subscription credential can refresh and persist tokens, so it
-	// happens only after every configuration check above has passed.
-	if err := p.validateChatGPTCredential(); err != nil {
-		return fmt.Errorf("%s%w", ctx(), err)
-	}
-	// The catalog fetch is network I/O and runs only after every check.
-	if err := p.fetchChatGPTCatalog(context.Background()); err != nil {
-		return fmt.Errorf("%s%w", ctx(), err)
-	}
-	for i := range p.transcodeMappings {
-		p.transcodeMappings[i].Mapping.SubscriptionLiteModels = p.chatGPTLiteModels
 	}
 
 	if err := p.resolveRC(); err != nil {

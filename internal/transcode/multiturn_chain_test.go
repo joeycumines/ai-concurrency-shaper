@@ -31,7 +31,7 @@ func TestComposedSignatureCaptureThenReplay(t *testing.T) {
 	if len(batch.Events) == 0 {
 		t.Fatal("composed converter emitted no client events")
 	}
-	flushPendingSignatures(ctx)
+	settlePendingSignatures(ctx, true)
 	chainKey := store.Key("prov", "call_chain", "", "lookup", json.RawMessage(`{"city":"Paris"}`))
 	if got, ok := store.Get(chainKey); !ok || got != "sig-chain" {
 		t.Fatalf("stored chain signature = %q (ok=%v), want sig-chain", got, ok)

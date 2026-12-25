@@ -56,15 +56,8 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	}
 	// The continuation handle is opaque upstream state, forwarded only to a
 	// client of the family that issued it (the renderers decide).
-	var continuation string
-	if len(v.ContinuationToken) > 0 {
-		if err := json.Unmarshal(v.ContinuationToken, &continuation); err != nil || continuation == "" {
-			return CanonicalResponse{}, report, interactionsWireError(errors.New("invalid continuation_token"))
-		}
-		out.ContinuationToken = continuation
-	}
-	if v.Status == "requires_continuation" && continuation == "" {
-		return CanonicalResponse{}, report, interactionsWireError(errors.New("continuation status without a continuation_token"))
+	if out.ContinuationToken, err = interactionsContinuation(v); err != nil {
+		return CanonicalResponse{}, report, err
 	}
 	var message *CanonicalMessageItem
 	say := func(part CanonicalPart) {
@@ -77,20 +70,11 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	out.Stop.Reason = CanonicalStopEndTurn
 	for i, step := range v.Steps {
 		path := fmt.Sprintf("steps[%d]", i)
-		// A signature attached to a content part is a provider artifact the
-		// client dialect cannot reproduce: record it instead of dropping it.
-		for _, signature := range []*string{contentSignature(step.Content), contentSignature(step.Summary)} {
-			if signature == nil || *signature == "" {
-				continue
-			}
-			if err := report.Lose(context.lossPolicy(), FeatureGeminiResponseThoughtSignature, path,
-				"a signature on a content part cannot be reproduced for this client"); err != nil {
-				return CanonicalResponse{}, report, err
-			}
-		}
-		// A signature on a call or result step is carried as its own replay
-		// unit anchored by step type and id; a thought step is sealed whole.
-		if step.Type != "thought" && step.Signature != "" {
+		// A signature on a call step is carried as its own replay unit anchored
+		// by step type and id; a thought step or any step the switch seals
+		// whole (a provider step, or a result step) keeps its signature inside
+		// that artifact instead.
+		if step.Type == "function_call" && step.Signature != "" {
 			identity := step.ID
 			if identity == "" {
 				identity = step.CallID
@@ -129,7 +113,7 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 					Protocol: string(UpstreamInteractions), Path: path, Detail: "only text output can be represented for this client",
 				}
 			}
-			if err := interactionsAnnotations(step.Content, path, context, &report); err != nil {
+			if err := interactionsContentLosses(step.Content, path, context, &report); err != nil {
 				return CanonicalResponse{}, report, err
 			}
 			say(CanonicalText{Text: text})
@@ -178,29 +162,9 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 			out.Stop.Reason = CanonicalStopToolUse
 		default:
 			// A built-in provider step is sealed whole so an Interactions target
-			// can re-insert it at its position; a visible string result maps to
-			// the client's text under an observability Note.
-			if visible := providerStepText(step); visible != "" {
-				if message == nil {
-					message = &CanonicalMessageItem{Role: CanonicalAssistant}
-					out.Items = append(out.Items, message)
-				}
-				message.Parts = append(message.Parts, CanonicalText{Text: visible})
-				if err := report.Note(FeatureGeminiProviderTools, path,
-					"the provider step's visible result text is mapped to client text"); err != nil {
-					return CanonicalResponse{}, report, err
-				}
-			}
+			// can re-insert it at its position.
 			message = nil
-			raw := step.Raw
-			if len(raw) == 0 {
-				var err error
-				raw, err = json.Marshal(step)
-				if err != nil {
-					return CanonicalResponse{}, report, err
-				}
-			}
-			if token, ok := context.sealReasoning(reasoningInteractionProviderStep, raw); ok {
+			if token, ok := context.sealReasoning(reasoningInteractionProviderStep, step.Raw); ok {
 				item, err := canonicalSealedReasoning(context.IDs, token)
 				if err != nil {
 					return CanonicalResponse{}, report, err
@@ -217,7 +181,7 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	switch out.Status {
 	case CanonicalResponseIncomplete:
 		out.Stop.Reason, out.IncompleteReason = CanonicalStopMaxTokens, "max_output_tokens"
-		if continuation != "" {
+		if out.ContinuationToken != "" {
 			out.IncompleteReason = "CONTINUATION"
 		}
 	case CanonicalResponseFailed:
@@ -230,6 +194,21 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 		return CanonicalResponse{}, report, interactionsWireError(err)
 	}
 	return out, report, nil
+}
+
+// interactionsContinuation is the handle of an interaction that wants another
+// hop. An empty one is none, which only a status that asks for a hop refuses.
+func interactionsContinuation(v geminiinteractions.Interaction) (string, error) {
+	var token string
+	if len(v.ContinuationToken) > 0 {
+		if err := json.Unmarshal(v.ContinuationToken, &token); err != nil {
+			return "", interactionsWireError(errors.New("invalid continuation_token"))
+		}
+	}
+	if v.Status == "requires_continuation" && token == "" {
+		return "", interactionsWireError(errors.New("continuation status without a continuation_token"))
+	}
+	return token, nil
 }
 
 const thoughtMediaLostDetail = "a medium in a thought summary cannot be reproduced for this client"
@@ -250,7 +229,7 @@ func loseInteractionsThought(step geminiinteractions.Step, path string, context 
 		return report.Lose(context.lossPolicy(), FeatureGeminiResponseThoughtSignature, path+".signature",
 			"a thought signature cannot be reproduced for this client")
 	}
-	return nil
+	return loseContentSignature(step.Summary, path+".summary", context, report)
 }
 
 // showThought is the client's form of a provider's readable thought, or nil
@@ -266,11 +245,28 @@ func (c *ExchangeContext) showThought(text, path string, report *ConversionRepor
 	return nil, report.Lose(c.lossPolicy(), FeatureProviderReasoningText, path, chatProviderReasoningDroppedDetail)
 }
 
-func interactionsAnnotations(contents []geminiinteractions.Content, path string, context *ExchangeContext, report *ConversionReport) error {
+// interactionsContentLosses decides what the contents of a model output carry
+// beside their text.
+func interactionsContentLosses(contents []geminiinteractions.Content, path string, context *ExchangeContext, report *ConversionReport) error {
+	if err := loseContentSignature(contents, path+".content", context, report); err != nil {
+		return err
+	}
 	for _, content := range contents {
 		if content.Annotations != nil {
 			return report.Lose(context.lossPolicy(), FeatureGeminiGroundingMetadata, path+".annotations",
 				"text annotations cannot be reproduced for this client")
+		}
+	}
+	return nil
+}
+
+// loseContentSignature decides the signatures of contents that no sealed
+// artifact carries.
+func loseContentSignature(contents []geminiinteractions.Content, path string, context *ExchangeContext, report *ConversionReport) error {
+	for _, content := range contents {
+		if derefString(content.Signature) != "" {
+			return report.Lose(context.lossPolicy(), FeatureGeminiResponseThoughtSignature, path+".signature",
+				"a signature on a content part cannot be reproduced for this client")
 		}
 	}
 	return nil
@@ -404,24 +400,4 @@ func renderInteractionsUsage(u *geminiUsage) *geminiinteractions.Usage {
 		TotalInputTokens: u.PromptTokenCount, TotalCachedTokens: u.CachedContentTokenCount, TotalOutputTokens: u.CandidatesTokenCount,
 		TotalThoughtTokens: u.ThoughtsTokenCount, TotalTokens: u.TotalTokenCount,
 	}
-}
-
-// contentSignature returns the first per-content signature, if any.
-func contentSignature(contents []geminiinteractions.Content) *string {
-	for _, content := range contents {
-		if content.Signature != nil {
-			return content.Signature
-		}
-	}
-	return nil
-}
-
-// providerStepText returns a provider step's visible result text: a string
-// result, or nothing when the provider's shape is opaque.
-func providerStepText(step geminiinteractions.Step) string {
-	var text string
-	if len(step.Result) > 0 && json.Unmarshal(step.Result, &text) == nil {
-		return text
-	}
-	return ""
 }

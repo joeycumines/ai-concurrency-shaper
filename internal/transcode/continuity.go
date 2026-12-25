@@ -181,26 +181,28 @@ func continuityKey(mappingKey, responseID string) string {
 // after decode, and the store never mutates them. Recording an empty turn
 // list is a no-op. When storeFalse is set (the client sent store:false)
 // nothing is retained.
-func (s *ContinuityStore) Record(ctx context.Context, ring *EnvelopeKeys, mappingKey, responseID string, turns []CanonicalTurn, depth int, storeFalse bool) {
-	_ = s.RecordEvicted(ctx, ring, mappingKey, responseID, turns, depth, storeFalse)
+func (s *ContinuityStore) Record(ctx context.Context, ring *EnvelopeKeys, mappingKey, responseID string, turns []CanonicalTurn, depth int, storeFalse bool) error {
+	_, err := s.RecordEvicted(ctx, ring, mappingKey, responseID, turns, depth, storeFalse)
+	return err
 }
 
 // RecordEvicted stores like Record and reports how many chains eviction
 // dropped, so the handler can log the bound working on the exchange that
 // triggered it. A nil store reports zero.
-func (s *ContinuityStore) RecordEvicted(ctx context.Context, ring *EnvelopeKeys, mappingKey, responseID string, turns []CanonicalTurn, depth int, storeFalse bool) int {
+//
+// The conversation belongs to a reply the client already has, so a shared-store
+// write outlives the client's connection: it ignores ctx cancellation and is
+// bounded by the store's own operation timeout. An error means the chain was
+// not retained.
+func (s *ContinuityStore) RecordEvicted(ctx context.Context, ring *EnvelopeKeys, mappingKey, responseID string, turns []CanonicalTurn, depth int, storeFalse bool) (int, error) {
 	if s == nil || responseID == "" || len(turns) == 0 || storeFalse {
-		return 0
+		return 0, nil
 	}
 	s.mu.Lock()
 	if s.remote != nil {
 		remote := s.remote
 		s.mu.Unlock()
-		if err := remote.record(ctx, ring, mappingKey, responseID, turns, depth); err != nil {
-			// A store failure degrades to the existing continuity-miss loss.
-			return 0
-		}
-		return 0
+		return 0, remote.record(context.WithoutCancel(ctx), ring, mappingKey, responseID, turns, depth)
 	}
 	defer s.mu.Unlock()
 	key := continuityKey(mappingKey, responseID)
@@ -210,16 +212,18 @@ func (s *ContinuityStore) RecordEvicted(ctx context.Context, ring *EnvelopeKeys,
 	copied := make([]CanonicalTurn, len(turns))
 	copy(copied, turns)
 	s.chains[key] = &continuityChain{turns: copied, depth: depth, updated: s.now()}
-	return s.evictLocked()
+	return s.evictLocked(), nil
 }
 
 // Resolve returns the retained turns for responseID under the same mapping,
 // newest-to-oldest cycle-safe and depth-bounded. The second return is the
 // recorded depth. ok is false for an unknown, expired, or foreign id — the
-// caller must degrade to the existing observable loss, never fail.
-func (s *ContinuityStore) Resolve(ctx context.Context, ring *EnvelopeKeys, mappingKey, responseID string) (turns []CanonicalTurn, depth int, ok bool) {
+// caller must degrade to the existing observable loss, never fail. A shared
+// store that could not answer, or whose record does not open, is also a miss,
+// and err says why; a clean miss has no error.
+func (s *ContinuityStore) Resolve(ctx context.Context, ring *EnvelopeKeys, mappingKey, responseID string) (turns []CanonicalTurn, depth int, ok bool, err error) {
 	if s == nil || responseID == "" {
-		return nil, 0, false
+		return nil, 0, false, nil
 	}
 	s.mu.Lock()
 	if s.remote != nil {
@@ -231,15 +235,15 @@ func (s *ContinuityStore) Resolve(ctx context.Context, ring *EnvelopeKeys, mappi
 	key := continuityKey(mappingKey, responseID)
 	chain, found := s.chains[key]
 	if !found {
-		return nil, 0, false
+		return nil, 0, false, nil
 	}
 	if s.ttl > 0 && s.now().Sub(chain.updated) > s.ttl {
 		s.removeLocked(key)
-		return nil, 0, false
+		return nil, 0, false, nil
 	}
 	copied := make([]CanonicalTurn, len(chain.turns))
 	copy(copied, chain.turns)
-	return copied, chain.depth, true
+	return copied, chain.depth, true, nil
 }
 
 // evictLocked enforces capacity (oldest-first) and TTL expiry. Callers hold
@@ -326,28 +330,25 @@ func (r *continuityRemote) record(ctx context.Context, ring *EnvelopeKeys, mappi
 	return r.store.Put(ctx, key, stored, r.ttl)
 }
 
-// resolve loads and opens one chain.
-func (r *continuityRemote) resolve(ctx context.Context, ring *EnvelopeKeys, mappingKey, responseID string) ([]CanonicalTurn, int, bool) {
+// resolve loads and opens one chain. A clean miss has no error.
+func (r *continuityRemote) resolve(ctx context.Context, ring *EnvelopeKeys, mappingKey, responseID string) ([]CanonicalTurn, int, bool, error) {
 	key, err := r.storeKey(ring, mappingKey, responseID)
 	if err != nil {
-		return nil, 0, false
+		return nil, 0, false, err
 	}
 	stored, ok, err := r.store.Get(ctx, key)
 	if err != nil || !ok {
-		return nil, 0, false
-	}
-	if ring == nil {
-		return nil, 0, false
+		return nil, 0, false, err
 	}
 	document, err := ring.OpenContinuity(stored)
 	if err != nil {
-		return nil, 0, false
+		return nil, 0, false, err
 	}
 	turns, depth, err := DecodeContinuityTurns(document)
 	if err != nil {
-		return nil, 0, false
+		return nil, 0, false, err
 	}
-	return turns, depth, true
+	return turns, depth, true, nil
 }
 
 // resolveContinuityChain resolves a previous_response_id against the store,
@@ -355,18 +356,19 @@ func (r *continuityRemote) resolve(ctx context.Context, ring *EnvelopeKeys, mapp
 // reconstructed conversation through that response (Record stores the
 // assembled turns), so depth cannot cycle and resolution is O(1). The
 // returned depth is the recorded depth + 1, capped at MaxContinuityDepth;
-// ok is false when the id is unknown, expired, or foreign.
-func resolveContinuityChain(ctx context.Context, ring *EnvelopeKeys, store *ContinuityStore, mappingKey, responseID string) ([]CanonicalTurn, int, bool) {
-	turns, depth, ok := store.Resolve(ctx, ring, mappingKey, responseID)
+// ok is false when the id is unknown, expired, or foreign, and when the store
+// failed, which err reports.
+func resolveContinuityChain(ctx context.Context, ring *EnvelopeKeys, store *ContinuityStore, mappingKey, responseID string) ([]CanonicalTurn, int, bool, error) {
+	turns, depth, ok, err := store.Resolve(ctx, ring, mappingKey, responseID)
 	if !ok {
-		return nil, 0, false
+		return nil, 0, false, err
 	}
 	if depth+1 > MaxContinuityDepth {
 		trimmed := make([]CanonicalTurn, len(turns))
 		copy(trimmed, turns)
-		return trimmed, MaxContinuityDepth, true
+		return trimmed, MaxContinuityDepth, true, nil
 	}
-	return turns, depth + 1, true
+	return turns, depth + 1, true, nil
 }
 
 // continuityNote records the resolution outcome: a hit Note naming the
@@ -508,7 +510,18 @@ func (h *TranscodeHandler) recordContinuityFromEnvelope(r *http.Request, context
 	}
 	preference := context.storagePreference()
 	storeFalse := preference != nil && !*preference
-	if dropped := store.RecordEvicted(r.Context(), context.ReasoningCodec.EnvelopeKeys(), context.continuityMappingKey, envelope.ID, turns, context.RequestDepth, storeFalse); dropped > 0 {
+	h.recordContinuity(r, context, envelope.ID, turns, context.RequestDepth, storeFalse)
+}
+
+// recordContinuity retains one conversation and logs what the store reports:
+// the chains it evicted, or why it kept nothing.
+func (h *TranscodeHandler) recordContinuity(r *http.Request, context *ExchangeContext, responseID string, turns []CanonicalTurn, depth int, storeFalse bool) {
+	dropped, err := h.cfg.Continuity.RecordEvicted(r.Context(), context.ReasoningCodec.EnvelopeKeys(), context.continuityMappingKey, responseID, turns, depth, storeFalse)
+	if err != nil {
+		h.logRequestError(r, fmt.Errorf("[%s] continuity store kept no history for this response; a follow-up previous_response_id replays without it: %s",
+			ProvenanceLocalResponseConversionError, h.boundErrorMessage(err.Error())))
+	}
+	if dropped > 0 {
 		h.logRequestError(r, fmt.Errorf("[local_response_conversion_error] continuity store evicted %d chain(s) at capacity/TTL bound", dropped))
 	}
 }

@@ -203,11 +203,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				entry.UpstreamError = recPtr.transcodeOutcome.UpstreamError()
 				entry.ErrorDetail = recPtr.transcodeOutcome.ErrorDetail
 				// Only an upstream status actually observed belongs in the
-				// journal. A local conversion error carries the rendered
-				// gateway status in the outcome for classification, never as
-				// an upstream observation.
+				// journal. A local conversion error or a transport failure
+				// carries the rendered gateway status in the outcome for
+				// classification, never as an upstream observation.
 				if outcome := recPtr.transcodeOutcome; outcome.UpstreamAttempted &&
-					!outcome.LocalFailure && outcome.UpstreamStatus.Set &&
+					!outcome.LocalFailure && !outcome.GatewayStatus && outcome.UpstreamStatus.Set &&
 					outcome.UpstreamStatus.Value != status {
 					entry.UpstreamStatus = outcome.UpstreamStatus.Value
 				}

@@ -143,12 +143,12 @@ func TestContinuityRedisBackendAcrossReplicas(t *testing.T) {
 	turns := []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "secret-history"}}}}
 	replicaA.Record(context.Background(), ring, keyA, "resp_1", turns, 0, false)
 
-	resolved, _, ok := replicaB.Resolve(context.Background(), ring, keyB, "resp_1")
+	resolved, _, ok, _ := replicaB.Resolve(context.Background(), ring, keyB, "resp_1")
 	if !ok || len(resolved) != 1 {
 		t.Fatalf("replica B resolved %d turns, %v; want the recorded chain", len(resolved), ok)
 	}
 	foreignKey := handlerB.continuityMappingKey("jwt:iss\x00bob", handlerB.accountDomain, ring)
-	if _, _, ok := replicaB.Resolve(context.Background(), ring, foreignKey, "resp_1"); ok {
+	if _, _, ok, _ := replicaB.Resolve(context.Background(), ring, foreignKey, "resp_1"); ok {
 		t.Fatal("another principal resolved the chain")
 	}
 	// Rotation may occur after request decode but before response retention.
@@ -157,10 +157,10 @@ func TestContinuityRedisBackendAcrossReplicas(t *testing.T) {
 	next := testEnvelopeCodec(t, "fedcba9876543210fedcba9876543210").EnvelopeKeys()
 	nextKey := handlerA.continuityMappingKey("jwt:iss\x00alice", handlerA.accountDomain, next)
 	replicaA.Record(context.Background(), ring, keyA, "resp_inflight", turns, 0, false)
-	if _, _, ok := replicaB.Resolve(context.Background(), ring, keyB, "resp_inflight"); !ok {
+	if _, _, ok, _ := replicaB.Resolve(context.Background(), ring, keyB, "resp_inflight"); !ok {
 		t.Fatal("an in-flight exchange lost continuity across rotation")
 	}
-	if _, _, ok := replicaB.Resolve(context.Background(), next, nextKey, "resp_inflight"); ok {
+	if _, _, ok, _ := replicaB.Resolve(context.Background(), next, nextKey, "resp_inflight"); ok {
 		t.Fatal("a different sealing namespace opened the previous chain")
 	}
 	for _, entry := range shared.entries {

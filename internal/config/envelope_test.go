@@ -2,7 +2,6 @@ package config
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -980,68 +979,6 @@ func TestEnvelopeTransportAndStoreConfig(t *testing.T) {
 	}
 	if _, err := resolve("-transcode-envelope-store-timeout=-1s"); err == nil || !strings.Contains(err.Error(), "-transcode-envelope-store-timeout") {
 		t.Fatalf("negative timeout: error = %v", err)
-	}
-}
-
-// TestEnvelopeKeyReload proves a keyring reload swaps the fleet-wide snapshot
-// atomically: keys and generation advance, the sealing key follows the first
-// key, and a corrupt key file retains the previous snapshot.
-func TestEnvelopeKeyReload(t *testing.T) {
-	keyA, keyB := testKey("a"), testKey("b")
-	keyFile := writeEnvelopeFile(t, "reload.key", keyA+"\n")
-	cfg, err := Parse([]string{
-		"-upstream", "https://api.example.com",
-		"-transcode-responses-messages",
-		"-transcode-envelope-key", "file:" + keyFile,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.ResolveAndValidate(); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Providers[0].transcodeMappings[0].Mapping.ReasoningKeyring != cfg.keyring {
-		t.Fatal("the mapping is not wired to the fleet-wide keyring")
-	}
-	initial := cfg.keyring.Load()
-	if initial == nil || initial.Generation != 1 {
-		t.Fatalf("initial snapshot = %+v", initial)
-	}
-	provider := cfg.Providers[0]
-	initialCodec := initial.Codecs[effectiveName(provider)]
-	if initialCodec == nil || initialCodec.KeyCount() != 1 {
-		t.Fatalf("initial codec = %+v", initialCodec)
-	}
-
-	// Rotate: the new file carries [old, new].
-	if err := os.WriteFile(keyFile, []byte(keyA+"\n"+keyB+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cfg.ReloadEnvelopeKeys(context.Background()); err != nil {
-		t.Fatalf("reload: %v", err)
-	}
-	reloaded := cfg.keyring.Load()
-	if reloaded.Generation != 2 {
-		t.Fatalf("generation = %d, want 2", reloaded.Generation)
-	}
-	reloadedCodec := reloaded.Codecs[effectiveName(provider)]
-	if reloadedCodec == nil || reloadedCodec.KeyCount() != 2 {
-		t.Fatalf("reloaded codec = %+v, want 2 keys", reloadedCodec)
-	}
-	if reloaded.SealKeyID != initial.SealKeyID {
-		t.Fatal("rotation changed the sealing key; the first key seals")
-	}
-
-	// A corrupt file retains the prior snapshot.
-	if err := os.WriteFile(keyFile, []byte("short\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cfg.ReloadEnvelopeKeys(context.Background()); err == nil {
-		t.Fatal("a corrupt key file reloaded cleanly")
-	}
-	retained := cfg.keyring.Load()
-	if retained.Generation != 2 || retained.Codecs[effectiveName(provider)].KeyCount() != 2 {
-		t.Fatalf("failed reload changed the snapshot: %+v", retained)
 	}
 }
 

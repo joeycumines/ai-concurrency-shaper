@@ -26,11 +26,15 @@ type idleSocket struct {
 
 // socketFingerprint hashes one conversation item. Upstream bookkeeping the
 // backend regenerates (item id and status) is removed first: a converted
-// client cannot echo them, and they carry no model-visible content.
+// client cannot echo them, and they carry no model-visible content. An
+// item_reference is the exception: its id is the whole content.
 func socketFingerprint(raw []byte) ([32]byte, bool) {
 	var members map[string]json.RawMessage
 	if json.Unmarshal(raw, &members) == nil {
-		delete(members, "id")
+		var kind string
+		if json.Unmarshal(members["type"], &kind) != nil || kind != "item_reference" {
+			delete(members, "id")
+		}
 		delete(members, "status")
 		if canonical, err := json.Marshal(members); err == nil {
 			return sha256.Sum256(canonical), true

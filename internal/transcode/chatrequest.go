@@ -137,7 +137,8 @@ func RenderChatRequest(
 	// turn, never the rendered position.
 	sourceTurn := make([]int, 0, len(request.Turns))
 	turnIndex := 0
-	for _, turn := range request.Turns {
+	currentTurn := firstCurrentTurn(request.Turns)
+	for _, turn := range attachChatReplayRecords(request.Turns) {
 		retained := turnIndex < request.RetainedTurns
 		turnPath := fmt.Sprintf("turns[%d]", turnIndex)
 		if err := loseTurnPhase(context.lossPolicy(), &report, turn, turnPath); err != nil {
@@ -228,9 +229,12 @@ func RenderChatRequest(
 			}
 
 		case CanonicalAssistant:
-			message, err := canonicalAssistantTurnToChatMessage(turn, turnPath, replay)
+			message, ok, err := canonicalAssistantTurnToChatMessage(turn, turnPath, replay, index >= currentTurn)
 			if err != nil {
 				return nil, report, err
+			}
+			if !ok {
+				continue
 			}
 			rendered = append(rendered, message)
 			instructionChannel = append(instructionChannel, false)

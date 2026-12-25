@@ -266,8 +266,6 @@ func enabledSchemaCapabilities(c ChatCapabilities) string {
 	return " [capabilities: " + strings.Join(names, ", ") + "]"
 }
 
-// Mapping declares one transcoded route: a POST client route in one client
-// protocol rendered into one upstream protocol.
 // DefaultMaxContinuations bounds automatic continuation hops when none is
 // configured.
 const DefaultMaxContinuations = 8
@@ -280,6 +278,8 @@ func MaxContinuations(configured int) int {
 	return configured
 }
 
+// Mapping declares one transcoded route: a POST client route in one client
+// protocol rendered into one upstream protocol.
 type Mapping struct {
 	ClientRoute RouteKey
 
@@ -374,10 +374,6 @@ type Mapping struct {
 	AnthropicPingInterval time.Duration
 }
 
-// Validate checks the whole immutable route configuration so a misconfigured
-// mapping fails at startup, never on the first request:
-// the route shape, the direction, the authentication policy, and the model
-// map.
 // SubscriptionLiteFor reports whether one resolved upstream model uses the
 // ChatGPT Responses-Lite shape: the explicit mount setting or the fetched
 // catalog fact for that model. Never inferred from a model name.
@@ -389,6 +385,10 @@ func (m Mapping) SubscriptionLiteFor(model string) bool {
 	return ok
 }
 
+// Validate checks the whole immutable route configuration so a misconfigured
+// mapping fails at startup, never on the first request:
+// the route shape, the direction, the authentication policy, and the model
+// map.
 func (m Mapping) Validate() error {
 	if m.ReasoningAccountDomain != "" && !ValidAccountDomain(m.ReasoningAccountDomain) {
 		return fmt.Errorf(

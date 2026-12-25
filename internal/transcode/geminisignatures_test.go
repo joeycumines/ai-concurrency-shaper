@@ -151,6 +151,10 @@ func TestGeminiSignatureStoreByteBounds(t *testing.T) {
 	if _, ok := store.Get(testSigKey("prov", "b")); !ok {
 		t.Fatal("the newest entry was evicted")
 	}
+	store.Put(testSigKey("prov", "exact"), strings.Repeat("w", 10)) // at the entry bound; evicts b
+	if sig, ok := store.Get(testSigKey("prov", "exact")); !ok || len(sig) != 10 {
+		t.Fatalf("a signature exactly at the entry bound was not stored: %d bytes, %v", len(sig), ok)
+	}
 	store.Put(testSigKey("prov", "big"), strings.Repeat("z", 11)) // over the entry bound
 	store.Put(testSigKey("prov", "empty"), "")
 	store.Put(GeminiSignatureKey{Scope: "prov"}, "sig") // empty call id
@@ -441,9 +445,9 @@ func TestGeminiSignatureStoreObserver(t *testing.T) {
 	}
 	store.Put(key, "much-too-long")
 	context := &ExchangeContext{GeminiSignatures: store, pendingSignatures: []pendingSignature{{key: key, signature: "queued"}}}
-	flushPendingSignatures(context)
+	settlePendingSignatures(context, true)
 	context.pendingSignatures = []pendingSignature{{key: key, signature: "queued"}}
-	discardPendingSignatures(context)
+	settlePendingSignatures(context, false)
 
 	want := []string{
 		"put/ok", "get/hit",

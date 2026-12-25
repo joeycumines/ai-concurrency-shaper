@@ -383,7 +383,7 @@ func TestRedactedThinkingRoundTrips(t *testing.T) {
 	if token == "" {
 		t.Fatalf("no sealed carrier in %d items", len(response.Items))
 	}
-	units, err := codec.openUnits(context.reasoningScope(), nil, token, nil)
+	units, err := codec.openUnits(t.Context(), context.reasoningScope(), nil, token, nil)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

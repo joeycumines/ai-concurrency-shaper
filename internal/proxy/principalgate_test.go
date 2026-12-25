@@ -368,16 +368,41 @@ func TestPrincipalGateRefusalRendersClientDialect(t *testing.T) {
 }
 
 // TestPrincipalGateNonPOSTBypasses proves the gate is method-scoped: native
-// GET routes (model discovery) are not principal-gated.
+// GET routes (model discovery) are not principal-gated, while a dedicated
+// principal header is still removed before it can reach an upstream and a
+// shared Authorization header stays as the client's own credential.
 func TestPrincipalGateNonPOSTBypasses(t *testing.T) {
-	f := newPrincipalGateFixture(t, &funcPrincipalResolver{
-		resolve: func(*http.Request) (string, error) {
-			return "", errors.New("must not be called")
-		},
-	}, false)
-	req := httptest.NewRequest(http.MethodGet, "/v1/messages", nil)
-	if _, ok := f.p.applyPrincipalGate(httptest.NewRecorder(), req, nil); !ok {
-		t.Fatal("gate refused a non-POST request")
+	for _, tc := range []struct {
+		name   string
+		header string
+		keep   bool
+		want   string
+	}{
+		{"dedicated header", "X-Test-Principal", false, ""},
+		{"shared authorization", "Authorization", true, "Bearer token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &funcPrincipalResolver{
+				header: tc.header,
+				keep:   tc.keep,
+				resolve: func(*http.Request) (string, error) {
+					return "", errors.New("must not be called")
+				},
+			}
+			f := newPrincipalGateFixture(t, resolver, false)
+			req := httptest.NewRequest(http.MethodGet, "/v1/messages", nil)
+			req.Header.Set(tc.header, "Bearer token")
+			out, ok := f.p.applyPrincipalGate(httptest.NewRecorder(), req, nil)
+			if !ok {
+				t.Fatal("gate refused a non-POST request")
+			}
+			if got := out.Header.Get(tc.header); got != tc.want {
+				t.Fatalf("%s = %q, want %q", tc.header, got, tc.want)
+			}
+			if principal := transcode.PrincipalFromContext(out.Context()); principal != "" {
+				t.Fatalf("a bypassed request gained principal %q", principal)
+			}
+		})
 	}
 }
 

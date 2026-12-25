@@ -19,12 +19,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -201,13 +199,7 @@ func newReferenceStore(ctx context.Context, settings envelopeSettings) (transcod
 		cfg.User = settings.StoreUser
 	}
 	if settings.StoreAuth != "" {
-		timeout := settings.StoreTimeout
-		if timeout <= 0 {
-			timeout = 30 * time.Second
-		}
-		helperCtx, cancel := context.WithTimeout(ctx, timeout)
-		credential, err := resolveStoreCredential(helperCtx, settings.StoreAuth)
-		cancel()
+		credential, err := resolveStoreCredential(ctx, settings.StoreAuth)
 		if err != nil {
 			return nil, err
 		}
@@ -236,22 +228,13 @@ func resolveStoreCredential(ctx context.Context, source string) (string, error) 
 		}
 		return strings.TrimSpace(value), nil
 	case "exec":
-		var argv []string
-		if err := json.Unmarshal([]byte(arg), &argv); err != nil || len(argv) == 0 || argv[0] == "" {
-			return "", fmt.Errorf(`-transcode-envelope-store-auth: exec: requires a JSON array of strings`)
-		}
-		command := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		command.WaitDelay = time.Second
-		output := &boundedHelperOutput{limit: envelopeExecOutputLimit}
-		command.Stdout = output
-		err := command.Run()
-		if output.buffer.Len() > envelopeExecOutputLimit {
-			return "", errors.New("-transcode-envelope-store-auth: exec helper output exceeds size bound")
-		}
+		// The helper has its own bound: -transcode-envelope-store-timeout
+		// covers one store operation, and a credential command may be slower.
+		output, err := runEnvelopeHelper(ctx, arg, envelopeHelperTimeout)
 		if err != nil {
-			return "", errors.New("-transcode-envelope-store-auth: exec helper failed")
+			return "", fmt.Errorf("-transcode-envelope-store-auth: %w", err)
 		}
-		return strings.TrimSpace(output.buffer.String()), nil
+		return strings.TrimSpace(string(output)), nil
 	default:
 		return "", errors.New("-transcode-envelope-store-auth: want env:VAR, file:PATH, or exec:[JSON argv]")
 	}

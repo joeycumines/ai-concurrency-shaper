@@ -23,6 +23,10 @@ type pendingToolCall struct {
 	started  bool
 
 	argumentsScan toolArgumentScan
+
+	// thoughtSignature is the call's Gemini-compat signature, captured only by
+	// the google_extra_content replay mode.
+	thoughtSignature string
 }
 
 // convertToolCall buffers or emits one Chat tool-call fragment. Fragments are
@@ -32,14 +36,6 @@ func (s *chatResponsesStreamState) convertToolCall(
 	call ChatToolCallDelta,
 ) ([]ResponsesSSEEvent, error) {
 	var events []ResponsesSSEEvent
-	if len(call.ExtraContent) > 0 && s.ctx.chatReplayMode() == "google_extra_content" {
-		if signature := googleThoughtSignature(call.ExtraContent); signature != "" && call.ID != nil {
-			if s.extraCalls == nil {
-				s.extraCalls = make(map[string]string)
-			}
-			s.extraCalls[*call.ID] = signature
-		}
-	}
 	if call.Index != nil && *call.Index < 0 {
 		return nil, s.wireError(fmt.Errorf("chat tool call fragment has negative index %d", *call.Index))
 	}
@@ -79,8 +75,12 @@ func (s *chatResponsesStreamState) convertToolCall(
 		s.toolIndexNoted = true
 	}
 
-	if ignore, err := s.continuesSealedCall(call); ignore || err != nil {
+	sealed, ignore, err := s.continuesSealedCall(call)
+	if err != nil {
 		return nil, err
+	}
+	if ignore {
+		return nil, s.captureCallSignature(sealed, call)
 	}
 
 	// Resolve the pending call: by id alias first (an id makes the fragment
@@ -179,6 +179,10 @@ func (s *chatResponsesStreamState) convertToolCall(
 		}
 	}
 
+	if err := s.captureCallSignature(pending, call); err != nil {
+		return nil, err
+	}
+
 	// Identity immutability: once the output_item.added
 	// event was announced, a later fragment changing the call NAME is corrupt
 	// upstream wire — the client already saw the announced identity and the
@@ -236,7 +240,13 @@ func (s *chatResponsesStreamState) convertToolCall(
 	if !pending.started && pending.callID != "" && pending.name != "" {
 		// The tool block must not open before the preceding message's content
 		// block is sealed, so the open message item is closed at the
-		// transition exactly as an open reasoning item is.
+		// transition exactly as an open reasoning item is. Content the think
+		// probe still holds arrived before the call, so it is emitted first.
+		settled, err := s.settleThinkProbe()
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, settled...)
 		closed, err := s.closeOpenMessageItem()
 		if err != nil {
 			return nil, err

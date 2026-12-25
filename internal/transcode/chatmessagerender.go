@@ -390,12 +390,16 @@ func canonicalContentPartsToChatUserMessage(
 
 // canonicalAssistantTurnToChatMessage renders an assistant turn into a Chat
 // message with content, refusal, and tool calls. replay resolves each call's
-// namespace qualifier for THIS exchange (see namespaceReplayResolve).
+// namespace qualifier for THIS exchange (see namespaceReplayResolve), and
+// current reports whether the turn belongs to the current user turn. It returns
+// false when the turn held only replay records that were dropped: that is no turn
+// to send, and refusing it would end the conversation.
 func canonicalAssistantTurnToChatMessage(
 	turn CanonicalTurn,
 	turnPath string,
 	replay namespaceReplayResolve,
-) (ChatMessage, error) {
+	current bool,
+) (ChatMessage, bool, error) {
 	var blocks []ChatContentBlock
 	var toolCalls []ChatMessageToolCall
 	var refusal *string
@@ -407,7 +411,12 @@ func canonicalAssistantTurnToChatMessage(
 	var restoredDetails json.RawMessage
 	var restoredMessageExtra json.RawMessage
 	restoredCallExtra := make(map[GeminiSignatureKey]json.RawMessage)
+	// onlyDropped stays true while every part was a dropped replay record.
+	onlyDropped := len(turn.Parts) > 0
 	for i, part := range turn.Parts {
+		if _, record := part.(CanonicalReasoning); !record {
+			onlyDropped = false
+		}
 		switch value := part.(type) {
 		case CanonicalText:
 			if len(toolCalls) > 0 && value.Text != "" {
@@ -416,7 +425,7 @@ func canonicalAssistantTurnToChatMessage(
 					fmt.Sprintf("%s.parts[%d]", turnPath, i),
 					"text after a tool call is placed in the message's one content field, which precedes its tool calls",
 				); err != nil {
-					return ChatMessage{}, err
+					return ChatMessage{}, false, err
 				}
 			}
 			text := value.Text
@@ -441,10 +450,10 @@ func canonicalAssistantTurnToChatMessage(
 		case CanonicalReasoning:
 			if value.Kind == reasoningChatExtraContentSignature {
 				if replay.chatReplayMode != "google_extra_content" {
-					if err := replay.report.Lose(replay.policy, FeatureProviderReasoningText,
+					if err := replay.report.Lose(replay.policy, FeatureAuthenticatedThinking,
 						fmt.Sprintf("%s.parts[%d]", turnPath, i),
 						"the replayed thought signature is dropped because chat reasoning replay is off or in another mode"); err != nil {
-						return ChatMessage{}, err
+						return ChatMessage{}, false, err
 					}
 					continue
 				}
@@ -457,13 +466,13 @@ func canonicalAssistantTurnToChatMessage(
 					ArgsSHA256 string `json:"args_sha256"`
 				}
 				if err := json.Unmarshal(value.Data, &record); err != nil {
-					return ChatMessage{}, fmt.Errorf("%s.parts[%d]: %w", turnPath, i, errInvalidReasoning)
+					return ChatMessage{}, false, fmt.Errorf("%s.parts[%d]: %w", turnPath, i, errInvalidReasoning)
 				}
 				extra, err := json.Marshal(map[string]any{
 					"google": map[string]string{"thought_signature": record.Signature},
 				})
 				if err != nil {
-					return ChatMessage{}, err
+					return ChatMessage{}, false, err
 				}
 				if record.Level == "message" {
 					restoredMessageExtra = extra
@@ -479,10 +488,10 @@ func canonicalAssistantTurnToChatMessage(
 			}
 			if value.Kind == reasoningChatReasoningDetails {
 				if replay.chatReplayMode != "reasoning_details" {
-					if err := replay.report.Lose(replay.policy, FeatureProviderReasoningText,
+					if err := replay.report.Lose(replay.policy, FeatureAuthenticatedThinking,
 						fmt.Sprintf("%s.parts[%d]", turnPath, i),
 						"the replayed reasoning details are dropped because chat reasoning replay is off or in another mode"); err != nil {
-						return ChatMessage{}, err
+						return ChatMessage{}, false, err
 					}
 					continue
 				}
@@ -495,16 +504,16 @@ func canonicalAssistantTurnToChatMessage(
 					SourceField string `json:"source_field"`
 				}
 				if err := json.Unmarshal(value.Data, &record); err != nil {
-					return ChatMessage{}, fmt.Errorf("%s.parts[%d]: %w", turnPath, i, errInvalidReasoning)
+					return ChatMessage{}, false, fmt.Errorf("%s.parts[%d]: %w", turnPath, i, errInvalidReasoning)
 				}
 				// Reasoning and reasoning_content are one logical field in two
 				// spellings: the active mode names the outbound member.
 				if replay.chatReplayMode != "reasoning_content" && replay.chatReplayMode != "reasoning" {
-					err := replay.report.Lose(replay.policy, FeatureProviderReasoningText,
+					err := replay.report.Lose(replay.policy, FeatureAuthenticatedThinking,
 						fmt.Sprintf("%s.parts[%d]", turnPath, i),
 						"the replayed reasoning text is dropped because chat reasoning replay is off or in another mode")
 					if err != nil {
-						return ChatMessage{}, err
+						return ChatMessage{}, false, err
 					}
 					continue
 				}
@@ -518,11 +527,11 @@ func canonicalAssistantTurnToChatMessage(
 			}
 			if _, ok := restoredMessagePhase(value.Data); ok {
 				if err := loseRestoredMessagePhase(replay.policy, replay.report, fmt.Sprintf("%s.parts[%d]", turnPath, i)); err != nil {
-					return ChatMessage{}, err
+					return ChatMessage{}, false, err
 				}
 				continue
 			}
-			return ChatMessage{}, &UnrepresentableError{
+			return ChatMessage{}, false, &UnrepresentableError{
 				Protocol: "chat",
 				Path:     fmt.Sprintf("%s.parts[%d]", turnPath, i),
 				Detail:   "reasoning artifacts cannot be rendered to a chat target",
@@ -532,7 +541,7 @@ func canonicalAssistantTurnToChatMessage(
 			callID := value.CallID
 			name, err := replay.wireName(value, fmt.Sprintf("%s.parts[%d]", turnPath, i))
 			if err != nil {
-				return ChatMessage{}, err
+				return ChatMessage{}, false, err
 			}
 			arguments := string(value.Arguments)
 			if arguments == "" {
@@ -553,36 +562,12 @@ func canonicalAssistantTurnToChatMessage(
 			callIdentities[callID] = chatCallIdentity{namespace: value.Namespace, name: value.Name, args: value.Arguments, blockSignatureStore: value.BlockSignatureStore}
 
 		default:
-			return ChatMessage{}, fmt.Errorf(
+			return ChatMessage{}, false, fmt.Errorf(
 				"assistant message part %d: unknown canonical part %T",
 				i,
 				part,
 			)
 		}
-	}
-	content := ChatMessageContent{ContentBlocks: blocks}
-	// A turn whose every part was scrubbed (only marker-signature thinking can
-	// be) would become a bodiless assistant message: no content, no tool calls,
-	// no refusal. The upstream would have to interpret a turn carrying nothing,
-	// and the operator would see a message the client never wrote. Refuse it
-	// locally instead; the Messages decoder synthesizes an empty text part for
-	// exactly this shape, so a decoder-produced request never reaches here.
-	if len(blocks) == 0 && len(toolCalls) == 0 && refusal == nil &&
-		restoredReasoningContent == nil && restoredReasoning == nil && len(restoredDetails) == 0 &&
-		len(restoredMessageExtra) == 0 && len(restoredCallExtra) == 0 {
-		return ChatMessage{}, &UnrepresentableError{
-			Protocol: "chat",
-			Path:     turnPath,
-			Detail:   "the turn has no content that a chat assistant message can carry after scrubbing proxy-synthesized thinking",
-		}
-	}
-	message := ChatMessage{
-		Role: ChatMessageRoleAssistant,
-	}
-	// Content is omitted when the turn carries only tool calls or a refusal
-	// (the official Chat shape for tool-call messages).
-	if len(blocks) > 0 {
-		message.Content = &content
 	}
 	for i := range toolCalls {
 		call := &toolCalls[i]
@@ -605,8 +590,9 @@ func canonicalAssistantTurnToChatMessage(
 				break
 			}
 		}
-		// A missing Gemini-compat signature consults the store, then falls
-		// back to the documented placeholder.
+		// A missing Gemini-compat signature consults the store. Only the first
+		// call of a message is signed, and only the current turn's is
+		// validated, so no other call needs the documented placeholder.
 		signature := ""
 		if replay.signatureStore != nil && !identity.blockSignatureStore {
 			key := replay.signatureStore.Key(replay.signatureScope, *call.ID, identity.namespace, identity.name, identity.args)
@@ -615,25 +601,55 @@ func canonicalAssistantTurnToChatMessage(
 			}
 		}
 		if signature == "" {
+			if i > 0 || !current {
+				continue
+			}
 			signature = replay.signaturePlaceholder
 			if signature == "" {
 				signature = skipThoughtSignatureValidator
 			}
 			if err := replay.report.Lose(replay.policy, FeatureGeminiThoughtSignaturePlaceholder,
 				turnPath+".parts", "no stored thought signature for this call; the documented placeholder is sent"); err != nil {
-				return ChatMessage{}, err
+				return ChatMessage{}, false, err
 			}
 		}
 		extra, err := json.Marshal(map[string]any{"google": map[string]string{"thought_signature": signature}})
 		if err != nil {
-			return ChatMessage{}, err
+			return ChatMessage{}, false, err
 		}
 		call.ExtraContent = extra
 	}
 	if len(restoredCallExtra) > 0 {
 		if err := replay.report.loseWithCause(replay.policy, FeatureAuthenticatedThinking, turnPath+".parts", "a signed tool call is ambiguous or no longer matches its replayed identity", "anchor_mismatch"); err != nil {
-			return ChatMessage{}, err
+			return ChatMessage{}, false, err
 		}
+	}
+	content := ChatMessageContent{ContentBlocks: blocks}
+	// A turn whose every part was scrubbed (only marker-signature thinking can
+	// be) would become a bodiless assistant message: no content, no tool calls,
+	// no refusal. The upstream would have to interpret a turn carrying nothing,
+	// and the operator would see a message the client never wrote. Refuse it
+	// locally instead; the Messages decoder synthesizes an empty text part for
+	// exactly this shape, so a decoder-produced request never reaches here.
+	if len(blocks) == 0 && len(toolCalls) == 0 && refusal == nil &&
+		restoredReasoningContent == nil && restoredReasoning == nil && len(restoredDetails) == 0 &&
+		len(restoredMessageExtra) == 0 {
+		if onlyDropped {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, &UnrepresentableError{
+			Protocol: "chat",
+			Path:     turnPath,
+			Detail:   "the turn has no content that a chat assistant message can carry after scrubbing proxy-synthesized thinking",
+		}
+	}
+	message := ChatMessage{
+		Role: ChatMessageRoleAssistant,
+	}
+	// Content is omitted when the turn carries only tool calls or a refusal
+	// (the official Chat shape for tool-call messages).
+	if len(blocks) > 0 {
+		message.Content = &content
 	}
 	if len(toolCalls) > 0 || refusal != nil || restoredReasoningContent != nil ||
 		restoredReasoning != nil || len(restoredDetails) > 0 || len(restoredMessageExtra) > 0 {
@@ -646,5 +662,5 @@ func canonicalAssistantTurnToChatMessage(
 			ExtraContent:     restoredMessageExtra,
 		}
 	}
-	return message, nil
+	return message, true, nil
 }

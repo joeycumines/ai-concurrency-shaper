@@ -144,7 +144,6 @@ type chatUsageShadow struct {
 // reasoning dropped when the policy allows losing provider_reasoning_text, or
 // an UnsupportedFeatureError otherwise — never a silent drop (stream
 // disposition parity).
-// DecodeChatResponseWithPolicy converts a chat reply.
 func DecodeChatResponseWithPolicy(
 	body []byte,
 	capabilities ChatCapabilities,

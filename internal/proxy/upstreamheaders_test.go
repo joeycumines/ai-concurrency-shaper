@@ -11,10 +11,11 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/route"
 )
 
-// TestProxyStripsProxyOwnedUpstreamHeaders proves the sticky routing token the
-// subscription transport owns never reaches a client, while unrelated upstream
-// headers still pass through.
-func TestProxyStripsProxyOwnedUpstreamHeaders(t *testing.T) {
+// TestProxyPassesUpstreamHeadersThrough proves a passthrough route is
+// transparent to upstream response headers: the sticky routing token belongs
+// to the subscription transport's transcoded exchanges, so on every other path
+// the upstream's own headers reach the client unchanged.
+func TestProxyPassesUpstreamHeadersThrough(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Codex-Turn-State", "opaque-routing-token")
 		w.Header().Set("X-Codex-Plan-Type", "plus")
@@ -44,8 +45,8 @@ func TestProxyStripsProxyOwnedUpstreamHeaders(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}
-	if got := rec.Header().Get("X-Codex-Turn-State"); got != "" {
-		t.Errorf("X-Codex-Turn-State reached the client: %q", got)
+	if got := rec.Header().Get("X-Codex-Turn-State"); got != "opaque-routing-token" {
+		t.Errorf("X-Codex-Turn-State = %q, want the upstream's own value", got)
 	}
 	if got := rec.Header().Get("X-Codex-Plan-Type"); got != "plus" {
 		t.Errorf("unrelated upstream header was dropped: %q", got)

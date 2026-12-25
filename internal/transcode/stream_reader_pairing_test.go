@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -32,8 +33,9 @@ func TestSSEReaderPairsEveryFollowingSibling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := first.PairedItemIDs; len(got) != 2 || got[0] != "fc_A" || got[1] != "fc_B" {
-		t.Fatalf("paired ids = %v, want [fc_A fc_B]", got)
+	want := []pairedItemID{{Type: "function_call", ID: "fc_A"}, {Type: "function_call", ID: "fc_B"}}
+	if got := first.PairedItemIDs; !slices.Equal(got, want) {
+		t.Fatalf("paired ids = %v, want %v", got, want)
 	}
 	var order []string
 	for {

@@ -206,7 +206,7 @@ type Step struct {
 	Type      string
 	Content   []Content       // user_input, model_output
 	Error     Raw             // model_output
-	Signature string          // thought
+	Signature string          // thought, function_call, function_result
 	Summary   []Content       // thought
 	ID        string          // function_call
 	Name      string          // function_call, function_result
@@ -215,7 +215,7 @@ type Step struct {
 	Result    json.RawMessage // function_result
 	IsError   bool            // function_result
 	// Raw is the step's original JSON, so a built-in provider step can be
-	// sealed whole and re-inserted unchanged. It is never rendered directly.
+	// sealed whole and re-inserted unchanged. Only a provider step renders it.
 	Raw json.RawMessage
 }
 
@@ -315,19 +315,7 @@ func (s *Step) UnmarshalJSON(data []byte) error {
 		if !providerSteps[kind] {
 			return fmt.Errorf("step type %q is unknown", kind)
 		}
-		// Built-in steps vary by provider: decode the shared identity members
-		// tolerantly and keep every unknown member in Raw.
-		var probe struct {
-			Signature *string `json:"signature"`
-			ID        string  `json:"id"`
-			CallID    string  `json:"call_id"`
-		}
-		if err := wire.DecodeTolerant(data, &probe); err == nil {
-			if probe.Signature != nil {
-				s.Signature = *probe.Signature
-			}
-			s.ID, s.CallID = probe.ID, probe.CallID
-		}
+		// Built-in steps vary by provider, so Raw alone holds their members.
 	}
 	return nil
 }

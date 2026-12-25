@@ -46,7 +46,7 @@ type dispatcherTarget struct {
 	dialect transcode.NativeProtocol
 	// reasoningGroup is the mapping-level target-compatibility group.
 	reasoningGroup string
-	// ForwardsInbound marks a mapping that authenticates the target request
+	// forwardsInbound marks a mapping that authenticates the target request
 	// with the client's own credential.
 	forwardsInbound bool
 	// chat marks the chat-completions target, the dispatcher's fallback

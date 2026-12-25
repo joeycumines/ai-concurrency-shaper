@@ -54,10 +54,9 @@ type ResponsesEnvelopeTextFormat = openairesponses.TextFormat
 type ResponseEnvelope = openairesponses.Response
 
 // ResponsesRequestEcho captures request-derived state required to
-// reconstruct the client Responses response envelope. A stateless
-// A conversion of the body alone cannot faithfully construct a Responses response;
-// the exchange context carries the original request so the envelope can be
-// rebuilt.
+// reconstruct the client Responses response envelope. A conversion of the body
+// alone cannot faithfully construct a Responses response; the exchange context
+// carries the original request so the envelope can be rebuilt.
 //
 // The effective values (ParallelToolCalls, Temperature, ToolChoice, TopP)
 // carry the pinned API defaults applied during request decoding, so the

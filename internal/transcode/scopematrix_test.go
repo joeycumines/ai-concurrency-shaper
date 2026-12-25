@@ -92,10 +92,10 @@ func TestContinuityScopeIsolatesTenants(t *testing.T) {
 	bobKey := handler.continuityMappingKey("jwt:iss\x00bob", handler.accountDomain, nil)
 	turns := []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "secret"}}}}
 	store.Record(context.Background(), nil, aliceKey, "resp_1", turns, 0, false)
-	if _, _, ok := store.Resolve(context.Background(), nil, bobKey, "resp_1"); ok {
+	if _, _, ok, _ := store.Resolve(context.Background(), nil, bobKey, "resp_1"); ok {
 		t.Fatal("tenant B resolved tenant A's response id")
 	}
-	if resolved, _, ok := store.Resolve(context.Background(), nil, aliceKey, "resp_1"); !ok || len(resolved) != 1 {
+	if resolved, _, ok, _ := store.Resolve(context.Background(), nil, aliceKey, "resp_1"); !ok || len(resolved) != 1 {
 		t.Fatal("the same principal could not resolve its own response id")
 	}
 }

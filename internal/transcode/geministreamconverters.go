@@ -76,13 +76,13 @@ func (c *geminiToResponsesConverter) events(frame SSEEvent) ([]ResponsesSSEEvent
 		// terminal; before it, the stream is truncated. Deliberately not
 		// errStreamTruncated: the sentinel is a protocol violation
 		// (upstream-wire class), not an EOF truncation.
-		if !c.state.sawTerm {
+		if !c.state.sawTerm || c.state.continuation.hopUnanswered() {
 			return nil, upstreamWireError(
 				UpstreamGemini, http.StatusOK,
 				errors.New("gemini stream [DONE] before a terminal condition"),
 			)
 		}
-		if c.state.continuation.hopPending() {
+		if c.state.continuation.endHop() {
 			return nil, nil
 		}
 		if geminiContinuationReason(c.state.finishReason) && (c.state.continuation == nil || c.state.continuation.offered == "") {
@@ -230,7 +230,7 @@ func (c *geminiToAnthropicConverter) convertFrame(frame SSEEvent) (convertedBatc
 				errors.New("gemini stream [DONE] before a terminal condition"),
 			)
 		}
-		if c.gemini.continuation.hopPending() {
+		if c.gemini.continuation.endHop() {
 			return convertedBatch{}, nil
 		}
 		if geminiContinuationReason(c.gemini.finishReason) && (c.gemini.continuation == nil || c.gemini.continuation.offered == "") {

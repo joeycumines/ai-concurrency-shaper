@@ -7,8 +7,8 @@ import (
 // recordCandidateMetadata records the per-chunk candidate metadata losses once
 // per stream.
 func (s *geminiResponsesStreamState) recordCandidateMetadata(candidate *geminigeneratecontent.Candidate) error {
-	// A trailing chunk carrying a continuation token is still unrepresentable;
-	// the non-trailing path already rejected it before committing output.
+	// The continuation handle takes the token on any chunk, trailing or not, and
+	// refuses it when neither the client nor another hop can carry it.
 	if candidate.ContinuationToken != nil && *candidate.ContinuationToken != "" {
 		if err := s.continuation.offer(*candidate.ContinuationToken); err != nil {
 			return err

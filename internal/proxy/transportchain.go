@@ -198,14 +198,6 @@ func detectRetryTransportDepth(transport http.RoundTripper, depth int) retryTran
 	return out
 }
 
-// stripProxyOwnedUpstreamHeaders removes headers the proxy owns from the
-// downstream response. x-codex-turn-state is the sticky routing token the
-// subscription transport captures and replays itself; forwarding it would leak
-// internal routing state and spend the client's header budget.
-func stripProxyOwnedUpstreamHeaders(res *http.Response) {
-	res.Header.Del("X-Codex-Turn-State")
-}
-
 func validateRetryTransportBreaker(transport http.RoundTripper, breaker *circuitbreaker.Breaker, maxRetries int) error {
 	retryInfo := detectRetryTransport(transport)
 	if !retryInfo.found || retryInfo.breaker == nil {

@@ -75,6 +75,50 @@ func (r *registrar) durationVar(p *time.Duration, name string, value time.Durati
 	r.meta[name] = flagMeta{scope: r.scope}
 }
 
+// optionalDurationVar registers a duration flag that keeps "unset" distinct
+// from every explicit value, zero included. value is the documented default;
+// whoever reads the setting applies it.
+func (r *registrar) optionalDurationVar(p *optionalDuration, name string, value time.Duration, usage string) {
+	r.fs.Var(&optionalDurationFlag{setting: p, fallback: value}, name, usage)
+	r.meta[name] = flagMeta{scope: r.scope}
+}
+
+// optionalDuration is a duration setting that remembers whether it was set.
+type optionalDuration struct {
+	value time.Duration
+	set   bool
+}
+
+// or returns the set value, or fallback when unset.
+func (d optionalDuration) or(fallback time.Duration) time.Duration {
+	if d.set {
+		return d.value
+	}
+	return fallback
+}
+
+// optionalDurationFlag implements flag.Value for optionalDuration.
+type optionalDurationFlag struct {
+	setting  *optionalDuration
+	fallback time.Duration
+}
+
+func (f *optionalDurationFlag) String() string {
+	if f == nil || f.setting == nil {
+		return ""
+	}
+	return f.setting.or(f.fallback).String()
+}
+
+func (f *optionalDurationFlag) Set(raw string) error {
+	value, err := time.ParseDuration(raw)
+	if err != nil {
+		return err
+	}
+	*f.setting = optionalDuration{value: value, set: true}
+	return nil
+}
+
 // stringListVar registers a repeatable string flag (flag.Var), the same shape as
 // the legacy -limit handling in main.go.
 func (r *registrar) stringListVar(p *[]string, name string, usage string) {
@@ -127,14 +171,13 @@ const (
 	defaultAuthSourceTimeout      = 60 * time.Second
 	defaultTranscodeMaxRequestMB  = 10
 	defaultTranscodeMaxResponseMB = 10
+	defaultPrincipalJWKSRefresh   = 15 * time.Minute
+	defaultPrincipalClockSkew     = 30 * time.Second
 )
 
 // transcodeEnvelopeKeyUsage documents the dual-scope envelope key flag. The
 // same text is registered at server and provider scope so usage never drifts.
 const transcodeEnvelopeKeyUsage = "repeatable reasoning-envelope key source (env:VAR | file:PATH | init-file:PATH | exec:[JSON argv] | none): carries opaque upstream reasoning through clients in authenticated, encrypted envelopes; the first seals, every one verifies; init-file creates one key atomically (hard link when available, else a locked rename); none disables; default: a server-scoped ephemeral process key (server scope, overridable per provider)"
-
-// registerServerFlags registers the server/global-section flags (legacy
-// -bind/-tui/-version) bounded to s.
 
 // principalFlagUsages is the single usage text per principal flag, shared by
 // the server and provider registrations.
@@ -142,14 +185,14 @@ var principalFlagUsages = map[string]string{
 	"transcode-principal-mode":          "caller identity before admission: auto | jwt | trusted-header | mtls (auto derives from the inbound credential or the shared route principal)",
 	"transcode-principal-jwks":          "JWKS source for jwt mode: file:PATH | env:VAR | exec:[\"/abs/cmd\",\"arg\"] | https://...",
 	"transcode-principal-jwks-ca":       "CA bundle for an https JWKS source: file:PATH | base64:VALUE (default: system roots)",
-	"transcode-principal-jwks-refresh":  "how often an https JWKS source is refreshed (default 15m)",
+	"transcode-principal-jwks-refresh":  "how often an https JWKS source is refreshed",
 	"transcode-principal-jwt-header":    "header carrying the JWT (default Authorization, which requires a Bearer scheme)",
 	"transcode-principal-issuer":        "exact required JWT issuer (iss)",
 	"transcode-principal-audience":      "required JWT audience; repeatable, matching aud as a string or array element",
 	"transcode-principal-claim":         "JWT claim carrying the principal (default sub)",
 	"transcode-principal-grant-claim":   "JWT claim folded into the principal so grant revocation cannot reuse replay authority; repeatable (e.g. tid, scp, roles)",
 	"transcode-principal-typ":           "optional required JWT typ, with an application/ prefix accepted",
-	"transcode-principal-clock-skew":    "allowed clock skew for exp/nbf (default 30s)",
+	"transcode-principal-clock-skew":    "allowed clock skew for exp/nbf; 0 allows none",
 	"transcode-principal-header":        "trusted-header mode: header carrying the principal (deleted before admission)",
 	"transcode-principal-trusted-proxy": "trusted-header mode: peer CIDR allowed to set the principal header; repeatable",
 	"transcode-principal-mtls-source":   "mtls mode identity source: spiffe | san-uri | san-dns | san-email | cn | fingerprint (default spiffe)",
@@ -181,7 +224,7 @@ func (r *registrar) registerPrincipalFlags(settings *principalSettings, server b
 		r.stringVar(&settings.JWKSCA, "transcode-principal-jwks-ca", "", principalFlagUsages["transcode-principal-jwks-ca"])
 	})
 	register("transcode-principal-jwks-refresh", func() {
-		r.durationVar(&settings.JWKSRefresh, "transcode-principal-jwks-refresh", 0, principalFlagUsages["transcode-principal-jwks-refresh"])
+		r.optionalDurationVar(&settings.JWKSRefresh, "transcode-principal-jwks-refresh", defaultPrincipalJWKSRefresh, principalFlagUsages["transcode-principal-jwks-refresh"])
 	})
 	register("transcode-principal-jwt-header", func() {
 		r.stringVar(&settings.JWTHeader, "transcode-principal-jwt-header", "", principalFlagUsages["transcode-principal-jwt-header"])
@@ -202,7 +245,7 @@ func (r *registrar) registerPrincipalFlags(settings *principalSettings, server b
 		r.stringVar(&settings.Typ, "transcode-principal-typ", "", principalFlagUsages["transcode-principal-typ"])
 	})
 	register("transcode-principal-clock-skew", func() {
-		r.durationVar(&settings.ClockSkew, "transcode-principal-clock-skew", 0, principalFlagUsages["transcode-principal-clock-skew"])
+		r.optionalDurationVar(&settings.ClockSkew, "transcode-principal-clock-skew", defaultPrincipalClockSkew, principalFlagUsages["transcode-principal-clock-skew"])
 	})
 	register("transcode-principal-header", func() {
 		r.stringVar(&settings.Header, "transcode-principal-header", "", principalFlagUsages["transcode-principal-header"])
@@ -309,6 +352,8 @@ func (r *registrar) registerEnvelopeFlags(settings *envelopeSettings, server boo
 	})
 }
 
+// registerServerFlags registers the server/global-section flags (legacy
+// -bind/-tui/-version) bounded to s.
 func registerServerFlags(r *registrar, s *Server) {
 	r.scope = scopeServer
 	r.stringVar(&s.Bind, "bind", defaultBind, "listen address")
@@ -325,7 +370,7 @@ func registerServerFlags(r *registrar, s *Server) {
 	r.registerPrincipalFlags(&s.Principal, true)
 	r.registerEnvelopeFlags(&s.Envelope, true)
 	r.durationVar(&s.TranscodeEnvelopeKeyExecTimeout, "transcode-envelope-key-exec-timeout", 0, "timeout for an exec: -transcode-envelope-key helper (default 30s)")
-	r.durationVar(&s.TranscodeEnvelopeKeyReloadInterval, "transcode-envelope-key-reload-interval", 0, "reload the envelope keyring at this interval (0 disables; SIGHUP always reloads on Unix)")
+	r.durationVar(&s.TranscodeEnvelopeKeyReloadInterval, "transcode-envelope-key-reload-interval", 0, "reload the envelope keyring at this interval (0 disables; on Unix, SIGHUP also reloads file:, init-file: and exec: keys unless -tui is set)")
 	r.meta["transcode-envelope-key"] = flagMeta{scope: scopeServer, dual: true}
 
 	// Embedded RC server (server scope).

@@ -447,9 +447,7 @@ func (m Model) dashboardLines() []string {
 		for _, key := range keys {
 			parts = append(parts, key.Op+" "+key.Outcome+": "+formatCount(m.snap.EnvelopeOperations[key]))
 		}
-		for _, row := range packParts([]string{"Envelopes: " + strings.Join(parts, ", ")}, max(m.viewportWidth()-2, 0), "  \u2502  ") {
-			lines = append(lines, "  "+row)
-		}
+		lines = append(lines, m.labelledRows("Envelopes", parts)...)
 	}
 	if len(m.snap.EnvelopeRejections) > 0 {
 		reasons := make([]string, 0, len(m.snap.EnvelopeRejections))
@@ -461,30 +459,47 @@ func (m Model) dashboardLines() []string {
 		for _, reason := range reasons {
 			parts = append(parts, reason+": "+formatCount(m.snap.EnvelopeRejections[reason]))
 		}
-		for _, row := range packParts([]string{"Rejections: " + strings.Join(parts, ", ")}, max(m.viewportWidth()-2, 0), "  \u2502  ") {
-			lines = append(lines, "  "+row)
-		}
+		lines = append(lines, m.labelledRows("Rejections", parts)...)
 	}
-	if quota := m.snap.SubscriptionQuota; quota.Plan != "" || quota.Primary.Known || quota.Secondary.Known || quota.Credits.Known {
-		parts := make([]string, 0, 4)
-		if quota.Plan != "" {
-			parts = append(parts, "plan "+quota.Plan)
-		}
-		if quota.Primary.Known {
-			parts = append(parts, fmt.Sprintf("primary %.1f%%", quota.Primary.UsedPercent))
-		}
-		if quota.Secondary.Known {
-			parts = append(parts, fmt.Sprintf("secondary %.1f%%", quota.Secondary.UsedPercent))
-		}
-		if quota.Credits.Known {
-			parts = append(parts, fmt.Sprintf("credits %.2f", quota.Credits.Balance))
-		}
-		for _, row := range packParts([]string{"Subscription: " + strings.Join(parts, " ")}, max(m.viewportWidth()-2, 0), "  \u2502  ") {
-			lines = append(lines, "  "+row)
-		}
-	}
+	lines = append(lines, m.labelledRows("Subscription", subscriptionParts(m.snap.SubscriptionQuota))...)
 
 	return lines
+}
+
+// labelledRows renders one labelled, comma-separated list wrapped between its
+// parts to the viewport width. An empty list renders nothing.
+func (m Model) labelledRows(label string, parts []string) []string {
+	if len(parts) == 0 {
+		return nil
+	}
+	labelled := append([]string{label + ": " + parts[0]}, parts[1:]...)
+	rows := packParts(labelled, max(m.viewportWidth()-2, 0), ", ")
+	for i := range rows {
+		rows[i] = "  " + rows[i]
+	}
+	return rows
+}
+
+// subscriptionParts lists the quota facts a subscription upstream actually
+// reported.
+func subscriptionParts(quota metrics.SubscriptionQuota) []string {
+	var parts []string
+	if quota.Plan != "" {
+		parts = append(parts, "plan "+quota.Plan)
+	}
+	if quota.Primary.Known {
+		parts = append(parts, fmt.Sprintf("primary %.1f%%", quota.Primary.UsedPercent))
+	}
+	if quota.Secondary.Known {
+		parts = append(parts, fmt.Sprintf("secondary %.1f%%", quota.Secondary.UsedPercent))
+	}
+	switch credits := quota.Credits; {
+	case credits.Unlimited:
+		parts = append(parts, "credits unlimited")
+	case credits.BalanceKnown:
+		parts = append(parts, fmt.Sprintf("credits %.2f", credits.Balance))
+	}
+	return parts
 }
 
 // mapTotal sums one counter map keyed by any label type.

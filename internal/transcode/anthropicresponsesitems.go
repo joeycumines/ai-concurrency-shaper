@@ -326,6 +326,9 @@ func (s *anthropicResponsesStreamState) outputItemDone(
 				return nil, err
 			}
 			if token, ok := s.ctx.sealReasoning(reasoningResponsesMessagePhase, artifact); ok {
+				// The phase crossed: the terminal envelope repeats the
+				// message and must not charge it as lost.
+				s.phaseGated[item.ID] = struct{}{}
 				s.doneItems[item.ID] = struct{}{}
 				return s.sealedThinkingBlock(token)
 			}

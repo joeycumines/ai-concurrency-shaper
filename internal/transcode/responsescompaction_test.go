@@ -6,6 +6,10 @@ package transcode
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -341,5 +345,212 @@ func TestMessagePhaseRecordIsConsumedOffResponses(t *testing.T) {
 	}
 	if !recorded {
 		t.Fatalf("no output_phase loss recorded: %+v", report.Losses)
+	}
+}
+
+// TestMessagePhaseRestoresInEveryResponse proves a sealed phase, whose ordinal
+// counts messages within one response, returns to its message in every response
+// of the conversation, not only the first.
+func TestMessagePhaseRestoresInEveryResponse(t *testing.T) {
+	phase := func(ordinal, value string) CanonicalReasoning {
+		return CanonicalReasoning{Kind: reasoningResponsesMessagePhase, Data: []byte(`{"ordinal":` + ordinal + `,"phase":"` + value + `"}`)}
+	}
+	user := CanonicalTurn{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "go"}}}
+	request := CanonicalRequest{Turns: []CanonicalTurn{
+		user,
+		{Role: CanonicalAssistant, Parts: []CanonicalPart{CanonicalText{Text: "one"}, phase("0", "final_answer")}},
+		user,
+		{Role: CanonicalAssistant, Parts: []CanonicalPart{
+			CanonicalText{Text: "two"}, phase("0", "commentary"),
+			CanonicalText{Text: "three"}, phase("1", "final_answer"),
+		}},
+		user,
+	}}
+	// The strict policy refuses any phase the renderer could not place.
+	rendered, _, err := RenderResponsesRequest(request, testExchangeContext())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Input []struct {
+			Role  string `json:"role"`
+			Phase string `json:"phase"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(rendered, &body); err != nil {
+		t.Fatal(err)
+	}
+	var phases []string
+	for _, item := range body.Input {
+		if item.Role == "assistant" {
+			phases = append(phases, item.Phase)
+		}
+	}
+	if want := []string{"final_answer", "commentary", "final_answer"}; !slices.Equal(phases, want) {
+		t.Fatalf("phases = %q, want %q: %s", phases, want, rendered)
+	}
+}
+
+// TestSealedMessagePhaseIsNotALoss proves an exchange that carries the phase in
+// a sealed carrier is served under a policy that denies the phase loss, both as
+// one JSON reply and as a stream whose terminal repeats the message.
+func TestSealedMessagePhaseIsNotALoss(t *testing.T) {
+	policy := allLossesPolicy()
+	delete(policy.Allowed, FeatureOutputPhase)
+	context := testExchangeContext()
+	context.LossPolicy = policy
+	context.ReasoningCodec = mustEphemeralCodec(t)
+
+	t.Run("batch", func(t *testing.T) {
+		response, err := DecodeResponsesResponse([]byte(strings.Replace(responsesCompactionBody(),
+			`{"id":"cmp_1","type":"compaction","encrypted_content":"opaque-compaction"}`,
+			`{"id":"msg_1","type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"hi","annotations":[]}]}`, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report ConversionReport
+		if response.Items, err = sealMessagePhases(response.Items, context, &report); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := RenderMessagesResponse(response, context); err != nil {
+			t.Fatalf("a carried phase was refused as a loss: %v", err)
+		}
+	})
+
+	t.Run("stream", func(t *testing.T) {
+		message := `{"id":"msg_1","type":"message","role":"assistant","status":"completed","phase":"final_answer","content":[]}`
+		envelope := func(status, output string) string {
+			return `{"id":"resp_1","object":"response","created_at":1,"status":"` + status + `","model":"m","output":[` + output + `],` +
+				`"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2,"input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}}`
+		}
+		var body strings.Builder
+		for _, data := range []string{
+			`{"type":"response.created","sequence_number":0,"response":` + envelope("in_progress", "") + `}`,
+			`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":` + message + `}`,
+			`{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":` + message + `}`,
+			`{"type":"response.completed","sequence_number":3,"response":` + envelope("completed", message) + `}`,
+		} {
+			body.WriteString("data: " + data + "\n\n")
+		}
+		mapping := messagesMapping(t, UpstreamResponses)
+		mapping.ModelMap = ModelMap{AllowIdentity: true}
+		mapping.LossPolicy = policy
+		mapping.ReasoningCodec = context.ReasoningCodec
+		handler := NewTranscodeHandler(HandlerConfig{
+			Mapping:  mapping,
+			Upstream: mustParseURL(t, "https://upstream.example"),
+		}, func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body.String()))}, nil
+		}, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages",
+			strings.NewReader(`{"model":"m","stream":true,"max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`)))
+		got := rec.Body.String()
+		if !strings.Contains(got, "signature_delta") || !strings.Contains(got, "message_stop") || strings.Contains(got, "event: error") {
+			t.Fatalf("stream = %s, want the sealed carrier and a success terminal", got)
+		}
+	})
+}
+
+// TestPairedItemIDsKeepTheirItemType proves a restored sibling id is applied
+// only to an item of the type it named: when the client dropped that item, the
+// group is undone observably instead of giving a call the message's id.
+func TestPairedItemIDsKeepTheirItemType(t *testing.T) {
+	call := CanonicalFunctionCall{CallID: "call_1", Name: "f", Arguments: json.RawMessage(`{}`)}
+	compaction := CanonicalReasoning{Kind: reasoningResponsesCompaction, Data: []byte(`{"id":"cmp_1","type":"compaction","encrypted_content":"c"}`)}
+	for _, tc := range []struct {
+		name   string
+		paired []pairedItemID
+		parts  []CanonicalPart
+		want   []string
+		lost   bool
+	}{
+		{"message and call replayed", []pairedItemID{{"message", "id_a"}, {"function_call", "id_b"}},
+			[]CanonicalPart{CanonicalText{Text: "x"}, call}, []string{"rs_1", "id_a", "id_b"}, false},
+		{"message dropped by the client", []pairedItemID{{"message", "id_a"}}, []CanonicalPart{call}, []string{"", ""}, true},
+		{"compaction keeps its own id", []pairedItemID{{"compaction", "cmp_1"}, {"function_call", "id_b"}},
+			[]CanonicalPart{compaction, call}, []string{"rs_1", "cmp_1", "id_b"}, false},
+		{"anchor without types", []pairedItemID{{"", "id_b"}}, []CanonicalPart{call}, []string{"", ""}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			context := testExchangeContext()
+			context.LossPolicy = allLossesPolicy()
+			context.ReasoningCodec = mustEphemeralCodec(t)
+			token, ok := context.sealReasoningPaired(reasoningResponsesItem,
+				[]byte(`{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"enc"}`), tc.paired)
+			if !ok {
+				t.Fatal("the reasoning item was not sealed")
+			}
+			family, data, err := openArtifact(t, context.ReasoningCodec, ExchangeScope{}, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rendered, report, err := RenderResponsesRequest(CanonicalRequest{Turns: []CanonicalTurn{{
+				Role:  CanonicalAssistant,
+				Parts: append([]CanonicalPart{CanonicalReasoning{Kind: family, Data: data}}, tc.parts...),
+			}}}, context)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body struct {
+				Input []struct {
+					ID string `json:"id"`
+				} `json:"input"`
+			}
+			if err := json.Unmarshal(rendered, &body); err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, item := range body.Input {
+				ids = append(ids, item.ID)
+			}
+			if !slices.Equal(ids, tc.want) {
+				t.Errorf("ids = %q, want %q: %s", ids, tc.want, rendered)
+			}
+			if got := reportHasAt(report, FeatureAuthenticatedThinking, "input[]"); got != tc.lost {
+				t.Errorf("pairing loss recorded = %v, want %v: %+v", got, tc.lost, report.Losses)
+			}
+		})
+	}
+}
+
+// TestGeminiTargetRecordsEveryInputPhase proves a phase on an instruction turn
+// is as observable as one on a dialog turn.
+func TestGeminiTargetRecordsEveryInputPhase(t *testing.T) {
+	for _, role := range []string{"system", "developer", "user"} {
+		t.Run(role, func(t *testing.T) {
+			policy := allLossesPolicy()
+			result, _, err := DecodeResponsesRequest([]byte(`{"model":"m","input":[`+
+				`{"role":"`+role+`","phase":"commentary","content":"first"},{"role":"user","content":"hi"}]}`), policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			context := testExchangeContext()
+			context.LossPolicy = policy
+			context.UpstreamModel = "g"
+			_, report, err := RenderGeminiRequest(result.Request, context)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reportHasFeature(report, FeatureOutputPhase) {
+				t.Fatalf("the phase was dropped without a record: %+v", report.Losses)
+			}
+		})
+	}
+}
+
+// TestResponseFailedErrorBody proves a response.failed event answered as an
+// HTTP error body yields the upstream's own code and message, not the document.
+func TestResponseFailedErrorBody(t *testing.T) {
+	body := `{"type":"response.failed","response":{"id":"r","status":"failed","instructions":"private",` +
+		`"error":{"code":"rate_limit_exceeded","message":"try again in 11s"}}}`
+	got, err := ReadCanonicalUpstreamError(&http.Response{
+		StatusCode: http.StatusBadGateway, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)),
+	}, UpstreamResponses, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != http.StatusBadGateway || got.Code != "rate_limit_exceeded" || got.Message != "try again in 11s" {
+		t.Fatalf("error = %+v, want the nested code and message", got)
 	}
 }

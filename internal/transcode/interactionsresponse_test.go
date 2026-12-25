@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -214,5 +215,58 @@ func TestInteractionsContinuationCarried(t *testing.T) {
 		`"steps":[{"type":"model_output","content":[{"type":"text","text":"x"}]}],"usage":{"total_tokens":0}}`
 	if response, _, err := decodeInteractionsResponse([]byte(tooMany), testExchangeContext()); err != nil || response.Status != CanonicalResponseIncomplete {
 		t.Fatalf("too_many_tool_calls = %q, %v; want incomplete", response.Status, err)
+	}
+}
+
+// TestInteractionsSignedResultStepIsSealedOnce proves a signed function_result
+// step is sealed whole once rather than twice (a bare signature artifact plus
+// the whole-step artifact), matching the streamed decode; a signed call step
+// still carries its signature as its own artifact.
+func TestInteractionsSignedResultStepIsSealedOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		step      string
+		reasoning int
+		calls     int
+	}{
+		"result":   {`{"type":"function_result","call_id":"c1","name":"f","result":"ok","signature":"SIG"}`, 1, 0},
+		"provider": {`{"type":"google_search_call","id":"gs1","query":"x","signature":"SIG"}`, 1, 0},
+		"call":     {`{"type":"function_call","id":"c1","name":"f","arguments":{},"signature":"SIG"}`, 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"id":"int_1","model":"m","status":"completed","steps":[` + tc.step + `],"usage":{"total_tokens":0}}`
+			codec := testReasoningCodec(t, "key")
+			context := testExchangeContext()
+			context.ReasoningCodec = codec
+			context.LossPolicy = allLossesPolicy()
+			response, _, err := decodeInteractionsResponse([]byte(body), context)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			reasoning, calls := 0, 0
+			for _, item := range response.Items {
+				switch value := item.(type) {
+				case *CanonicalReasoningItem:
+					reasoning++
+					var sealed struct {
+						EncryptedContent string `json:"encrypted_content"`
+					}
+					if err := json.Unmarshal(value.Raw, &sealed); err != nil {
+						t.Fatalf("sealed reasoning item: %v", err)
+					}
+					_, data, err := openArtifact(t, codec, context.reasoningScope(), sealed.EncryptedContent)
+					if err != nil {
+						t.Fatalf("open sealed reasoning: %v", err)
+					}
+					if !strings.Contains(string(data), `"signature":"SIG"`) {
+						t.Fatalf("sealed artifact lost the signature: %s", data)
+					}
+				case *CanonicalFunctionCallItem:
+					calls++
+				}
+			}
+			if reasoning != tc.reasoning || calls != tc.calls {
+				t.Fatalf("got %d reasoning and %d call items, want %d and %d: %+v", reasoning, calls, tc.reasoning, tc.calls, response.Items)
+			}
+		})
 	}
 }

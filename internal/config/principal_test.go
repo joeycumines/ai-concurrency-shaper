@@ -16,6 +16,7 @@
 package config
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -33,6 +34,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -598,7 +600,10 @@ func TestPrincipalRejectsSettingsWithoutSuitableMode(t *testing.T) {
 		{"-transcode-principal-jwks", "file:missing"},
 		{"-transcode-principal-jwt-header", "X-Token"},
 		{"-transcode-principal-clock-skew", "-1s"},
+		{"-transcode-principal-clock-skew", "0"},
+		{"-transcode-principal-clock-skew", "30s"},
 		{"-transcode-principal-jwks-refresh", "-1s"},
+		{"-transcode-principal-jwks-refresh", "15m"},
 		{"-transcode-principal-header", "X-User"},
 		{"-transcode-principal-mtls-source", "cn"},
 	} {
@@ -612,6 +617,68 @@ func TestPrincipalRejectsSettingsWithoutSuitableMode(t *testing.T) {
 				t.Fatalf("expected principal configuration error, got %v", err)
 			}
 		})
+	}
+}
+
+// TestPrincipalClockSkewFlag proves the documented 30s leeway applies when the
+// flag is unset, and that an explicit zero, in either scope, allows none.
+func TestPrincipalClockSkewFlag(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks := writeJWKSFile(t, jwksDocument(t, rsaJWK(t, &rsaKey.PublicKey, "rsa-1")))
+	claims := validClaims()
+	claims["exp"] = testClock.Add(-10 * time.Second).Unix()
+	token := signJWT(t, "RS256", rsaKey, map[string]any{"alg": "RS256", "kid": "rsa-1"}, claims)
+	for _, tc := range []struct {
+		name             string
+		server, provider []string
+		accepted         bool
+	}{
+		{name: "default", accepted: true},
+		{name: "server zero", server: []string{"-transcode-principal-clock-skew", "0"}},
+		{name: "provider zero", server: []string{"-transcode-principal-clock-skew", "1m"}, provider: []string{"-transcode-principal-clock-skew", "0"}},
+		{name: "inherited", server: []string{"-transcode-principal-clock-skew", "1m"}, accepted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{
+				"-transcode-principal-mode", "jwt", "-transcode-principal-jwks", jwks,
+				"-transcode-principal-issuer", "https://issuer.example", "-transcode-principal-audience", "shaper",
+			}, tc.server...)
+			args = append(args, "--provider=a", "-upstream", "https://a.example.com", "-transcode-responses-messages")
+			cfg, err := Parse(append(args, tc.provider...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cfg.Close()
+			if err := cfg.ResolveAndValidate(); err != nil {
+				t.Fatal(err)
+			}
+			resolver := cfg.Providers[0].PrincipalResolver().(*jwtPrincipalResolver)
+			resolver.now = func() time.Time { return testClock }
+			if _, err := resolveHeader(t, resolver, token); (err == nil) != tc.accepted {
+				t.Fatalf("token expired 10s ago: error = %v, want accepted %v", err, tc.accepted)
+			}
+		})
+	}
+}
+
+// TestPrincipalJWKSRefreshMustBePositive proves an explicit zero interval is
+// refused instead of silently becoming the default.
+func TestPrincipalJWKSRefreshMustBePositive(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-upstream", "https://api.example.com", "-transcode-responses-messages",
+		"-transcode-principal-mode", "jwt", "-transcode-principal-jwks", "https://issuer.example/jwks",
+		"-transcode-principal-issuer", "https://issuer.example", "-transcode-principal-audience", "shaper",
+		"-transcode-principal-jwks-refresh", "0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "-transcode-principal-jwks-refresh must be positive") {
+		t.Fatalf("error = %v, want the refresh interval refused", err)
 	}
 }
 
@@ -665,5 +732,153 @@ func TestJWTPrincipalCustomHeaderValidationPrecedesCredentialRead(t *testing.T) 
 				t.Fatalf("ResolveAndValidate=%v, want header refusal before secret read", err)
 			}
 		})
+	}
+}
+
+// TestPrincipalModeOverrideDropsServerModeSettings proves a provider can choose
+// another mode than the server without inheriting settings that belong only to
+// the mode it replaced.
+func TestPrincipalModeOverrideDropsServerModeSettings(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-transcode-principal-mode", "trusted-header",
+		"-transcode-principal-header", "X-User",
+		"-transcode-principal-trusted-proxy", "10.0.0.0/8",
+		"--provider", "-name", "a", "-upstream", "https://a.example", "-prefix", "/a",
+		"--provider", "-name", "b", "-upstream", "https://b.example", "-prefix", "/b",
+		"-transcode-principal-mode", "auto",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err != nil {
+		t.Fatalf("ResolveAndValidate = %v, want the override accepted", err)
+	}
+	if cfg.Providers[0].PrincipalResolver() == nil || cfg.Providers[1].PrincipalResolver() != nil {
+		t.Fatal("the mode override changed the wrong provider")
+	}
+}
+
+// TestTrustedHeaderPeerForms proves a zoned link-local peer matches its prefix,
+// and that a prefix no unmapped peer could match is refused at startup.
+func TestTrustedHeaderPeerForms(t *testing.T) {
+	addr, err := peerAddr("[fe80::1%en0]:1234")
+	if err != nil || !netip.MustParsePrefix("fe80::/10").Contains(addr) {
+		t.Fatalf("peerAddr = %v, %v, want an address inside fe80::/10", addr, err)
+	}
+	cfg, err := Parse([]string{
+		"-upstream", "https://a.example",
+		"-transcode-principal-mode", "trusted-header",
+		"-transcode-principal-header", "X-User",
+		"-transcode-principal-trusted-proxy", "::ffff:10.0.0.0/104",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "IPv4 form") {
+		t.Fatalf("ResolveAndValidate = %v, want the mapped prefix refused", err)
+	}
+}
+
+// TestMTLSCommonNameMustBeUnique proves a certificate naming two common names
+// carries no unambiguous identity.
+func TestMTLSCommonNameMustBeUnique(t *testing.T) {
+	name := func(values ...string) *x509.Certificate {
+		leaf := &x509.Certificate{}
+		for _, value := range values {
+			leaf.Subject.Names = append(leaf.Subject.Names, pkix.AttributeTypeAndValue{Type: commonNameOID, Value: value})
+			leaf.Subject.CommonName = value
+		}
+		return leaf
+	}
+	if got, ok := mtlsIdentity(name("one"), MTLSSourceCN); !ok || got != "one" {
+		t.Fatalf("single common name = %q, %v", got, ok)
+	}
+	if got, ok := mtlsIdentity(name("one", "two"), MTLSSourceCN); ok {
+		t.Fatalf("two common names yielded %q, want a refusal", got)
+	}
+}
+
+// blockingJWKSSource serves one key set once its gate opens.
+type blockingJWKSSource struct {
+	entered, release chan struct{}
+	body             []byte
+}
+
+func (s *blockingJWKSSource) load(ctx context.Context) ([]byte, error) {
+	s.entered <- struct{}{}
+	select {
+	case <-s.release:
+		return s.body, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// TestJWKSetSharesOnDemandRefresh proves every request that names a newly
+// published key is served by the one fetch that brings it, and that the caller
+// who triggered the fetch cannot cancel it for the others.
+func TestJWKSetSharesOnDemandRefresh(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &blockingJWKSSource{
+		entered: make(chan struct{}, 8),
+		release: make(chan struct{}),
+		body:    jwksDocument(t, rsaJWK(t, &rsaKey.PublicKey, "rotated")),
+	}
+	set := &jwkSet{source: source, refreshable: true, refreshSlot: make(chan struct{}, 1)}
+	set.ctx, set.cancel = context.WithCancel(t.Context())
+	defer set.cancel()
+
+	leaderCtx, abandon := context.WithCancel(t.Context())
+	leader := make(chan error, 1)
+	go func() {
+		_, err := set.keysFor(leaderCtx, "rotated", "RS256")
+		leader <- err
+	}()
+	<-source.entered
+	abandon()
+	waiters := make(chan error, 8)
+	for range cap(waiters) {
+		go func() {
+			_, err := set.keysFor(t.Context(), "rotated", "RS256")
+			waiters <- err
+		}()
+	}
+	close(source.release)
+	if err := <-leader; err != nil {
+		t.Errorf("the departing caller cancelled the shared fetch: %v", err)
+	}
+	for range cap(waiters) {
+		if err := <-waiters; err != nil {
+			t.Errorf("a concurrent request for the rotated key was refused: %v", err)
+		}
+	}
+	if extra := len(source.entered); extra != 0 {
+		t.Errorf("%d extra fetches, want one shared fetch", extra)
+	}
+}
+
+// TestMTLSSPIFFERequiresOnlyURISAN proves a certificate with a second URI SAN
+// is not accepted as an X.509-SVID, whatever the other scheme is.
+func TestMTLSSPIFFERequiresOnlyURISAN(t *testing.T) {
+	uri := func(raw string) *url.URL {
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	id := uri("spiffe://example.org/workload")
+	if got, ok := mtlsIdentity(&x509.Certificate{URIs: []*url.URL{id}}, MTLSSourceSPIFFE); !ok || got != id.String() {
+		t.Fatalf("one SPIFFE ID = %q, %v", got, ok)
+	}
+	for _, second := range []string{"spiffe://example.org/other", "https://example.org/other"} {
+		if got, ok := mtlsIdentity(&x509.Certificate{URIs: []*url.URL{id, uri(second)}}, MTLSSourceSPIFFE); ok {
+			t.Errorf("a second URI SAN %s yielded %q, want a refusal", second, got)
+		}
 	}
 }

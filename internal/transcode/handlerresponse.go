@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/circuitbreaker"
 )
 
 // jsonResponse converts a non-streaming upstream response back to the client
@@ -57,6 +59,11 @@ func (h *TranscodeHandler) jsonResponse(
 		return h.fetchContinuation(w, r, context, token, limit)
 	})
 	if errors.Is(err, errContinuationHopReported) {
+		return
+	}
+	if provenance == ProvenanceClientAbort {
+		// The client left while a continuation hop was in flight.
+		h.recordOutcome(r, Outcome{Provenance: ProvenanceClientAbort, ClientAborted: true})
 		return
 	}
 	if err != nil {
@@ -159,9 +166,9 @@ func (h *TranscodeHandler) jsonResponse(
 // rendered to the client.
 var errContinuationHopReported = errors.New("continuation hop error reported")
 
-// errContinuationHopLocal marks a hop that failed before any upstream attempt
-// (re-rendering the retained request, or re-authenticating and building it).
-// Such a failure is local: it never feeds the circuit breaker.
+// errContinuationHopLocal marks a hop that failed for a local reason:
+// re-rendering the retained request, re-authenticating, building or signing it,
+// or an open circuit breaker. Such a failure never feeds the circuit breaker.
 var errContinuationHopLocal = errors.New("continuation hop local failure")
 
 // continuationFetcher fetches the next hop's body for a continuation token.
@@ -227,6 +234,10 @@ func (h *TranscodeHandler) convertResponseFollowing(
 				context.noteContinuationHop("upstream_error")
 				return nil, ProvenanceUpstreamHTTP, fetchErr
 			}
+			if r.Context().Err() != nil && isContextCancellationError(fetchErr) {
+				context.noteContinuationHop("client_canceled")
+				return nil, ProvenanceClientAbort, fetchErr
+			}
 			if errors.Is(fetchErr, errContinuationHopLocal) {
 				// Re-rendering or re-authenticating the hop failed before any
 				// upstream attempt: a local failure never feeds the breaker.
@@ -268,25 +279,24 @@ func (h *TranscodeHandler) convertResponseFollowing(
 	return converted, ProvenanceLocalResponseConversionError, nil
 }
 
-// fetchContinuation performs one continuation hop: re-render with the token,
-// re-authenticate, and read the next body. A non-2xx hop renders its own error
-// and reports errContinuationHopReported.
-func (h *TranscodeHandler) fetchContinuation(
-	w http.ResponseWriter,
+// dialContinuationHop sends the next continuation hop: it re-renders the
+// retained request with the token, re-authenticates, and returns the response
+// with the time its headers arrived. A render, credential or signing failure
+// wraps errContinuationHopLocal; the caller classifies every other error.
+func (h *TranscodeHandler) dialContinuationHop(
 	r *http.Request,
 	context *ExchangeContext,
 	token string,
-	limit int64,
-) ([]byte, error) {
+) (*http.Response, time.Time, error) {
 	request := *context.CanonicalRequest
 	request.ContinuationToken = token
 	body, _, err := h.renderUpstream(request, context)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errContinuationHopLocal, err)
+		return nil, time.Time{}, fmt.Errorf("%w: %w", errContinuationHopLocal, err)
 	}
 	outReq, err := h.buildUpstreamRequest(r, body, context)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errContinuationHopLocal, err)
+		return nil, time.Time{}, h.continuationHopBuildError(r, err)
 	}
 	resp, err := h.roundTrip(outReq)
 	receivedAt := time.Now()
@@ -294,6 +304,44 @@ func (h *TranscodeHandler) fetchContinuation(
 		if resp != nil && resp.Body != nil {
 			resp.Body.Close()
 		}
+		if signingErr, ok := errors.AsType[*SigningError](err); ok {
+			err = h.continuationHopBuildError(r, signingErr)
+		}
+		return nil, receivedAt, err
+	}
+	return resp, receivedAt, nil
+}
+
+// continuationHopBuildError marks a hop's credential or signing failure as
+// local. Its detail can name a secret source, so it is logged and the returned
+// error, which reaches the client, stays neutral. A cancellation keeps its
+// identity, because the caller classifies it as a client abort.
+func (h *TranscodeHandler) continuationHopBuildError(r *http.Request, err error) error {
+	if r.Context().Err() != nil && isContextCancellationError(err) {
+		return fmt.Errorf("%w: %w", errContinuationHopLocal, err)
+	}
+	h.logRequestError(r, fmt.Errorf("[%s] build continuation hop: %s",
+		ProvenanceLocalRequestConversionError, h.boundErrorMessage(err.Error())))
+	return fmt.Errorf("%w: build upstream request: internal error", errContinuationHopLocal)
+}
+
+// fetchContinuation performs one continuation hop and reads its body. A non-2xx
+// hop, or one the circuit breaker cut off between retries, renders its own
+// error and reports errContinuationHopReported.
+func (h *TranscodeHandler) fetchContinuation(
+	w http.ResponseWriter,
+	r *http.Request,
+	context *ExchangeContext,
+	token string,
+	limit int64,
+) ([]byte, error) {
+	resp, receivedAt, err := h.dialContinuationHop(r, context, token)
+	if errors.Is(err, circuitbreaker.ErrCircuitOpen) {
+		h.logRequestError(r, sanitizeUpstreamTransportError(err))
+		h.writeCircuitOpenError(r, w)
+		return nil, errContinuationHopReported
+	}
+	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()

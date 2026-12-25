@@ -12,8 +12,6 @@ import (
 )
 
 // legacyLossNames are the REMOVED broad permission names: none may be
-// accepted anywhere.
-// legacyLossNames are the REMOVED broad permission names: none may be
 // accepted anywhere. Names that
 // survived as granular keys in their own right (image_input, top_k, ...) are
 // not legacy and remain accepted.

@@ -70,9 +70,11 @@ type geminiSignatureEntry struct {
 	signature string
 	issued    time.Time
 	bytes     int
-	// ambiguous marks an entry two distinct signatures were written for: Get
-	// reports a miss rather than guessing which history is the caller's.
-	ambiguous bool
+	// writes counts the writes of signature, and conflicts those of any other
+	// signature for the same key, so withdraw undoes exactly one write. While
+	// conflicts is not zero the entry is ambiguous: Get reports a miss rather
+	// than guessing which history is the caller's.
+	writes, conflicts int
 }
 
 // GeminiSignatureConfig bounds the store. Zero values select the documented
@@ -218,18 +220,42 @@ func (s *GeminiSignatureStore) Put(key GeminiSignatureKey, signature string) {
 	if existing, ok := s.entries[key]; ok {
 		if now.Sub(existing.issued) <= s.ttl {
 			if existing.signature != signature {
-				existing.ambiguous = true
+				existing.conflicts++
 				outcome = "ambiguous"
+			} else {
+				existing.writes++
 			}
 			return
 		}
 		s.removeLocked(key)
 	}
-	entry := &geminiSignatureEntry{signature: signature, issued: now, bytes: len(signature)}
+	entry := &geminiSignatureEntry{signature: signature, issued: now, bytes: len(signature), writes: 1}
 	s.entries[key] = entry
 	s.order = append(s.order, key)
 	s.bytes += int64(entry.bytes)
 	evicted = s.evictLocked()
+}
+
+// withdraw undoes one earlier Put of signature for key. An entry another
+// exchange also wrote stays; one that is already gone is left alone.
+func (s *GeminiSignatureStore) withdraw(key GeminiSignatureKey, signature string) {
+	if key.CallID == "" || signature == "" || len(signature) > s.maxEntryBytes {
+		return // Put refused it
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[key]
+	if !ok {
+		return
+	}
+	if entry.signature == signature {
+		entry.writes--
+	} else if entry.conflicts > 0 {
+		entry.conflicts--
+	}
+	if entry.writes <= 0 && entry.conflicts == 0 {
+		s.removeLocked(key)
+	}
 }
 
 // Get returns the retained signature for key. ok is false for an unknown,
@@ -257,7 +283,7 @@ func (s *GeminiSignatureStore) Get(key GeminiSignatureKey) (string, bool) {
 		expired = true
 		return "", false
 	}
-	if entry.ambiguous {
+	if entry.conflicts > 0 {
 		outcome = "ambiguous"
 		return "", false
 	}

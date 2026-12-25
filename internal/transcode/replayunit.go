@@ -114,17 +114,46 @@ type ReplayAnchor struct {
 	// PairedItemIDs lists the actual upstream ids of the sibling output items
 	// that immediately followed the anchored item.
 	PairedItemIDs []string `json:"paired_item_ids,omitempty"`
-	Phase         string   `json:"phase,omitempty"`
+	// PairedItemTypes lists the item type of each paired id. An anchor without
+	// it still decodes; its ids name no known type, so none is restored.
+	PairedItemTypes []string `json:"paired_item_types,omitempty"`
+	Phase           string   `json:"phase,omitempty"`
 	// MsgOrdinal is a pointer because ordinal zero is meaningful.
 	MsgOrdinal      *int   `json:"msg_ordinal,omitempty"`
 	HasText         bool   `json:"has_text,omitempty"`
 	Thought         bool   `json:"thought,omitempty"`
 	TextInContent   bool   `json:"text_in_content,omitempty"`
-	InlineSHA256    string `json:"inline_sha256,omitempty"`
 	StepType        string `json:"step_type,omitempty"`
 	StepID          string `json:"step_id,omitempty"`
 	GeminiTextBytes *int   `json:"gemini_text_bytes,omitempty"`
 	GeminiCalls     *int   `json:"gemini_calls,omitempty"`
+}
+
+// setPairedItems records the sibling items that followed the anchored item.
+func (a *ReplayAnchor) setPairedItems(items []pairedItemID) {
+	a.PairedItemIDs, a.PairedItemTypes = nil, nil
+	for _, item := range items {
+		a.PairedItemIDs = append(a.PairedItemIDs, item.ID)
+		a.PairedItemTypes = append(a.PairedItemTypes, item.Type)
+	}
+}
+
+// pairedItems returns the recorded sibling items. The type is empty when the
+// anchor does not record it.
+func (a ReplayAnchor) pairedItems() []pairedItemID {
+	items := make([]pairedItemID, len(a.PairedItemIDs))
+	for i, id := range a.PairedItemIDs {
+		items[i].ID = id
+		if i < len(a.PairedItemTypes) {
+			items[i].Type = a.PairedItemTypes[i]
+		}
+	}
+	return items
+}
+
+// callKey returns the identity of the tool call the anchor names.
+func (a ReplayAnchor) callKey() GeminiSignatureKey {
+	return GeminiSignatureKey{CallID: a.CallID, Namespace: a.Namespace, Function: a.FnName, ArgsSHA256: a.ArgsSHA256}
 }
 
 // Encode returns the canonical JSON bytes stored inside a record.
@@ -162,6 +191,13 @@ func anchorMembers(a ReplayAnchor) map[string]any {
 		}
 		put("paired_item_ids", items)
 	}
+	if len(a.PairedItemTypes) > 0 {
+		types := make([]any, len(a.PairedItemTypes))
+		for i, itemType := range a.PairedItemTypes {
+			types[i] = itemType
+		}
+		put("paired_item_types", types)
+	}
 	if a.Phase != "" {
 		put("phase", a.Phase)
 	}
@@ -176,9 +212,6 @@ func anchorMembers(a ReplayAnchor) map[string]any {
 	}
 	if a.TextInContent {
 		put("text_in_content", true)
-	}
-	if a.InlineSHA256 != "" {
-		put("inline_sha256", a.InlineSHA256)
 	}
 	if a.StepType != "" {
 		put("step_type", a.StepType)
@@ -213,6 +246,9 @@ func DecodeReplayAnchor(raw []byte) (ReplayAnchor, error) {
 	}
 	if (a.GeminiTextBytes == nil) != (a.GeminiCalls == nil) || (a.GeminiTextBytes != nil && (*a.GeminiTextBytes < 0 || *a.GeminiCalls < 0)) {
 		return ReplayAnchor{}, fmt.Errorf("anchor: invalid Gemini carrier position")
+	}
+	if len(a.PairedItemTypes) != 0 && len(a.PairedItemTypes) != len(a.PairedItemIDs) {
+		return ReplayAnchor{}, fmt.Errorf("anchor: %d paired item types for %d paired item ids", len(a.PairedItemTypes), len(a.PairedItemIDs))
 	}
 	return a, nil
 }

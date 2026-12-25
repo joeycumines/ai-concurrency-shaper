@@ -123,20 +123,10 @@ func geminiResponseParts(
 	report *ConversionReport,
 ) ([]geminiPart, string, error) {
 	var parts []geminiPart
-	phaseRecorded := false
 	reasoningRecorded := false
 	for _, item := range response.Items {
 		switch value := item.(type) {
 		case *CanonicalMessageItem:
-			if value.Phase.Set && !phaseRecorded && !context.deferGeminiCarriers {
-				phaseRecorded = true
-				if err := report.Lose(
-					context.lossPolicy(), FeatureOutputPhase, "output[].phase",
-					"the output message phase cannot be reproduced in a Gemini response",
-				); err != nil {
-					return nil, "", err
-				}
-			}
 			for _, part := range value.Parts {
 				rendered, err := geminiOutputPart(part, context, report)
 				if err != nil {

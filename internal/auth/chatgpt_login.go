@@ -156,6 +156,8 @@ func (s *ChatGPTSource) LoginDevice(ctx context.Context, prompt func(verificatio
 	if prompt == nil {
 		return errors.New("ChatGPT device login requires prompt")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
 	var challenge struct {
 		ID       string          `json:"device_auth_id"`
 		Code     string          `json:"user_code"`
@@ -175,8 +177,6 @@ func (s *ChatGPTSource) LoginDevice(ctx context.Context, prompt func(verificatio
 	if err = prompt(s.cfg.Issuer+"/codex/device", challenge.Code); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-	defer cancel()
 	for {
 		select {
 		case <-ctx.Done():

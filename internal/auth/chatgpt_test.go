@@ -441,3 +441,103 @@ func TestChatGPTStaleSaveRefusesAnExternalWriter(t *testing.T) {
 		t.Fatalf("the external grant was overwritten: %s", saved)
 	}
 }
+
+// TestChatGPTFailedCommitResumesIssuedGrant proves a rotated grant survives a
+// failed save: the replaced refresh token is single use, so the retry commits
+// the grant already issued instead of presenting the spent token again.
+func TestChatGPTFailedCommitResumesIssuedGrant(t *testing.T) {
+	fresh := testChatGPTJWT(t, "workspace", "user", time.Now().Add(time.Hour))
+	path := testChatGPTFile(t, testChatGPTJWT(t, "workspace", "user", time.Now().Add(-time.Hour)), "old-refresh")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exchanges atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		exchanges.Add(1)
+		// The commit re-reads the document and refuses an unreadable one.
+		if err := atomicChatGPTWrite(path, []byte("{")); err != nil {
+			t.Error(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": fresh, "refresh_token": "new-refresh"})
+	}))
+	defer server.Close()
+	src, err := NewChatGPTSource(ChatGPTConfig{Profile: ChatGPTCodex, CredentialFile: path, Issuer: server.URL, HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = src.Snapshot(t.Context()); err == nil {
+		t.Fatal("the failed commit was reported as success")
+	}
+	if err = atomicChatGPTWrite(path, original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = src.Snapshot(t.Context()); err == nil {
+		t.Fatal("a failed commit must back off before it is retried")
+	}
+	src.refreshAfter = time.Time{} // The backoff has elapsed.
+	got, err := src.Snapshot(t.Context())
+	if err != nil || got.AccessToken != fresh {
+		t.Fatalf("resumed commit = %v, want the issued grant", err)
+	}
+	if n := exchanges.Load(); n != 1 {
+		t.Fatalf("the spent refresh token was presented %d times, want 1", n)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(saved), "new-refresh") {
+		t.Fatal("the issued refresh token was not persisted")
+	}
+}
+
+// TestChatGPTRefreshFailureKeepsUnexpiredToken proves an early refresh that
+// fails leaves the still valid token in service, while an upstream rejection of
+// that token never falls back to it.
+func TestChatGPTRefreshFailureKeepsUnexpiredToken(t *testing.T) {
+	current := testChatGPTJWT(t, "workspace", "user", time.Now().Add(2*time.Minute))
+	path := testChatGPTFile(t, current, "refresh")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	src, err := NewChatGPTSource(ChatGPTConfig{Profile: ChatGPTCodex, CredentialFile: path, Issuer: server.URL, HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got ChatGPTCredential
+	for range 2 { // The second call takes the backoff branch.
+		if got, err = src.Snapshot(t.Context()); err != nil || got.AccessToken != current {
+			t.Fatalf("Snapshot = %v, want the unexpired token", err)
+		}
+	}
+	if _, err = src.Refresh(t.Context(), got); err == nil {
+		t.Fatal("a rejected token was returned as its own replacement")
+	}
+}
+
+// TestChatGPTRefreshWithoutReplacementTokenKeepsPresentedOne proves a refresh
+// response that omits refresh_token keeps the one that was presented.
+func TestChatGPTRefreshWithoutReplacementTokenKeepsPresentedOne(t *testing.T) {
+	fresh := testChatGPTJWT(t, "workspace", "user", time.Now().Add(time.Hour))
+	path := testChatGPTFile(t, testChatGPTJWT(t, "workspace", "user", time.Now().Add(-time.Hour)), "kept-refresh")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": fresh})
+	}))
+	defer server.Close()
+	src, err := NewChatGPTSource(ChatGPTConfig{Profile: ChatGPTCodex, CredentialFile: path, Issuer: server.URL, HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := src.Snapshot(t.Context()); err != nil || got.AccessToken != fresh {
+		t.Fatalf("Snapshot = %v, want the refreshed token", err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(saved), "kept-refresh") {
+		t.Fatal("the presented refresh token was dropped")
+	}
+}

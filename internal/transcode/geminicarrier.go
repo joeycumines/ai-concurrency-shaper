@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"fmt"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -118,6 +119,56 @@ func (b *geminiCarrierBatch) finish(c *ExchangeContext, report *ConversionReport
 	return parts, nil
 }
 
+// appendContentTurns adds the turns of one content. A chat session of Google's
+// SDKs keeps every streamed chunk as a model content of its own, so the chunk
+// that ended a reply returns as a content of carriers, of an empty text, or of
+// both. Its carriers are positioned in the whole reply: the model contents
+// before it, back to the previous carrier, become the one turn they were.
+func (d *geminiDecoder) appendContentTurns(turns, added []CanonicalTurn, path string) ([]CanonicalTurn, error) {
+	first := len(turns)
+	if first == 0 || turns[first-1].Role != CanonicalAssistant ||
+		len(added) != 1 || added[0].Role != CanonicalAssistant {
+		return append(turns, added...), nil
+	}
+	var carriers []CanonicalPart
+	for _, part := range added[0].Parts {
+		switch value := part.(type) {
+		case CanonicalReasoning:
+			carriers = append(carriers, value)
+			continue
+		case CanonicalText:
+			if value.Text == "" {
+				continue
+			}
+		}
+		return append(turns, added...), nil
+	}
+	if len(carriers) < len(added[0].Parts) {
+		if err := d.report.Note(FeatureGeminiEmptyContent, path+".parts",
+			"the empty text that ended a streamed reply is not replayed"); err != nil {
+			return nil, err
+		}
+	}
+	if len(carriers) == 0 {
+		return turns, nil
+	}
+	carries := func(turn CanonicalTurn) bool {
+		return slices.ContainsFunc(turn.Parts, func(part CanonicalPart) bool {
+			_, ok := part.(CanonicalReasoning)
+			return ok
+		})
+	}
+	reply := CanonicalTurn{Role: CanonicalAssistant}
+	for first > 0 && turns[first-1].Role == CanonicalAssistant && !carries(turns[first-1]) {
+		first--
+	}
+	for _, turn := range turns[first:] {
+		reply.Parts = append(reply.Parts, turn.Parts...)
+	}
+	reply.Parts = append(reply.Parts, carriers...)
+	return append(turns[:first], reply), nil
+}
+
 // restoreGeminiCarrierPositions interleaves the authenticated records with
 // their text/call boundary. It never attaches a record to a different turn,
 // splits UTF-8 mid-codepoint, invents visible content, or reorders other data.
@@ -184,7 +235,7 @@ func restoreGeminiCarrierPositions(parts []CanonicalPart, policy LossPolicy, rep
 // pairResponsesReasoning uses the complete terminal output rather than an
 // early reasoning item.done event, when following item ids are not yet known.
 func (b *geminiCarrierBatch) pairResponsesReasoning(output []ResponsesOutputItem) {
-	byID := make(map[string][]string)
+	byID := make(map[string][]pairedItemID)
 	for i, item := range output {
 		reasoning, ok := item.(*ResponsesReasoningOutputItem)
 		if !ok {
@@ -198,13 +249,13 @@ func (b *geminiCarrierBatch) pairResponsesReasoning(output []ResponsesOutputItem
 			if id == "" {
 				break
 			}
-			byID[reasoning.ID] = append(byID[reasoning.ID], id)
+			byID[reasoning.ID] = append(byID[reasoning.ID], pairedItemID{Type: itemTypeName(sibling), ID: id})
 		}
 	}
 	for i := range b.units {
 		unit := &b.units[i]
 		if unit.Kind == ReplayResponsesReasoning {
-			unit.Anchor.PairedItemIDs = byID[unit.Anchor.ItemID]
+			unit.Anchor.setPairedItems(byID[unit.Anchor.ItemID])
 		}
 	}
 }

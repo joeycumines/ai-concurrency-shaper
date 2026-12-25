@@ -102,23 +102,6 @@ func releaseBuf(b *bytes.Buffer) {
 	bufPool.Put(b)
 }
 
-// BreakerEpochKey is the context key for the circuit breaker epoch obtained
-// by the proxy's pre-check Allow() call. When retries are enabled, the proxy
-// calls Breaker.Allow() before dispatching the request to the retry transport.
-// The retry transport does NOT call Allow() on the first attempt (attempt 0) —
-// it relies on the proxy's pre-check. Without this context handoff, the retry
-// transport's breakerEpoch would be 0 for the first attempt, causing
-// RecordFailure(..., epoch=0) to bypass the stale-probe guard in
-// circuitbreaker.RecordFailure (which skips epoch checks when epoch == 0).
-// The proxy injects the epoch via r.WithContext(context.WithValue(..., BreakerEpochKey, epoch)),
-// and the retry transport extracts it before the retry loop.
-//
-// breakerEpochKeyType is an unexported distinct type to prevent context key
-// collisions with struct{}{} or any other package's keys, satisfying go vet.
-type breakerEpochKeyType struct{}
-
-var BreakerEpochKey = breakerEpochKeyType{}
-
 type deferBreakerSuccessKeyType struct{}
 
 var deferBreakerSuccessKey = deferBreakerSuccessKeyType{}
@@ -295,14 +278,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		shouldRetry = DefaultCheckRetry
 	}
 
-	// Extract the breaker epoch from the request context, if set by the
-	// proxy's pre-check Allow() call. This ensures the first attempt's
-	// RecordFailure/RecordSuccess uses the correct epoch instead of 0,
-	// preventing stale-probe bypass.
-	var breakerEpoch uint64
-	if v, ok := req.Context().Value(BreakerEpochKey).(uint64); ok {
-		breakerEpoch = v
-	}
+	breakerEpoch := admittedBreakerEpoch(req)
 
 	deferSuccess := deferBreakerSuccess(req)
 

@@ -643,7 +643,6 @@ func TestWritePrometheusSubscriptionQuotaFamilies(t *testing.T) {
 		`shaper_subscription_rate_limit_used_percent{provider="p",window="secondary"} 6`,
 		`shaper_subscription_rate_limit_reset_timestamp_seconds{provider="p",window="primary"} 1700003600`,
 		`shaper_subscription_rate_limit_window_seconds{provider="p",window="primary"} 18000`,
-		`shaper_subscription_credits_balance{provider="p"} 0`,
 		`shaper_subscription_credits{provider="p",kind="has_credits"} 1`,
 		`shaper_subscription_credits{provider="p",kind="unlimited"} 0`,
 		`shaper_subscription_quota_updates_total{provider="p",source="header"} 1`,
@@ -652,5 +651,19 @@ func TestWritePrometheusSubscriptionQuotaFamilies(t *testing.T) {
 		if !strings.Contains(got, want+"\n") {
 			t.Errorf("missing %q in %s", want, got)
 		}
+	}
+	if strings.Contains(got, "shaper_subscription_credits_balance") {
+		t.Errorf("a balance no report carried was exported: %s", got)
+	}
+
+	c.ObserveSubscriptionQuota(SubscriptionQuota{
+		Credits: SubscriptionCredits{Known: true, HasCredits: true, BalanceKnown: true, Balance: 12.5},
+	}, "stream")
+	buf.Reset()
+	if err := WritePrometheusFleet(&buf, []ProviderSnapshot{{Name: "p", Snapshot: c.Snapshot()}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := `shaper_subscription_credits_balance{provider="p"} 12.5`; !strings.Contains(buf.String(), want+"\n") {
+		t.Errorf("missing %q in %s", want, buf.String())
 	}
 }

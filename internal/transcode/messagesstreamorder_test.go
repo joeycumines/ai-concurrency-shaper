@@ -79,7 +79,7 @@ func TestMessagesStreamInterleavedCallsKeepOutputAndContinuityOrder(t *testing.T
 					t.Errorf("final output[%d]=%+v, want call %q", index, envelope.Output[index], want)
 				}
 			}
-			turns, _, ok := store.Resolve(context.Background(), nil, h.continuityMappingKey("", h.accountDomain, nil), envelope.ID)
+			turns, _, ok, _ := store.Resolve(context.Background(), nil, h.continuityMappingKey("", h.accountDomain, nil), envelope.ID)
 			if !ok {
 				t.Fatal("successful response was not retained for continuity")
 			}

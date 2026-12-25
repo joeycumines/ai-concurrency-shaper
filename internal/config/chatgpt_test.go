@@ -4,11 +4,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
@@ -234,5 +236,117 @@ func TestChatGPTGatewayFedRAMPProfileEnforcesCallerIdentity(t *testing.T) {
 				t.Fatalf("mismatched FedRAMP identity error = %v, want the refusal", err)
 			}
 		})
+	}
+}
+
+// chatGPTCatalogArgs writes a credential and the CA of server, and returns the
+// flags of a mount that fetches its catalog from it.
+func chatGPTCatalogArgs(t *testing.T, server *httptest.Server, profile string, fedRAMP bool) []string {
+	t.Helper()
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := json.Marshal(map[string]any{"sub": "user-1", "https://api.openai.com/auth": map[string]any{
+		"chatgpt_account_id": "acct", "chatgpt_user_id": "user-1", "chatgpt_account_is_fedramp": fedRAMP,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentialPath := filepath.Join(dir, "auth.json")
+	document, err := json.Marshal(map[string]any{"auth_mode": "chatgpt", "tokens": map[string]string{
+		"access_token": "e30." + base64.RawURLEncoding.EncodeToString(claims) + ".test", "refresh_token": "rt",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credentialPath, document, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{
+		"-upstream", server.URL + "/codex", "-upstream-ca", "file:" + caPath,
+		"-chatgpt-profile", profile, "-chatgpt-credentials", credentialPath,
+		"-chatgpt-catalog-client-version", "0.177.0", "-transcode-messages-responses",
+	}
+}
+
+// TestChatGPTCatalogKeepsCredentialOnConfiguredUpstream proves the catalog
+// fetch never follows a redirect with the subscription credential, and names
+// the FedRAMP boundary like every inference request does.
+func TestChatGPTCatalogKeepsCredentialOnConfiguredUpstream(t *testing.T) {
+	var redirected atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Store(true) }))
+	defer target.Close()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-OpenAI-Fedramp") != "true" {
+			t.Error("the catalog request does not name the FedRAMP boundary")
+		}
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer server.Close()
+	cfg, err := Parse(chatGPTCatalogArgs(t, server, "codex-fedramp", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "302") {
+		t.Fatalf("ResolveAndValidate = %v, want the redirect refused", err)
+	}
+	if redirected.Load() {
+		t.Fatal("the subscription credential followed a redirect")
+	}
+}
+
+// TestChatGPTCatalogUsesConfiguredTunnel proves the catalog fetch leaves
+// through the provider's RC tunnel, never directly.
+func TestChatGPTCatalogUsesConfiguredTunnel(t *testing.T) {
+	var direct atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		direct.Store(true)
+		_, _ = w.Write([]byte(`{"models":[]}`))
+	}))
+	defer server.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreachable := listener.Addr().String()
+	_ = listener.Close()
+	cfg, err := Parse(append(chatGPTCatalogArgs(t, server, "codex", false), "-rc-server", unreachable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "model catalog") {
+		t.Errorf("ResolveAndValidate = %v, want the unreachable tunnel to fail the catalog fetch", err)
+	}
+	if direct.Load() {
+		t.Error("the catalog request bypassed the configured tunnel")
+	}
+}
+
+// TestChatGPTCredentialUntouchedByRejectedConfiguration proves a later
+// provider's configuration error is reported before an earlier provider's
+// credential is used.
+func TestChatGPTCredentialUntouchedByRejectedConfiguration(t *testing.T) {
+	var fetched atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetched.Store(true)
+		_, _ = w.Write([]byte(`{"models":[]}`))
+	}))
+	defer server.Close()
+	args := append([]string{"--provider", "-name", "first", "-prefix", "/first"}, chatGPTCatalogArgs(t, server, "codex", false)...)
+	args = append(args, "--provider", "-name", "second", "-prefix", "/second", "-upstream", "https://b.example", "-upstream-ca", "file:"+filepath.Join(t.TempDir(), "missing.pem"))
+	cfg, err := Parse(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cfg.Close()
+	if err := cfg.ResolveAndValidate(); err == nil || !strings.Contains(err.Error(), "missing.pem") {
+		t.Fatalf("ResolveAndValidate = %v, want the second provider's CA refused", err)
+	}
+	if fetched.Load() {
+		t.Fatal("a rejected configuration used the subscription credential")
 	}
 }

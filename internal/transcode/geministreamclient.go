@@ -45,7 +45,7 @@ type geminiStreamClientState struct {
 	// non-streaming render.
 	phaseLossNoted     bool
 	messageOrdinal     int
-	pairedItemIDs      []string
+	pairedItemIDs      []pairedItemID
 	reasoningLossNoted bool
 	// outputItemBoundariesLossNoted and logprobsLossNoted keep the
 	// once-per-stream records of conversation-state output items and text
@@ -145,27 +145,48 @@ func (s *geminiStreamClientState) Convert(event ResponsesSSEEvent) ([]geminiResp
 		s.streamError = err
 		return nil, err
 	}
-	if s.ctx.deferGeminiCarriers {
-		for i := range chunks {
-			candidate := &chunks[i].Candidates[0]
-			candidate.Content.Parts = s.carriers.collect(candidate.Content.Parts, s.ctx)
-			if candidate.FinishReason != "" {
-				s.carriers.pairResponsesReasoning(s.output)
-				bundle, err := s.carriers.finish(s.ctx, &s.report)
-				if err != nil {
-					s.streamError = err
-					return nil, err
-				}
-				for _, part := range bundle {
-					if err := s.budget.addSemanticBytes(int64(len(*part.ThoughtSignature))); err != nil {
-						return nil, s.wireError(err)
-					}
-				}
-				candidate.Content.Parts = append(candidate.Content.Parts, bundle...)
+	delivered := chunks[:0]
+	for _, chunk := range chunks {
+		candidate := &chunk.Candidates[0]
+		if s.ctx.deferGeminiCarriers {
+			if err := s.deferCarriers(candidate); err != nil {
+				s.streamError = err
+				return nil, err
 			}
 		}
+		// Google's SDKs drop a whole turn from their chat history when one of
+		// its chunks has no parts. A chunk whose carriers all wait for the final
+		// one is not sent, and a final chunk without a part gets an empty text.
+		if len(candidate.Content.Parts) == 0 && s.interactions == nil {
+			if candidate.FinishReason == "" {
+				continue
+			}
+			candidate.Content.Parts = []geminiPart{{Text: new(string)}}
+		}
+		delivered = append(delivered, chunk)
 	}
-	return chunks, nil
+	return delivered, nil
+}
+
+// deferCarriers takes the carriers out of a chunk and puts all of them, sealed,
+// in the final one.
+func (s *geminiStreamClientState) deferCarriers(candidate *geminiCandidate) error {
+	candidate.Content.Parts = s.carriers.collect(candidate.Content.Parts, s.ctx)
+	if candidate.FinishReason == "" {
+		return nil
+	}
+	s.carriers.pairResponsesReasoning(s.output)
+	bundle, err := s.carriers.finish(s.ctx, &s.report)
+	if err != nil {
+		return err
+	}
+	for _, part := range bundle {
+		if err := s.budget.addSemanticBytes(int64(len(*part.ThoughtSignature))); err != nil {
+			return s.wireError(err)
+		}
+	}
+	candidate.Content.Parts = append(candidate.Content.Parts, bundle...)
+	return nil
 }
 
 // convertEvent converts one event, leaving failure latching to Convert.

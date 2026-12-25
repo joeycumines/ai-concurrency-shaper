@@ -1,7 +1,6 @@
 package transcode
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -119,6 +118,7 @@ func (h *TranscodeHandler) convertRequest(
 		inboundCredential:                inbound,
 		subscriptionCredential:           subscription,
 		envelopeObserver:                 h.cfg.EnvelopeObserver,
+		envelope:                         envelopeExchange{requestContext: r.Context()},
 		transformationObserved:           h.cfg.TransformationObserver,
 		continuationObserved:             h.cfg.ContinuationObserver,
 	}
@@ -240,13 +240,14 @@ func (h *TranscodeHandler) convertRequest(
 		// existing loss, never a failure.
 		if h.cfg.Continuity != nil && echo.PreviousResponseID != nil &&
 			*echo.PreviousResponseID != "" {
-			if _, err := h.continueFrom(r.Context(), *echo.PreviousResponseID, &result, context); err != nil {
+			if _, err := h.continueFrom(r, *echo.PreviousResponseID, &result, context); err != nil {
 				return nil, nil, err
 			}
 		}
 		// The retained chain must include the reconstructed history, so the
 		// record call in the response conversion stores the post-merge turns.
 		context.RequestTurns = inheritedTurns(result)
+		context.envelope.instructionTurns = result.InstructionTurns
 
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
 			return nil, nil, err
@@ -362,7 +363,7 @@ func (h *TranscodeHandler) convertRequest(
 		context.NoStore = facts.NoStore
 		result.Request.ClientModel = context.UpstreamModel
 		if facts.Previous != "" {
-			found, err := h.continueFrom(r.Context(), facts.Previous, &result, context)
+			found, err := h.continueFrom(r, facts.Previous, &result, context)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -374,6 +375,7 @@ func (h *TranscodeHandler) convertRequest(
 			}
 		}
 		context.RequestTurns = inheritedTurns(result)
+		context.envelope.instructionTurns = result.InstructionTurns
 
 		if err := resolveReasoning(&result.Request, context, &result.Report); err != nil {
 			return nil, nil, err
@@ -397,11 +399,16 @@ func (h *TranscodeHandler) convertRequest(
 
 // continueFrom prepends the retained conversation a previous reply's id names.
 // It reports whether one was found.
-func (h *TranscodeHandler) continueFrom(ctx context.Context, previous string, result *DecodeResult, context *ExchangeContext) (bool, error) {
+func (h *TranscodeHandler) continueFrom(r *http.Request, previous string, result *DecodeResult, context *ExchangeContext) (bool, error) {
 	if h.cfg.Continuity == nil {
 		return false, nil
 	}
-	prior, depth, ok := resolveContinuityChain(ctx, context.ReasoningCodec.EnvelopeKeys(), h.cfg.Continuity, context.continuityMappingKey, previous)
+	prior, depth, ok, err := resolveContinuityChain(r.Context(), context.ReasoningCodec.EnvelopeKeys(), h.cfg.Continuity, context.continuityMappingKey, previous)
+	// A client that left while the store was answering is not a store failure.
+	if err != nil && r.Context().Err() == nil {
+		h.logRequestError(r, fmt.Errorf("[%s] continuity store could not resolve previous_response_id; it is treated as unknown: %s",
+			ProvenanceLocalRequestConversionError, h.boundErrorMessage(err.Error())))
+	}
 	if !ok {
 		return false, nil
 	}
@@ -583,6 +590,9 @@ func (h *TranscodeHandler) buildUpstreamRequest(
 		// so only this explicit configuration can enable Lite.
 		outReq.Header.Set("X-OpenAI-Internal-Codex-Responses-Lite", "true")
 	}
+	// First-party headers go on after authentication: the mock never clobbers
+	// credentials.
+	h.cfg.Mapping.Opencode.ApplyHeaders(outReq.Header, r.Header, context.opencodeSession)
 
 	return outReq, nil
 }

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/geminigeneratecontent"
 )
@@ -44,6 +45,9 @@ func ResolveGeminiSignaturePlaceholder(raw string) (string, error) {
 		decoded, err := base64.StdEncoding.DecodeString(raw[7:])
 		if err != nil {
 			return "", fmt.Errorf("gemini signature placeholder: invalid base64: %w", err)
+		}
+		if !utf8.Valid(decoded) {
+			return "", errors.New("gemini signature placeholder: the base64 value is not UTF-8, so a JSON string cannot carry it")
 		}
 		return string(decoded), nil
 	default:
@@ -190,11 +194,11 @@ func RenderGeminiRequest(
 	}
 
 	for i, turn := range request.Turns {
-		if turn.Role == CanonicalSystem || turn.Role == CanonicalDeveloper {
-			continue
-		}
 		if err := loseTurnPhase(policy, &report, turn, fmt.Sprintf("turns[%d]", i)); err != nil {
 			return nil, report, err
+		}
+		if turn.Role == CanonicalSystem || turn.Role == CanonicalDeveloper {
+			continue
 		}
 		var role string
 		switch turn.Role {
@@ -208,7 +212,6 @@ func RenderGeminiRequest(
 		content := geminiRenderContent{Role: role}
 		// consumedInline tracks inline parts already claimed by a restored
 		// signature, so two carriers never attach to one part.
-		consumedInline := make(map[int]bool)
 		isCurrentModel := role == "model" && i >= currentTurn
 		firstCall := true
 		for j, part := range turn.Parts {
@@ -244,31 +247,6 @@ func RenderGeminiRequest(
 				var signed geminiSignature
 				if err := json.Unmarshal(p.Data, &signed); err != nil {
 					return nil, report, fmt.Errorf("%s: %w", path, errInvalidReasoning)
-				}
-				if signed.InlineData != "" {
-					// A signed inline part is anchored by its payload hash: the
-					// signature attaches to the replayed part that still matches,
-					// and a mutated part is a named loss instead.
-					want := inlineDataSHA256(signed.InlineData)
-					matched := false
-					for k := range content.Parts {
-						if content.Parts[k].InlineData == nil || consumedInline[k] {
-							continue
-						}
-						if inlineDataSHA256(content.Parts[k].InlineData.Data) == want {
-							content.Parts[k].ThoughtSignature = &signed.Signature
-							consumedInline[k] = true
-							matched = true
-							break
-						}
-					}
-					if !matched {
-						if err := report.loseWithCause(policy, FeatureAuthenticatedThinking, path,
-							"the signed inline part no longer matches the replayed content", "anchor_mismatch"); err != nil {
-							return nil, report, err
-						}
-					}
-					continue
 				}
 				if signed.TextInContent {
 					parts, matched := consumeGeminiTextSuffix(content.Parts, derefString(signed.Text))
@@ -363,7 +341,7 @@ func RenderGeminiRequest(
 						policy,
 						FeatureGeminiThoughtSignaturePlaceholder,
 						path,
-						"no stored thought signature for this call; the documented skip_thought_signature_validator placeholder is sent (Google documents it for history the model did not produce)",
+						"no stored thought signature for this call; the configured placeholder is sent (Google documents one for history the model did not produce)",
 					); err != nil {
 						return nil, report, err
 					}

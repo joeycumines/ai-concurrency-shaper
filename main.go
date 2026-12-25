@@ -146,16 +146,7 @@ func buildProvider(p *config.Provider) (*proxy.Proxy, *metrics.Collector, *journ
 		DisableKeepAlives:   p.DisableKeepAlives,
 		TLSClientConfig:     tlsCfg,
 	}
-	if d := p.RCDialer(); d != nil {
-		// Dial upstream connections through the RemoteControl.NetConn stream.
-		transport.DialContext = d.DialContext
-		if d.RemoteTerminate() {
-			// TLS is terminated at the RC server: the returned connection
-			// already carries the decrypted stream, so the transport must not
-			// perform its own TLS handshake over it.
-			transport.DialTLSContext = d.DialContext
-		}
-	}
+	p.ConfigureUpstreamDial(transport)
 
 	opts := []proxy.Option{
 		proxy.WithUpstream(p.UpstreamURL()),
@@ -640,53 +631,21 @@ func run() error {
 		log.Printf("metrics endpoint listening on %s/metrics", metricsLn.Addr().String())
 	}
 
-	srv := &http.Server{Handler: h}
+	// The deadline covers only the TLS handshake and the request headers, so a
+	// client that connects and then stalls cannot pin a connection. Bodies and
+	// responses stay unbounded: a model stream may legitimately run for hours.
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: time.Minute}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Keyring reloads: SIGHUP where supported, plus the opt-in interval. The
-	// goroutine is tied to the shutdown context, and reloads are serialized by
-	// the coalescing mutex in Config.ReloadEnvelopeKeys.
-	reloadSignals := envelopeReloadSignals()
-	reloadCh := make(chan os.Signal, 1)
-	if len(reloadSignals) > 0 {
-		signal.Notify(reloadCh, reloadSignals...)
-		defer signal.Stop(reloadCh)
-	}
-	if len(reloadSignals) > 0 || cfg.Server.TranscodeEnvelopeKeyReloadInterval > 0 {
-		reloadDone := make(chan struct{})
-		defer func() {
-			stop()
-			<-reloadDone
-		}()
-		go func() {
-			defer close(reloadDone)
-			var tick <-chan time.Time
-			if interval := cfg.Server.TranscodeEnvelopeKeyReloadInterval; interval > 0 {
-				ticker := time.NewTicker(interval)
-				defer ticker.Stop()
-				tick = ticker.C
-			}
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-reloadCh:
-				case <-tick:
-				}
-				performed, err := cfg.ReloadEnvelopeKeys(ctx)
-				switch {
-				case !performed:
-					log.Printf("transcode: envelope keyring reload already scheduled")
-				case err != nil:
-					log.Printf("transcode: envelope keyring reload: %v", err)
-				default:
-					log.Printf("transcode: envelope keyring reloaded")
-				}
-			}
-		}()
-	}
+	// Joined before cfg.Close, so a reload never races the teardown of the
+	// state it publishes.
+	waitReloads := startEnvelopeReloads(ctx, cfg)
+	defer func() {
+		stop()
+		waitReloads()
+	}()
 
 	var tuiProgram *tea.Program
 	tuiDone := make(chan struct{})

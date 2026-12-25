@@ -2,10 +2,12 @@ package proxy
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 )
@@ -16,13 +18,61 @@ type SubscriptionQuotaObserver interface {
 	ObserveSubscriptionQuota(report metrics.SubscriptionQuota, source string)
 }
 
+const (
+	// maxQuotaPlanRunes bounds the upstream-supplied plan name.
+	maxQuotaPlanRunes = 32
+	// maxQuotaSeconds bounds a window length or reset countdown to ten years:
+	// a larger value is not a quota period, and converting it to a duration or
+	// back to seconds could overflow.
+	maxQuotaSeconds = 10 * 365 * 24 * 60 * 60
+)
+
+// quotaPlan sanitizes the upstream-supplied plan name for display: only
+// printable characters survive, up to maxQuotaPlanRunes.
+func quotaPlan(raw string) string {
+	plan := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, raw))
+	if runes := []rune(plan); len(runes) > maxQuotaPlanRunes {
+		plan = strings.TrimSpace(string(runes[:maxQuotaPlanRunes]))
+	}
+	return plan
+}
+
+// quotaPercent validates one used percentage. A finite value above 100 is an
+// exhausted window and reads as 100, so the retained state never stays at an
+// older, lower value; a negative or non-finite value is unusable.
+func quotaPercent(value float64) (float64, bool) {
+	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+		return 0, false
+	}
+	return min(value, 100), true
+}
+
+// quotaBalance validates one decimal credit balance. A negative, non-finite or
+// malformed balance is unusable.
+func quotaBalance(raw string) (float64, bool) {
+	value, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+		return 0, false
+	}
+	return value, true
+}
+
+// quotaReported reports whether a report carries anything to retain.
+func quotaReported(report metrics.SubscriptionQuota) bool {
+	return report.Plan != "" || report.Primary.Known || report.Secondary.Known || report.Credits.Known
+}
+
 // parseSubscriptionQuotaHeaders reads the vendor's x-codex-* quota headers.
 // now anchors the relative reset-after countdown; an absolute reset-at wins
 // when both are present.
 func parseSubscriptionQuotaHeaders(header http.Header, now time.Time) metrics.SubscriptionQuota {
 	report := metrics.SubscriptionQuota{
-		Plan:       strings.TrimSpace(header.Get("X-Codex-Plan-Type")),
-		Active:     strings.TrimSpace(header.Get("X-Codex-Active-Limit")),
+		Plan:       quotaPlan(header.Get("X-Codex-Plan-Type")),
 		Primary:    parseQuotaWindow(header, "X-Codex-Primary-", now),
 		Secondary:  parseQuotaWindow(header, "X-Codex-Secondary-", now),
 		Credits:    parseQuotaCredits(header),
@@ -31,28 +81,32 @@ func parseSubscriptionQuotaHeaders(header http.Header, now time.Time) metrics.Su
 	return report
 }
 
-// parseQuotaWindow reads one window's headers. Anything unparseable is treated
-// as not reported rather than as zero.
+// parseQuotaWindow reads one window's headers. The window is known only when it
+// carries a usable percentage: a missing or malformed one is not reported,
+// never published as zero percent used.
 func parseQuotaWindow(header http.Header, prefix string, now time.Time) metrics.SubscriptionWindow {
 	var window metrics.SubscriptionWindow
 	if raw := strings.TrimSpace(header.Get(prefix + "Used-Percent")); raw != "" {
-		if value, err := strconv.ParseFloat(raw, 64); err == nil && value >= 0 && value <= 100 {
-			window.UsedPercent, window.Known = value, true
+		if value, err := strconv.ParseFloat(raw, 64); err == nil {
+			window.UsedPercent, window.Known = quotaPercent(value)
 		}
 	}
 	if raw := strings.TrimSpace(header.Get(prefix + "Window-Minutes")); raw != "" {
-		if value, err := strconv.ParseInt(raw, 10, 64); err == nil && value >= 0 {
-			window.WindowMinutes, window.Known = value, true
+		if value, err := strconv.ParseInt(raw, 10, 64); err == nil && value >= 0 && value <= maxQuotaSeconds/60 {
+			window.WindowMinutes = value
 		}
 	}
 	if raw := strings.TrimSpace(header.Get(prefix + "Reset-At")); raw != "" {
 		if value, err := strconv.ParseInt(raw, 10, 64); err == nil && value > 0 {
-			window.ResetAt, window.Known = time.Unix(value, 0), true
+			window.ResetAt = time.Unix(value, 0)
 		}
 	} else if raw := strings.TrimSpace(header.Get(prefix + "Reset-After-Seconds")); raw != "" {
-		if value, err := strconv.ParseInt(raw, 10, 64); err == nil && value >= 0 {
-			window.ResetAt, window.Known = now.Add(time.Duration(value)*time.Second), true
+		if value, err := strconv.ParseInt(raw, 10, 64); err == nil && value >= 0 && value <= maxQuotaSeconds {
+			window.ResetAt = now.Add(time.Duration(value) * time.Second)
 		}
+	}
+	if !window.Known {
+		return metrics.SubscriptionWindow{}
 	}
 	return window
 }
@@ -62,19 +116,17 @@ func parseQuotaWindow(header http.Header, prefix string, now time.Time) metrics.
 func parseQuotaCredits(header http.Header) metrics.SubscriptionCredits {
 	hasCredits := strings.TrimSpace(header.Get("X-Codex-Credits-Has-Credits"))
 	unlimited := strings.TrimSpace(header.Get("X-Codex-Credits-Unlimited"))
-	balance := strings.TrimSpace(header.Get("X-Codex-Credits-Balance"))
-	if hasCredits == "" && unlimited == "" && balance == "" {
+	balance, balanceKnown := quotaBalance(header.Get("X-Codex-Credits-Balance"))
+	if hasCredits == "" && unlimited == "" && !balanceKnown {
 		return metrics.SubscriptionCredits{}
 	}
-	credits := metrics.SubscriptionCredits{
-		Known:      true,
-		HasCredits: strings.EqualFold(hasCredits, "true"),
-		Unlimited:  strings.EqualFold(unlimited, "true"),
+	return metrics.SubscriptionCredits{
+		Known:        true,
+		HasCredits:   strings.EqualFold(hasCredits, "true"),
+		Unlimited:    strings.EqualFold(unlimited, "true"),
+		BalanceKnown: balanceKnown,
+		Balance:      balance,
 	}
-	if value, err := strconv.ParseFloat(balance, 64); err == nil && value >= 0 {
-		credits.Balance = value
-	}
-	return credits
 }
 
 // parseCodexRateLimits reads one in-band codex.rate_limits frame. It reports
@@ -84,7 +136,6 @@ func parseCodexRateLimits(raw []byte, now time.Time) (metrics.SubscriptionQuota,
 		Type       string `json:"type"`
 		PlanType   string `json:"plan_type"`
 		RateLimits struct {
-			LimitID   string          `json:"limit_id"`
 			Primary   json.RawMessage `json:"primary"`
 			Secondary json.RawMessage `json:"secondary"`
 		} `json:"rate_limits"`
@@ -94,15 +145,13 @@ func parseCodexRateLimits(raw []byte, now time.Time) (metrics.SubscriptionQuota,
 		return metrics.SubscriptionQuota{}, false
 	}
 	report := metrics.SubscriptionQuota{
-		Plan:       event.PlanType,
-		Active:     event.RateLimits.LimitID,
+		Plan:       quotaPlan(event.PlanType),
 		Primary:    parseInBandWindow(event.RateLimits.Primary),
 		Secondary:  parseInBandWindow(event.RateLimits.Secondary),
 		Credits:    parseInBandCredits(event.Credits),
 		ObservedAt: now,
 	}
-	usable := report.Primary.Known || report.Secondary.Known || report.Credits.Known || report.Plan != "" || report.Active != ""
-	return report, usable
+	return report, quotaReported(report)
 }
 
 // observeCodexRateLimits feeds one in-band codex.rate_limits frame to the
@@ -133,17 +182,20 @@ func parseInBandWindow(raw json.RawMessage) metrics.SubscriptionWindow {
 		LimitWindowSeconds *int64   `json:"limit_window_seconds"`
 		ResetsAt           *int64   `json:"resets_at"`
 	}
-	if json.Unmarshal(raw, &wire) != nil {
+	if json.Unmarshal(raw, &wire) != nil || wire.UsedPercent == nil {
+		// Without a usable percentage the window would read as zero percent
+		// used, so it stays unreported.
 		return metrics.SubscriptionWindow{}
 	}
-	window := metrics.SubscriptionWindow{Known: true}
-	if wire.UsedPercent != nil && *wire.UsedPercent >= 0 && *wire.UsedPercent <= 100 {
-		window.UsedPercent = *wire.UsedPercent
+	percent, known := quotaPercent(*wire.UsedPercent)
+	if !known {
+		return metrics.SubscriptionWindow{}
 	}
+	window := metrics.SubscriptionWindow{Known: true, UsedPercent: percent}
 	switch {
-	case wire.WindowMinutes != nil && *wire.WindowMinutes > 0:
+	case wire.WindowMinutes != nil && *wire.WindowMinutes > 0 && *wire.WindowMinutes <= maxQuotaSeconds/60:
 		window.WindowMinutes = *wire.WindowMinutes
-	case wire.LimitWindowSeconds != nil && *wire.LimitWindowSeconds > 0:
+	case wire.LimitWindowSeconds != nil && *wire.LimitWindowSeconds > 0 && *wire.LimitWindowSeconds <= maxQuotaSeconds:
 		window.WindowMinutes = *wire.LimitWindowSeconds / 60
 	}
 	if wire.ResetsAt != nil && *wire.ResetsAt > 0 {
@@ -170,16 +222,11 @@ func parseInBandCredits(raw json.RawMessage) metrics.SubscriptionCredits {
 		return metrics.SubscriptionCredits{}
 	}
 	credits := metrics.SubscriptionCredits{Known: true, HasCredits: wire.HasCredits, Unlimited: wire.Unlimited}
-	var number float64
-	if json.Unmarshal(wire.Balance, &number) == nil {
-		credits.Balance = number
-	} else {
-		var text string
-		if json.Unmarshal(wire.Balance, &text) == nil {
-			if parsed, err := strconv.ParseFloat(text, 64); err == nil {
-				credits.Balance = parsed
-			}
-		}
+	text := string(wire.Balance)
+	if strings.HasPrefix(text, `"`) && json.Unmarshal(wire.Balance, &text) != nil {
+		return credits
 	}
+	// A missing or null balance fails the numeric parse and stays unknown.
+	credits.Balance, credits.BalanceKnown = quotaBalance(text)
 	return credits
 }

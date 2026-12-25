@@ -25,12 +25,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// envelopeLeafOpenFlags opens a key file for reading.
+const envelopeLeafOpenFlags = os.O_RDONLY
 
 // initEnvelopeKeyFile reads or creates the keyfile described by path.
 func initEnvelopeKeyFile(path string) ([][]byte, error) {
@@ -50,16 +52,8 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	defer root.Close()
 	name := filepath.Base(path)
 
-	if info, err := root.Lstat(name); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("key file %s is a symlink; refusing", path)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("inspect key file %s: %w", path, err)
-	}
-	if data, err := readEnvelopeLeaf(root, name); err == nil {
-		warnEnvelopeKeyFileACL(path)
-		return parseEnvelopeKeyset(path, data)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("read key file %s: %w", path, err)
+	if keys, err := readEnvelopeKeyLeaf(root, path); !errors.Is(err, fs.ErrNotExist) {
+		return keys, err
 	}
 
 	envelopeInitMu.Lock()
@@ -70,11 +64,8 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 	}
 	defer release()
 
-	if data, err := readEnvelopeLeaf(root, name); err == nil {
-		warnEnvelopeKeyFileACL(path)
-		return parseEnvelopeKeyset(path, data)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("read key file %s: %w", path, err)
+	if keys, err := readEnvelopeKeyLeaf(root, path); !errors.Is(err, fs.ErrNotExist) {
+		return keys, err
 	}
 
 	key := make([]byte, 32)
@@ -117,16 +108,18 @@ func initEnvelopeKeyFileWithLink(path string, linkFn func(oldname, newname strin
 			}
 		}
 		if linkUnsupported(err) {
-			if renameErr := root.Rename(tmpName, name); renameErr == nil {
-				warnEnvelopeKeyFileACL(path)
+			renameErr := root.Rename(tmpName, name)
+			if renameErr == nil {
+				warnEnvelopeKeyFileAccess(path)
 				return [][]byte{key}, nil
 			}
+			err = errors.Join(err, renameErr)
 		}
 		discard()
 		return nil, fmt.Errorf("publish key file %s: %w", path, err)
 	}
 	discard()
-	warnEnvelopeKeyFileACL(path)
+	warnEnvelopeKeyFileAccess(path)
 	return [][]byte{key}, nil
 }
 
@@ -189,71 +182,52 @@ func protectEnvelopeKeyFile(path string) error {
 	return nil
 }
 
-// warnEnvelopeKeyFileACL warns when another principal can read the keyfile.
-// The DACL is inspected as SDDL: an allow ACE whose SID is not the current
-// user's and whose mask carries read access is reported.
-func warnEnvelopeKeyFileACL(path string) {
-	descriptor, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		return
-	}
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return
-	}
-	userSID := user.User.Sid.String()
-	// SDDL form: D:<flags>(A;;<rights>;;;<sid>)...
-	sddl := descriptor.String()
-	daclIndex := strings.Index(sddl, "D:")
-	if daclIndex < 0 {
-		return
-	}
-	for _, ace := range strings.Split(sddl[daclIndex:], "(") {
-		// SDDL ACE form: (ace_type;ace_flags;rights;object_guid;inherit_object_guid;account_sid)
-		fields := strings.Split(strings.TrimSuffix(ace, ")"), ";")
-		if len(fields) != 6 || !strings.EqualFold(fields[0], "A") {
-			continue
-		}
-		mask := fields[2]
-		sid := fields[5]
-		if sid == "" || sid == userSID {
-			continue
-		}
-		// Generic read, generic all, or any of the file read bits.
-		numericMask, _ := strconv.ParseUint(mask, 0, 32)
-		if strings.Contains(mask, "GR") || strings.Contains(mask, "GA") || strings.Contains(mask, "FA") || strings.Contains(mask, "FR") ||
-			numericMask&(uint64(windows.GENERIC_READ)|uint64(windows.GENERIC_ALL)|uint64(windows.FILE_READ_DATA)) != 0 {
-			log.Printf("-transcode-envelope-key init-file:%s: the key file grants %s access; restrict it to the owner", path, sid)
-			return
-		}
+// warnEnvelopeKeyFileAccess warns when another principal can read the key file.
+func warnEnvelopeKeyFileAccess(path string) {
+	reader, err := foreignEnvelopeKeyReader(path)
+	switch {
+	case err != nil:
+		log.Printf("-transcode-envelope-key init-file:%s: cannot inspect the key file ACL: %v", path, err)
+	case reader != "":
+		log.Printf("-transcode-envelope-key init-file:%s: the key file grants %s access; restrict it to the owner", path, reader)
 	}
 }
 
-// readEnvelopeLeaf checks the opened handle against the rooted directory entry,
-// refusing symlinks and substitutions before reading key bytes.
-func readEnvelopeLeaf(root *os.Root, name string) ([]byte, error) {
-	before, err := root.Lstat(name)
+// foreignEnvelopeKeyReader names the first principal other than the current
+// user that the file's DACL allows to read it, or "" when there is none. SIDs
+// are compared in binary form: the textual descriptor abbreviates well-known
+// accounts, so a service account would not recognize itself there.
+func foreignEnvelopeKeyReader(path string) (string, error) {
+	descriptor, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	if !before.Mode().IsRegular() {
-		return nil, fmt.Errorf("key file is not a regular file")
-	}
-	file, err := root.Open(name)
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	defer file.Close()
-	opened, err := file.Stat()
+	acl, _, err := descriptor.DACL()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	after, err := root.Lstat(name)
-	if err != nil {
-		return nil, err
+	if acl == nil {
+		// A null DACL grants everyone full access.
+		return "everyone", nil
 	}
-	if !after.Mode().IsRegular() || !os.SameFile(before, opened) || !os.SameFile(after, opened) {
-		return nil, fmt.Errorf("key file changed during open")
+	const readAccess = windows.GENERIC_READ | windows.GENERIC_ALL | windows.FILE_READ_DATA
+	for i := range uint32(acl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			return "", err
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE ||
+			ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 ||
+			ace.Mask&readAccess == 0 {
+			continue
+		}
+		if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !sid.Equals(user.User.Sid) {
+			return sid.String(), nil
+		}
 	}
-	return readBoundedEnvelopeKey(file)
+	return "", nil
 }

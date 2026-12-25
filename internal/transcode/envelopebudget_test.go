@@ -1,7 +1,9 @@
 package transcode
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -231,5 +233,67 @@ func TestEnvelopeMalformedOverBudgetStaysRefused(t *testing.T) {
 	}
 	if len(observer.events) != 1 || observer.events[0].Outcome != EnvelopeOutcomeReject || observer.events[0].Reason != EnvelopeReasonMalformed {
 		t.Fatalf("events = %+v, want one malformed rejection", observer.events)
+	}
+}
+
+// countingFailingStore fails every operation and counts the lookups.
+type countingFailingStore struct {
+	failingReferenceStore
+	gets int
+}
+
+func (s *countingFailingStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	s.gets++
+	return s.failingReferenceStore.Get(ctx, key)
+}
+
+// TestReferenceStoreFailureEndsLookups proves a request stops calling the
+// reference store after its first failure, so an unresponsive store costs one
+// operation timeout instead of one for each envelope. Every reference is still
+// the named loss, and a tampered handle is still refused.
+func TestReferenceStoreFailureEndsLookups(t *testing.T) {
+	scope := testEnvelopeScope()
+	sealing := referenceCodec(t, NewMemoryReferenceStore(MemoryReferenceConfig{}), EnvelopeModeReference)
+	var parts []CanonicalPart
+	for range 3 {
+		token, _ := sealArtifact(t, sealing, scope, reasoningAnthropicBlock, familyArtifact(reasoningAnthropicBlock))
+		parts = append(parts, CanonicalReasoning{Token: token})
+	}
+	resolve := func(parts []CanonicalPart) (*countingFailingStore, *captureEnvelopeObserver, error) {
+		store := &countingFailingStore{}
+		observer := &captureEnvelopeObserver{}
+		exchange := budgetTestContext(referenceCodec(t, store, EnvelopeModeReference), scope, observer, allLossesPolicy())
+		// Two turns: the failure is remembered for the request, not the turn.
+		request := &CanonicalRequest{Turns: []CanonicalTurn{
+			{Role: CanonicalAssistant, Parts: parts[:2]},
+			{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "next"}}},
+			{Role: CanonicalAssistant, Parts: parts[2:]},
+		}}
+		var report ConversionReport
+		return store, observer, resolveReasoning(request, exchange, &report)
+	}
+
+	store, observer, err := resolve(parts)
+	if err != nil {
+		t.Fatalf("a store outage failed the exchange: %v", err)
+	}
+	if store.gets != 1 {
+		t.Fatalf("the failing store was called %d times, want 1", store.gets)
+	}
+	want := []string{EnvelopeReasonReferenceStore, EnvelopeReasonReferenceStore, EnvelopeReasonReferenceStore}
+	if reasons := observer.missReasons(); !slices.Equal(reasons, want) {
+		t.Fatalf("miss reasons = %v, want %v", reasons, want)
+	}
+
+	token := []byte(parts[2].(CanonicalReasoning).Token)
+	last := len(token) - 1
+	if token[last] == 'A' {
+		token[last] = 'B'
+	} else {
+		token[last] = 'A'
+	}
+	parts[2] = CanonicalReasoning{Token: string(token)}
+	if _, _, err := resolve(parts); !errors.Is(err, errInvalidReasoning) {
+		t.Fatalf("a tampered handle during an outage = %v, want a refusal", err)
 	}
 }

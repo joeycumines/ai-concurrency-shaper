@@ -86,7 +86,7 @@ func checkChatGPTFile(file *os.File, _ os.FileInfo) error {
 	if acl == nil {
 		return errors.New("ChatGPT credential requires protected Windows access")
 	}
-	sensitive := windows.GENERIC_ALL | windows.GENERIC_READ | windows.GENERIC_WRITE | windows.FILE_READ_DATA | windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.WRITE_DAC | windows.WRITE_OWNER | windows.DELETE
+	const sensitive uint32 = windows.GENERIC_ALL | windows.GENERIC_READ | windows.GENERIC_WRITE | windows.FILE_READ_DATA | windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.WRITE_DAC | windows.WRITE_OWNER | windows.DELETE
 	for index := uint32(0); index < uint32(acl.AceCount); index++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err = windows.GetAce(acl, index, &ace); err != nil {
@@ -99,7 +99,7 @@ func checkChatGPTFile(file *os.File, _ os.FileInfo) error {
 			return errors.New("unsupported ChatGPT credential access entry")
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		if uint32(ace.Mask)&uint32(sensitive) != 0 && !trusted(sid) {
+		if uint32(ace.Mask)&sensitive != 0 && !trusted(sid) {
 			return errors.New("ChatGPT credential grants access to another Windows principal")
 		}
 	}

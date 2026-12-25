@@ -137,7 +137,7 @@ func DecodeResponsesResponse(
 				if id == "" {
 					break
 				}
-				reasoning.PairedItemIDs = append(reasoning.PairedItemIDs, id)
+				reasoning.PairedItemIDs = append(reasoning.PairedItemIDs, pairedItemID{Type: itemTypeName(sibling), ID: id})
 			}
 		}
 		if _, ok := converted.(*CanonicalFunctionCallItem); ok {

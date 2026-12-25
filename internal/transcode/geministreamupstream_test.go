@@ -282,7 +282,7 @@ func TestGeminiUpstreamStreamFunctionCallStoresSignature(t *testing.T) {
 	if strings.Join(types, ",") != strings.Join(want, ",") {
 		t.Fatalf("types = %v, want %v", types, want)
 	}
-	flushPendingSignatures(ctx)
+	settlePendingSignatures(ctx, true)
 	key := store.Key("gemini", "call-1", "", "get_weather", json.RawMessage(`{"city":"Paris"}`))
 	if got, ok := store.Get(key); !ok || got != "sig-abc" {
 		t.Fatalf("stored signature = %q, want sig-abc", got)

@@ -38,12 +38,22 @@ type principalRoute struct {
 // breaker state. On success it deletes the header it verified (except a JWT
 // in Authorization that is itself the forwarded upstream credential) and
 // stores the principal in the request context for the exchange.
+//
+// A request the gate does not verify passes through, but still loses a
+// dedicated principal header: the credential is addressed to this proxy, and no
+// upstream may receive it. Authorization stays there, because on a passed
+// through request it is the client's own upstream credential.
 func (p *Proxy) applyPrincipalGate(w http.ResponseWriter, r *http.Request, entry *journal.Entry) (*http.Request, bool) {
-	if p.principalResolver == nil || r.Method != http.MethodPost {
+	if p.principalResolver == nil {
 		return r, true
 	}
-	route, ok := p.principalRouteFor(r)
-	if !ok {
+	var route principalRoute
+	gated := r.Method == http.MethodPost
+	if gated {
+		route, gated = p.principalRouteFor(r)
+	}
+	if !gated {
+		p.deletePrincipalHeader(r, entry, true)
 		return r, true
 	}
 	principal, err := p.principalResolver.Resolve(r.Context(), r)
@@ -51,19 +61,27 @@ func (p *Proxy) applyPrincipalGate(w http.ResponseWriter, r *http.Request, entry
 		p.writePrincipalRefusal(w, route.client, err)
 		return r, false
 	}
-	if header, ok := p.principalResolver.(transcode.PrincipalHeader); ok {
-		if name := header.ConsumedHeader(); name != "" {
-			if !header.KeepsForwardedHeader() || !route.forwardsInbound {
-				r.Header.Del(name)
-				// The journal entry cloned the headers before the gate: a
-				// verified principal credential must not be retained there.
-				if entry != nil {
-					entry.RequestHeaders.Del(name)
-				}
-			}
-		}
-	}
+	p.deletePrincipalHeader(r, entry, route.forwardsInbound)
 	return r.WithContext(transcode.WithPrincipal(r.Context(), principal)), true
+}
+
+// deletePrincipalHeader removes the header the resolver consumes from the
+// request and from its journal entry, which cloned the headers before the gate.
+// forwarded reports that the request carries the client's own credential
+// upstream, which a resolver sharing that header must leave in place.
+func (p *Proxy) deletePrincipalHeader(r *http.Request, entry *journal.Entry, forwarded bool) {
+	header, ok := p.principalResolver.(transcode.PrincipalHeader)
+	if !ok {
+		return
+	}
+	name := header.ConsumedHeader()
+	if name == "" || (forwarded && header.KeepsForwardedHeader()) {
+		return
+	}
+	r.Header.Del(name)
+	if entry != nil {
+		entry.RequestHeaders.Del(name)
+	}
 }
 
 // principalRouteFor resolves the request's route target to the gate's view:

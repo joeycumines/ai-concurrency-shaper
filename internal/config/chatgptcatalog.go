@@ -30,6 +30,7 @@ type chatGPTCatalog struct {
 // it, recording each model's advertised capabilities. It runs only after every
 // configuration check, so a rejected configuration performs no network I/O.
 func (p *Provider) fetchChatGPTCatalog(ctx context.Context) error {
+	p.chatGPTLiteModels = nil // A previous resolve's catalog is not this one's.
 	if p.ChatGPTCatalogClientVersion == "" {
 		return nil
 	}
@@ -60,9 +61,17 @@ func (p *Provider) fetchChatGPTCatalog(ctx context.Context) error {
 	if credential.AccountID != "" {
 		req.Header.Set("ChatGPT-Account-Id", credential.AccountID)
 	}
+	if credential.FedRAMP {
+		req.Header.Set("X-OpenAI-Fedramp", "true")
+	}
+	transport := &http.Transport{TLSClientConfig: tlsConfig, ForceAttemptHTTP2: true}
+	p.ConfigureUpstreamDial(transport)
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Timeout:   30 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: tlsConfig, ForceAttemptHTTP2: true},
+		Transport: transport,
+		// The credential belongs to the configured upstream only.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	resp, err := client.Do(req)
 	if err != nil {

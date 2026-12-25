@@ -116,7 +116,9 @@ func RenderMessagesResponse(
 	for _, item := range response.Items {
 		switch value := item.(type) {
 		case *CanonicalMessageItem:
-			if value.Phase.Set && !phaseLossRecorded {
+			// An exchange that seals reasoning decided each phase in
+			// sealMessagePhases: carried, or already recorded as lost.
+			if value.Phase.Set && !phaseLossRecorded && !context.sealsReasoning() {
 				phaseLossRecorded = true
 				if err := report.Lose(
 					context.lossPolicy(),

@@ -1055,7 +1055,7 @@ func TestChatReasoningReplayMode(t *testing.T) {
 	}
 	recorded := false
 	for _, loss := range offReport.Losses {
-		recorded = recorded || loss.Feature == FeatureProviderReasoningText
+		recorded = recorded || loss.Feature == FeatureAuthenticatedThinking
 	}
 	if !recorded {
 		t.Fatalf("off dropped the record silently: %+v", offReport.Losses)
@@ -1276,10 +1276,13 @@ func TestChatExtraContentPlaceholderFallback(t *testing.T) {
 		LossPolicy:          allLossesPolicy(),
 		ChatReasoningReplay: "google_extra_content",
 	}
-	request := CanonicalRequest{Turns: []CanonicalTurn{{
-		Role:  CanonicalAssistant,
-		Parts: []CanonicalPart{CanonicalFunctionCall{CallID: "call_1", Name: "lookup", Arguments: json.RawMessage(`{}`)}},
-	}}}
+	request := CanonicalRequest{Turns: []CanonicalTurn{
+		{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}},
+		{
+			Role:  CanonicalAssistant,
+			Parts: []CanonicalPart{CanonicalFunctionCall{CallID: "call_1", Name: "lookup", Arguments: json.RawMessage(`{}`)}},
+		},
+	}}
 	rendered, report, err := RenderChatRequest(request, context, context.Capabilities)
 	if err != nil {
 		t.Fatalf("render: %v", err)
@@ -1449,12 +1452,12 @@ func TestChatStreamHeldReasoningReachesTheRecord(t *testing.T) {
 }
 
 // TestChatReasoningDetailsMergeFailures proves each malformed merge path is a
-// typed upstream wire error, never a silent default: an entry without a
-// numeric index, a non-string identity member, and a shared index that
-// disagrees on one.
+// typed upstream wire error, never a silent default: an entry whose index is
+// not a number, a non-string identity member, and a shared index that disagrees
+// on one.
 func TestChatReasoningDetailsMergeFailures(t *testing.T) {
 	for name, fragments := range map[string][]string{
-		"missing numeric index": {`[{"text":"x"}]`},
+		"non-numeric index":     {`[{"index":"0","text":"x"}]`},
 		"non-string type":       {`[{"index":0,"type":5}]`},
 		"identity disagreement": {`[{"index":0,"id":"a"}]`, `[{"index":0,"id":"b"}]`},
 	} {

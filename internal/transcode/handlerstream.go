@@ -66,7 +66,7 @@ func (h *TranscodeHandler) streamResponse(
 				return true
 			}
 		}
-		body = &continuationReader{current: resp.Body, next: func() (io.ReadCloser, error) {
+		body = newContinuationReader(r, handle, resp.Body, func(hop *http.Request) (io.ReadCloser, error) {
 			if hopActive && handle.ready {
 				context.noteContinuationHop("completed")
 				hopActive = false
@@ -74,10 +74,10 @@ func (h *TranscodeHandler) streamResponse(
 			if !handle.hopPending() || !handle.ready {
 				return nil, nil
 			}
-			next, err := h.openContinuationHop(r, context, handle.takePending())
+			next, err := h.openContinuationHop(hop, context, handle.takePending())
 			hopActive = err == nil
 			return next, err
-		}}
+		})
 	}
 
 	sourceReader := NewSSEReaderWithLimits(
@@ -102,7 +102,11 @@ func (h *TranscodeHandler) streamResponse(
 	if h.cfg.Mapping.ClientProtocol == ClientMessages {
 		pingInterval = h.cfg.Mapping.AnthropicPingInterval
 	}
+	reader.onTerminal = func() { commitPendingSignatures(context) }
 	observation := runTranslatedStream(r.Context(), w, body, reader, pingInterval)
+	// The copy goroutine is not joined when the client leaves: stop conversion
+	// so nothing below races it.
+	reader.stop()
 
 	// DownstreamComplete reflects the actual write state, not the
 	// classification bucket: a converted upstream error frame whose
@@ -166,6 +170,7 @@ func (h *TranscodeHandler) streamResponse(
 		outcome.UpstreamStatus = Optional[int]{Value: http.StatusBadGateway, Set: true}
 		outcome.Provenance = ProvenanceLocalResponseConversionError
 		outcome.LocalFailure = true
+		outcome.CircuitRejected = errors.Is(observation.ReaderErr, circuitbreaker.ErrCircuitOpen)
 		outcome.DownstreamComplete = downstreamComplete
 		h.logStreamConversionError(r, observation.ReaderErr)
 	case streamOutcomeDownstreamFailure:
@@ -184,29 +189,28 @@ func (h *TranscodeHandler) streamResponse(
 		// client received (and the status metrics count).
 		outcome.UpstreamAttempted = true
 		outcome.UpstreamStatus = context.inBandStatus
-		outcome.UpstreamFailure = true
+		outcome.UpstreamFailure = semanticFailureIsUpstream(context.inBandStatus.Value)
 		if outcome.ErrorDetail == "" {
 			outcome.ErrorDetail = fmt.Sprintf("the upstream reported an in-band error (%d)", context.inBandStatus.Value)
 		}
 	}
 	if context.LaterHopStatus.Set {
-		// A later hop's own failure classifies the exchange.
+		// A later hop's own error classifies the exchange, exactly as it
+		// does without streaming: the hop answered, so the exchange is an
+		// upstream HTTP outcome, and only a failure status feeds the breaker.
 		outcome.UpstreamAttempted = true
 		outcome.UpstreamStatus = context.LaterHopStatus
-		outcome.UpstreamFailure = true
-		if context.LaterHopRetryAfter.Set {
-			outcome.RetryAfter = context.LaterHopRetryAfter
+		outcome.UpstreamFailure = context.LaterHopFailure
+		outcome.RetryAfter = context.LaterHopRetryAfter
+		if classification == streamOutcomeUpstreamFailure {
+			outcome.Provenance = ProvenanceUpstreamHTTP
 		}
 	}
 	h.recordOutcome(r, outcome)
-	// Thought signatures accepted by the stream commit only on success: a
-	// truncated, aborted, or failed stream never retains a signature the
-	// client did not receive.
-	if classification == streamOutcomeSuccess {
-		flushPendingSignatures(context)
-	} else {
-		discardPendingSignatures(context)
-	}
+	// Thought signatures are kept only on success: a truncated, aborted, or
+	// failed stream, including one whose terminal could not be written, never
+	// retains a signature the client did not receive.
+	settlePendingSignatures(context, classification == streamOutcomeSuccess)
 	// The streamed classification ran: the diagnostic record may now report
 	// StreamOutcome (its zero value is a success, so an exchange that never
 	// reached this point must not claim one).
@@ -231,9 +235,7 @@ func (h *TranscodeHandler) streamResponse(
 				}
 				store := context.storagePreference()
 				storeFalse := store != nil && !*store
-				if dropped := h.cfg.Continuity.RecordEvicted(r.Context(), context.ReasoningCodec.EnvelopeKeys(), context.continuityMappingKey, id, turns, depth, storeFalse); dropped > 0 {
-					h.logRequestError(r, fmt.Errorf("[local_response_conversion_error] continuity store evicted %d chain(s) at capacity/TTL bound", dropped))
-				}
+				h.recordContinuity(r, context, id, turns, depth, storeFalse)
 			}
 		}
 	}
@@ -257,40 +259,40 @@ func (h *TranscodeHandler) streamFailureDetail(o streamObservation) string {
 
 // openContinuationHop dials the next continuation hop and returns its body.
 func (h *TranscodeHandler) openContinuationHop(r *http.Request, context *ExchangeContext, token string) (io.ReadCloser, error) {
-	request := *context.CanonicalRequest
-	request.ContinuationToken = token
-	body, _, err := h.renderUpstream(request, context)
+	resp, receivedAt, err := h.dialContinuationHop(r, context, token)
 	if err != nil {
-		context.noteContinuationHop("local_error")
-		return nil, fmt.Errorf("%w: %w", errContinuationHopLocal, err)
-	}
-	outReq, err := h.buildUpstreamRequest(r, body, context)
-	if err != nil {
-		context.noteContinuationHop("local_error")
-		return nil, fmt.Errorf("%w: %w", errContinuationHopLocal, err)
-	}
-	resp, err := h.roundTrip(outReq)
-	receivedAt := time.Now()
-	if err != nil {
-		if resp != nil && resp.Body != nil {
-			resp.Body.Close()
+		switch {
+		case r.Context().Err() != nil && isContextCancellationError(err):
+			context.noteContinuationHop("client_canceled")
+		case errors.Is(err, errContinuationHopLocal):
+			context.noteContinuationHop("local_error")
+		default:
+			context.noteContinuationHop("upstream_error")
 		}
-		context.noteContinuationHop("upstream_error")
+		if errors.Is(err, circuitbreaker.ErrCircuitOpen) {
+			// The failure that opened the circuit is already recorded; the
+			// rejection itself says nothing about the upstream.
+			err = fmt.Errorf("%w: %w", errContinuationHopLocal, err)
+		}
 		return nil, err
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		resp.Body.Close()
+		defer resp.Body.Close()
 		context.noteContinuationHop("upstream_error")
+		apiErr, readErr := ReadCanonicalUpstreamError(resp, h.cfg.Mapping.UpstreamProtocol, h.cfg.BodyLimits.ErrorResponseBytes)
+		if readErr != nil {
+			apiErr.Message = "read upstream error body: " + readErr.Error()
+		}
 		// The later hop's status and hold signal are the exchange's
 		// definitive observed outcome.
+		now := time.Now()
 		context.LaterHopStatus = Optional[int]{Value: resp.StatusCode, Set: true}
-		if resp.Header.Get("Retry-After") != "" {
-			context.LaterHopRetryAfter = Optional[time.Duration]{
-				Value: circuitbreaker.ParseRetryAfter(resp.Header, receivedAt, time.Now()),
-				Set:   true,
-			}
+		context.LaterHopFailure = circuitbreaker.IsFailureStatusWithHeaders(resp.StatusCode, resp.Header, receivedAt, now)
+		context.LaterHopRetryAfter = Optional[time.Duration]{
+			Value: circuitbreaker.ParseRetryAfter(resp.Header, receivedAt, now),
+			Set:   resp.Header.Get("Retry-After") != "",
 		}
-		return nil, fmt.Errorf("continuation hop upstream status %d", resp.StatusCode)
+		return nil, fmt.Errorf("continuation hop upstream status %d: %s", resp.StatusCode, apiErr.Message)
 	}
 	return resp.Body, nil
 }

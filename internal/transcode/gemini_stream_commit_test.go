@@ -70,7 +70,7 @@ func TestGeminiStreamChunkCommitsOnlyWhenWhole(t *testing.T) {
 		if n := store.Len(); n != 0 {
 			t.Fatalf("signature store holds %d entries before the stream commits, want 0", n)
 		}
-		flushPendingSignatures(ctx)
+		settlePendingSignatures(ctx, true)
 		key := store.Key(ctx.GeminiSignatureScope, "c1", "", "f", json.RawMessage(`{}`))
 		if sig, ok := store.Get(key); !ok || sig != "sig" {
 			t.Fatalf("stored signature = %q, %v; want sig, true", sig, ok)
@@ -85,7 +85,7 @@ func TestGeminiStreamChunkCommitsOnlyWhenWhole(t *testing.T) {
 		)}); err != nil {
 			t.Fatalf("accepted call: %v", err)
 		}
-		discardPendingSignatures(ctx)
+		settlePendingSignatures(ctx, false)
 		if n := store.Len(); n != 0 {
 			t.Fatalf("signature store holds %d entries after a failed stream, want 0", n)
 		}

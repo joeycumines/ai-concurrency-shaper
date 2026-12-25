@@ -85,10 +85,94 @@ func TestSubscriptionJSONClientUsesUpstreamSSE(t *testing.T) {
 			if rec.Code != tc.status {
 				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 			}
+			if tc.name == "in-band error" && !strings.Contains(rec.Body.String(), "usage limit reached") {
+				t.Fatalf("the upstream's own message was replaced: %s", rec.Body.String())
+			}
 			if tc.status == http.StatusOK && !strings.Contains(rec.Body.String(), "The weather in Tokyo") {
 				t.Fatalf("missing complete response text: %s", rec.Body.String())
 			}
 		})
+	}
+}
+
+// TestSubscriptionInBandFailureClassification proves a failure inside a 200
+// stream classifies the same way for a JSON and a streaming client: a refused
+// request and an unsupported event never count against the upstream's health,
+// a rate limit does, and the client always reads the upstream's own message.
+func TestSubscriptionInBandFailureClassification(t *testing.T) {
+	claims, err := json.Marshal(map[string]any{
+		"sub":                         "subscription-user",
+		"exp":                         time.Now().Add(time.Hour).Unix(),
+		"https://api.openai.com/auth": map[string]string{"chatgpt_account_id": "account", "chatgpt_user_id": "user"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := json.Marshal(map[string]any{"auth_mode": "chatgpt", "tokens": map[string]string{
+		"access_token": "e30." + base64.RawURLEncoding.EncodeToString(claims) + ".mock",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "credential.json")
+	if err := os.WriteFile(path, doc, 0600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := auth.NewChatGPTSource(auth.ChatGPTConfig{Profile: auth.ChatGPTCodex, CredentialFile: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, _, ok := strings.Cut(string(testcorpus.ResponsesStreamSSE()), "event: response.output_item.added")
+	if !ok {
+		t.Fatal("missing fixture item")
+	}
+	for _, tc := range []struct {
+		name            string
+		frames          string
+		message         string
+		status          int // 0: no in-band status to observe
+		upstreamFailure bool
+		localFailure    bool
+	}{
+		{"refused request", `event: error` + "\n" + `data: {"type":"error","status":400,"error":{"code":"context_length_exceeded","message":"input is too long"}}` + "\n\n",
+			"input is too long", http.StatusBadRequest, false, false},
+		{"rate limit after the stream began", created + `event: error` + "\n" + `data: {"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"usage limit reached"}}` + "\n\n",
+			"usage limit reached", http.StatusTooManyRequests, true, false},
+		{"unsupported event", created + `event: response.brand_new` + "\n" + `data: {"type":"response.brand_new","sequence_number":900}` + "\n\n",
+			"response.brand_new", 0, false, true},
+	} {
+		for _, stream := range []string{"false", "true"} {
+			t.Run(tc.name+" stream="+stream, func(t *testing.T) {
+				mapping := messagesMapping(t, UpstreamResponses)
+				mapping.ModelMap = ModelMap{AllowIdentity: true}
+				mapping.Auth = AuthPolicy{Mode: AuthBearer, Secret: source}
+				mapping.LossPolicy = allLossesPolicy()
+				handler := NewTranscodeHandler(HandlerConfig{
+					Mapping:  mapping,
+					Upstream: mustParseURL(t, "https://upstream.example"),
+				}, func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(tc.frames))}, nil
+				}, nil)
+				req := httptest.NewRequest(http.MethodPost, "/v1/messages",
+					strings.NewReader(`{"model":"mock","stream":`+stream+`,"max_tokens":100,"messages":[{"role":"user","content":"Weather?"}]}`))
+				ctx, sink := WithOutcomeSink(req.Context())
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req.WithContext(ctx))
+				if !strings.Contains(rec.Body.String(), tc.message) {
+					t.Errorf("body = %s, want %q", rec.Body.String(), tc.message)
+				}
+				outcome, ok := sink.Load()
+				if !ok {
+					t.Fatal("no outcome recorded")
+				}
+				if outcome.UpstreamFailure != tc.upstreamFailure || outcome.LocalFailure != tc.localFailure {
+					t.Errorf("outcome = %+v, want upstream failure %v and local failure %v", outcome, tc.upstreamFailure, tc.localFailure)
+				}
+				if tc.status != 0 && outcome.UpstreamStatus.Value != tc.status {
+					t.Errorf("observed status = %d, want %d", outcome.UpstreamStatus.Value, tc.status)
+				}
+			})
+		}
 	}
 }
 

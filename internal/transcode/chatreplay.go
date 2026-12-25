@@ -2,12 +2,10 @@ package transcode
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"maps"
-
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
@@ -57,7 +55,7 @@ func chatReplayFacts(body []byte) (ChatReplayFacts, error) {
 			facts.ReasoningText = reasoningText
 			facts.SourceField = strings.TrimPrefix(reasoningPath, "choices[].message.")
 		}
-		if len(message.ReasoningDetails) > 0 {
+		if !emptyReasoningDetails(message.ReasoningDetails) {
 			canonical, err := CanonicalJSON(message.ReasoningDetails)
 			if err != nil {
 				return facts, upstreamWireError(UpstreamChatCompletions, 0, fmt.Errorf("reasoning_details: %w", err))
@@ -103,7 +101,7 @@ func chatReplayFactsOrLoss(body []byte, context *ExchangeContext, report *Conver
 }
 
 // sealChatReasoning captures the active mode's reasoning text as a
-// chat_reasoning_text record and prepends its carrier to the response.
+// chat_reasoning_text record and appends its carrier to the response.
 func sealChatReasoning(
 	response *CanonicalResponse,
 	facts ChatReplayFacts,
@@ -227,317 +225,337 @@ func sealExtraContentSignatures(
 	return nil
 }
 
-// sealStreamReasoning seals the streamed assistant reasoning as one record and
-// returns its carrier item's events.
-func (s *chatResponsesStreamState) sealStreamReasoning() ([]ResponsesSSEEvent, error) {
-	sourceField := s.reasoningSourceField
-	if sourceField == "" {
-		sourceField = "reasoning"
+// replayCaptureLimit bounds the reasoning text and the reasoning details one
+// stream retains for replay: more than one artifact may hold is never sealed.
+func (s *chatResponsesStreamState) replayCaptureLimit() int {
+	if codec := s.ctx.ReasoningCodec; codec != nil && codec.MaxArtifactBytes > 0 {
+		return codec.MaxArtifactBytes
 	}
-	var text strings.Builder
-	text.WriteString(s.reasoningSeen.String())
-	// Reasoning held behind an incomplete tool call has not been converted yet,
-	// but it belongs to this turn: it is released after the seal, so reading
-	// only the converted text would drop it from the record.
-	for _, held := range s.heldContent {
-		heldText, _, _ := resolveChatReasoningSpelling(held.Reasoning, held.ReasoningContent, "reasoning", "reasoning_content")
-		text.WriteString(heldText)
-	}
-	record, err := json.Marshal(map[string]string{"text": text.String(), "source_field": sourceField})
-	if err != nil {
-		return nil, err
-	}
-	unit, err := replayUnitFromArtifact(reasoningChatReasoningText, record)
-	if err != nil {
-		return nil, err
-	}
-	token, ok := s.ctx.sealReasoningUnits(nil, unit)
-	if !ok {
-		return nil, s.report.Lose(s.policy, FeatureAuthenticatedThinking, "choices[].delta.reasoning",
-			"the assistant reasoning text cannot be carried for this exchange")
-	}
-	if err := s.budget.addItem(); err != nil {
-		return nil, s.wireError(err)
-	}
-	// The carrier is a separate item: close whatever block is still open first.
-	closes, err := s.closeOpenMessageItem()
-	if err != nil {
-		return nil, err
-	}
-	reasoningCloses, err := s.closeOpenReasoningItem()
-	if err != nil {
-		return nil, err
-	}
-	item := sealedReasoningItem(s.ctx.IDs.New("rs_"), token)
-	outputIndex := s.itemIndex
-	s.itemIndex++
-	s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, openPartIndex: -1, item: item})
-	// Hold the carrier for the terminal release: a tool-use block can still be
-	// open here, and a reasoning item emitted inside it fails the downstream
-	// stream lifecycle. The held events are built after the item closures.
-	s.heldCarriers = append(s.heldCarriers, heldCarrier{outputIndex: outputIndex, item: item})
-	return append(closes, reasoningCloses...), nil
+	return maxStreamAccumulatedBytes
 }
 
-// mergeReasoningDetailsFragment folds one streamed details array into the
-// per-index merge: text, summary, and data concatenate; signature, id, and
-// format take the last non-empty value; other members keep the first value;
-// and a shared index must agree on its identity.
-func (s *chatResponsesStreamState) mergeReasoningDetailsFragment(raw json.RawMessage) error {
-	// A delta may carry one entry object or an array of them.
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) > 0 && trimmed[0] == '{' {
-		trimmed = append(append([]byte("["), trimmed...), ']')
+// captureReasoning retains streamed reasoning text for the replay record and for
+// the think probe. Text neither needs is not retained, and text beyond the bound
+// is released: the answer does not depend on it, so the stream goes on and the
+// missing record is a loss.
+func (s *chatResponsesStreamState) captureReasoning(text string) {
+	mode := s.ctx.chatReplayMode()
+	replayed := mode == "reasoning_content" || mode == "reasoning"
+	if s.reasoningOverflow || !replayed && s.thinkDecided {
+		return
 	}
-	var entries []map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &entries); err != nil {
-		return s.wireError(fmt.Errorf("reasoning_details: %w", err))
+	if s.reasoningSeen.Len()+len(text) > s.replayCaptureLimit() {
+		s.reasoningOverflow = true
+		s.reasoningSeen.Reset()
+		return
 	}
-	if s.detailsMerged == nil {
-		s.detailsMerged = make(map[int]map[string]any)
+	s.reasoningSeen.WriteString(text)
+}
+
+// captureCallSignature retains the Gemini-compat signature a fragment carries on
+// the call the fragment was attributed to: a fragment need not repeat the id.
+func (s *chatResponsesStreamState) captureCallSignature(pending *pendingToolCall, call ChatToolCallDelta) error {
+	if len(call.ExtraContent) == 0 || s.ctx.chatReplayMode() != "google_extra_content" {
+		return nil
 	}
-	for _, entry := range entries {
-		var index int
-		rawIndex, ok := entry["index"]
-		if !ok || json.Unmarshal(rawIndex, &index) != nil {
-			return s.wireError(errors.New("a reasoning_details entry has no numeric index"))
+	signature := googleThoughtSignature(call.ExtraContent)
+	if signature == "" {
+		return nil
+	}
+	if pending == nil {
+		return s.report.Lose(s.policy, FeatureAuthenticatedThinking, "choices[].delta.tool_calls[].extra_content",
+			"the thought signature names no tool call of this reply")
+	}
+	if pending.thoughtSignature == signature {
+		return nil
+	}
+	if err := s.chargeIdentity(len(signature)); err != nil {
+		return err
+	}
+	pending.thoughtSignature = signature
+	return nil
+}
+
+// loseLateReplay records replay data on a repeated terminal chunk: the reply is
+// already sealed, so the data cannot join its record. An exact redelivery of
+// what was captured loses nothing.
+func (s *chatResponsesStreamState) loseLateReplay(chunk ChatStreamResponse) error {
+	if s.lateReplayLost {
+		return nil
+	}
+	for _, choice := range chunk.Choices {
+		delta := choice.Delta
+		if delta == nil {
+			continue
 		}
-		merged, ok := s.detailsMerged[index]
-		if !ok {
-			merged = make(map[string]any)
-			s.detailsMerged[index] = merged
+		late := false
+		switch s.ctx.chatReplayMode() {
+		case "google_extra_content":
+			signature := googleThoughtSignature(delta.ExtraContent)
+			late = signature != "" && signature != s.extraMessage
+		case "reasoning_details":
+			late = !emptyReasoningDetails(delta.ReasoningDetails) && !bytes.Equal(delta.ReasoningDetails, s.details.last)
 		}
-		for name, value := range entry {
-			if name == "index" {
-				continue
-			}
-			var text string
-			isString := json.Unmarshal(value, &text) == nil
-			switch name {
-			case "type", "id", "format":
-				if !isString {
-					return s.wireError(fmt.Errorf("reasoning_details %s is not a string", name))
-				}
-				if existing, present := merged[name].(string); present && existing != "" && text != "" && existing != text {
-					return s.wireError(fmt.Errorf("reasoning_details index %d disagrees on %s", index, name))
-				}
-				if text != "" {
-					merged[name] = text
-				}
-			case "text", "summary", "data":
-				if !isString {
-					return s.wireError(fmt.Errorf("reasoning_details %s is not a string", name))
-				}
-				if existing, ok := merged[name].(string); ok {
-					merged[name] = existing + text
-				} else {
-					merged[name] = text
-				}
-			case "signature":
-				if text != "" {
-					merged[name] = text
-				}
-			default:
-				if _, present := merged[name]; !present {
-					merged[name] = value
-				}
-			}
+		if !late {
+			continue
 		}
+		if err := s.report.Lose(s.policy, FeatureAuthenticatedThinking, "choices[].delta",
+			"replay data that follows the finish reason cannot join the sealed record"); err != nil {
+			return err
+		}
+		s.lateReplayLost = true
+		return nil
 	}
 	return nil
 }
 
-// mergedReasoningDetails renders the merged entries in ascending index order.
-func (s *chatResponsesStreamState) mergedReasoningDetails() ([]byte, error) {
-	if len(s.detailsMerged) == 0 {
-		return nil, nil
-	}
-	indexes := make([]int, 0, len(s.detailsMerged))
-	for index := range s.detailsMerged {
-		indexes = append(indexes, index)
-	}
-	sort.Ints(indexes)
-	out := make([]map[string]any, 0, len(indexes))
-	for _, index := range indexes {
-		entry := map[string]any{"index": index}
-		maps.Copy(entry, s.detailsMerged[index])
-		out = append(out, entry)
-	}
-	return json.Marshal(out)
-}
-
-// hasHeldReasoning reports whether content held behind an incomplete tool call
-// carries reasoning the sealed record must still include.
-func (s *chatResponsesStreamState) hasHeldReasoning() bool {
-	for _, held := range s.heldContent {
-		if derefStr(held.Reasoning) != "" || derefStr(held.ReasoningContent) != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// sealStreamReplay seals the active mode's streamed artifacts into carriers.
+// sealStreamReplay seals the active mode's streamed artifacts and returns the
+// events of their carrier items. finish calls it once the whole reply has been
+// converted.
 func (s *chatResponsesStreamState) sealStreamReplay() ([]ResponsesSSEEvent, error) {
-	mode := s.ctx.chatReplayMode()
-	if mode == "" || s.replayNoted {
-		return nil, nil
-	}
-	s.replayNoted = true
-	switch mode {
+	switch s.ctx.chatReplayMode() {
 	case "reasoning_content", "reasoning":
-		if s.reasoningSeen.Len() == 0 && !s.hasHeldReasoning() {
+		if s.reasoningOverflow {
+			return nil, s.loseOversizedReplay("choices[].delta.reasoning")
+		}
+		if s.reasoningSeen.Len() == 0 {
 			return nil, nil
 		}
-		return s.sealStreamReasoning()
-	case "reasoning_details":
-		// Content held behind an incomplete tool call is released after the
-		// seal, so its details are folded in here before the merge is read.
-		for _, held := range s.heldContent {
-			if len(held.ReasoningDetails) > 0 {
-				if err := s.mergeReasoningDetailsFragment(held.ReasoningDetails); err != nil {
-					return nil, err
-				}
-			}
+		record, err := json.Marshal(map[string]string{"text": s.reasoningSeen.String(), "source_field": s.reasoningSourceField})
+		if err != nil {
+			return nil, err
 		}
-		details, err := s.mergedReasoningDetails()
+		return s.sealStreamCarrier(reasoningChatReasoningText, record, s.replyCallAnchor(),
+			"choices[].delta.reasoning", "the assistant reasoning text cannot be carried for this exchange")
+	case "reasoning_details":
+		if s.details.overflow {
+			return nil, s.loseOversizedReplay("choices[].delta.reasoning_details")
+		}
+		details, err := s.details.render()
 		if err != nil || len(details) == 0 {
 			return nil, err
 		}
-		return s.sealStreamCarrier(reasoningChatReasoningDetails, details)
+		return s.sealStreamCarrier(reasoningChatReasoningDetails, details, s.replyCallAnchor(),
+			"choices[].delta.reasoning_details", "the streamed reasoning cannot be carried for this exchange")
 	case "google_extra_content":
 		return s.sealStreamExtraContent()
 	}
 	return nil, nil
 }
 
-// sealStreamCarrier seals one artifact as a carrier reasoning item.
-func (s *chatResponsesStreamState) sealStreamCarrier(family reasoningFamily, artifact []byte) ([]ResponsesSSEEvent, error) {
+// loseOversizedReplay records reasoning that outgrew the capture bound.
+func (s *chatResponsesStreamState) loseOversizedReplay(path string) error {
+	return s.report.Lose(s.policy, FeatureAuthenticatedThinking, path,
+		fmt.Sprintf("the streamed reasoning exceeds the %d-byte bound of one replay record", s.replayCaptureLimit()))
+}
+
+// sealStreamCarrier seals one artifact and returns the events of its carrier
+// reasoning item. lost is the detail reported when it cannot be sealed.
+func (s *chatResponsesStreamState) sealStreamCarrier(
+	family reasoningFamily,
+	artifact []byte,
+	anchor ReplayAnchor,
+	path, lost string,
+) ([]ResponsesSSEEvent, error) {
 	unit, err := replayUnitFromArtifact(family, artifact)
 	if err != nil {
 		return nil, err
 	}
+	unit.Anchor = anchor
 	token, ok := s.ctx.sealReasoningUnits(nil, unit)
 	if !ok {
-		return nil, s.report.Lose(s.policy, FeatureAuthenticatedThinking, "choices[].delta",
-			"the streamed reasoning cannot be carried for this exchange")
+		return nil, s.report.Lose(s.policy, FeatureAuthenticatedThinking, path, lost)
 	}
 	if err := s.budget.addItem(); err != nil {
 		return nil, s.wireError(err)
-	}
-	// The carrier is a separate item: close whatever block is still open first.
-	closes, err := s.closeOpenMessageItem()
-	if err != nil {
-		return nil, err
-	}
-	reasoningCloses, err := s.closeOpenReasoningItem()
-	if err != nil {
-		return nil, err
 	}
 	item := sealedReasoningItem(s.ctx.IDs.New("rs_"), token)
 	outputIndex := s.itemIndex
 	s.itemIndex++
 	s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, openPartIndex: -1, item: item})
-	// Held like the reasoning-text carrier: it must follow the terminal's item
-	// closures, never interrupt an open tool-use block.
-	s.heldCarriers = append(s.heldCarriers, heldCarrier{outputIndex: outputIndex, item: item})
-	return append(closes, reasoningCloses...), nil
+	return []ResponsesSSEEvent{
+		s.builder.OutputItemAdded(outputIndex, item),
+		s.builder.OutputItemDone(outputIndex, item),
+	}, nil
 }
 
-// sealStreamExtraContent seals the streamed Google thought signatures.
+// sealStreamExtraContent seals the streamed Google thought signatures: the
+// message-level one, then each call's in the order the calls were announced.
 func (s *chatResponsesStreamState) sealStreamExtraContent() ([]ResponsesSSEEvent, error) {
-	// The carriers are separate items: close whatever block is open first.
-	closures, err := s.closeOpenMessageItem()
-	if err != nil {
-		return nil, err
-	}
-	reasoningClosures, err := s.closeOpenReasoningItem()
-	if err != nil {
-		return nil, err
-	}
-	events := append(closures, reasoningClosures...)
-	seal := func(signature, level, callID, namespace, fnName, args string) error {
+	const lost = "the thought signature cannot be carried for this exchange"
+	var events []ResponsesSSEEvent
+	seal := func(signature, level string, anchor ReplayAnchor) error {
 		record, err := json.Marshal(map[string]string{"signature": signature, "level": level})
 		if err != nil {
 			return err
 		}
-		unit, err := replayUnitFromArtifact(reasoningChatExtraContentSignature, record)
+		sealed, err := s.sealStreamCarrier(reasoningChatExtraContentSignature, record, anchor, "choices[].delta.extra_content", lost)
 		if err != nil {
 			return err
 		}
-		unit.Anchor.CallID = callID
-		if callID != "" {
-			unit.Anchor.Namespace, unit.Anchor.FnName, unit.Anchor.ArgsSHA256 = namespace, fnName, canonicalArgsSHA256(json.RawMessage(args))
-		}
-		token, ok := s.ctx.sealReasoningUnits(nil, unit)
-		if !ok {
-			return s.report.Lose(s.policy, FeatureAuthenticatedThinking, "choices[].delta.extra_content",
-				"the thought signature cannot be carried for this exchange")
-		}
-		if err := s.budget.addItem(); err != nil {
-			return s.wireError(err)
-		}
-		item := sealedReasoningItem(s.ctx.IDs.New("rs_"), token)
-		outputIndex := s.itemIndex
-		s.itemIndex++
-		s.items = append(s.items, openResponsesItem{outputIndex: outputIndex, openPartIndex: -1, item: item})
-		s.heldCarriers = append(s.heldCarriers, heldCarrier{outputIndex: outputIndex, item: item})
+		events = append(events, sealed...)
 		return nil
 	}
 	if s.extraMessage != "" {
-		if err := seal(s.extraMessage, "message", "", "", "", ""); err != nil {
+		if err := seal(s.extraMessage, "message", ReplayAnchor{}); err != nil {
 			return nil, err
 		}
 	}
-	ids := make([]string, 0, len(s.extraCalls))
-	for id := range s.extraCalls {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		namespace, name, arguments, found := s.streamCallIdentity(id)
-		if !found {
-			namespace, name, arguments = "", "", ""
+	for _, pending := range s.startedCalls() {
+		if pending.thoughtSignature == "" {
+			continue
 		}
-		if err := seal(s.extraCalls[id], "tool_call", id, namespace, name, arguments); err != nil {
+		namespace, name, arguments := s.streamCallIdentity(pending)
+		if err := seal(pending.thoughtSignature, "tool_call", s.streamCallAnchor(pending)); err != nil {
 			return nil, err
 		}
 		// The store write is deferred to stream success like every other
-		// streamed signature, so a truncated stream retains nothing. An
-		// unknown call still seals under its call id; it just cannot be
-		// addressed in the identity-keyed store.
-		if s.ctx.GeminiSignatures == nil || !found {
+		// streamed signature, so a truncated stream retains nothing.
+		if s.ctx.GeminiSignatures == nil {
 			continue
 		}
-		key := s.ctx.GeminiSignatures.Key(s.ctx.GeminiSignatureScope, id, namespace, name, json.RawMessage(arguments))
-		s.ctx.pendingSignatures = append(s.ctx.pendingSignatures, pendingSignature{key: key, signature: s.extraCalls[id]})
+		key := s.ctx.GeminiSignatures.Key(s.ctx.GeminiSignatureScope, pending.callID, namespace, name, json.RawMessage(arguments))
+		s.ctx.pendingSignatures = append(s.ctx.pendingSignatures, pendingSignature{key: key, signature: pending.thoughtSignature})
 	}
 	return events, nil
 }
 
+// startedCalls returns the announced tool calls in output order. Sealed calls
+// live in closedCalls rather than pendingCalls, so both are included.
+func (s *chatResponsesStreamState) startedCalls() []*pendingToolCall {
+	calls := slices.Clone(s.closedCalls)
+	for _, pending := range s.pendingCalls {
+		if pending.started {
+			calls = append(calls, pending)
+		}
+	}
+	slices.SortFunc(calls, func(a, b *pendingToolCall) int { return cmp.Compare(a.outputIndex, b.outputIndex) })
+	return calls
+}
+
 // streamCallIdentity returns the identity a streamed call was emitted with:
 // the same namespace, name and materialized arguments the client received.
-// Sealed calls live in closedCalls rather than items, so both are searched.
-func (s *chatResponsesStreamState) streamCallIdentity(id string) (namespace, name, arguments string, ok bool) {
-	for _, pending := range s.closedCalls {
-		if pending.callID == id {
-			name, namespace = s.ctx.ToolNames.clientCallName(pending.name)
-			arguments = pending.complete.String()
-			if arguments == "" {
-				arguments = "{}"
+func (s *chatResponsesStreamState) streamCallIdentity(pending *pendingToolCall) (namespace, name, arguments string) {
+	name, namespace = s.ctx.ToolNames.clientCallName(pending.name)
+	arguments = pending.complete.String()
+	if arguments == "" {
+		arguments = "{}"
+	}
+	return namespace, name, arguments
+}
+
+// streamCallAnchor places a record on one streamed tool call.
+func (s *chatResponsesStreamState) streamCallAnchor(pending *pendingToolCall) ReplayAnchor {
+	namespace, name, arguments := s.streamCallIdentity(pending)
+	return ReplayAnchor{
+		CallID: pending.callID, Namespace: namespace, FnName: name, ArgsSHA256: canonicalArgsSHA256(json.RawMessage(arguments)),
+	}
+}
+
+// replyCallAnchor places a reply-wide record on the reply's first tool call. A
+// client that stores output items one by one may replay the reply as several
+// assistant turns, and the call is what says which of them the record is for. A
+// reply without calls, or whose identity no anchor can hold, stays unanchored.
+func (s *chatResponsesStreamState) replyCallAnchor() ReplayAnchor {
+	calls := s.startedCalls()
+	if len(calls) == 0 {
+		return ReplayAnchor{}
+	}
+	anchor := s.streamCallAnchor(calls[0])
+	if encoded, err := anchor.Encode(); err != nil || len(encoded) > EnvelopeMaxAnchorBytes {
+		return ReplayAnchor{}
+	}
+	return anchor
+}
+
+// attachChatReplayRecords moves each restored chat record that names a tool call
+// to the turn holding that call, when the client replayed one reply as several
+// adjacent assistant turns. Only the call's full identity, found exactly once,
+// moves a record; otherwise it stays where the client put it. The turns passed in
+// are not modified.
+func attachChatReplayRecords(turns []CanonicalTurn) []CanonicalTurn {
+	out := slices.Clone(turns)
+	for start := 0; start < len(out); start++ {
+		end := start
+		for end < len(out) && out[end].Role == CanonicalAssistant {
+			end++
+		}
+		if end-start > 1 {
+			attachRunRecords(out[start:end])
+		}
+		start = max(start, end-1)
+	}
+	return out
+}
+
+// attachRunRecords applies attachChatReplayRecords to one run of adjacent
+// assistant turns.
+func attachRunRecords(run []CanonicalTurn) {
+	holders := func(call GeminiSignatureKey) (indexes []int) {
+		for i, turn := range run {
+			for _, part := range turn.Parts {
+				if value, ok := part.(CanonicalFunctionCall); ok && value.CallID == call.CallID && canonicalCallKey(value) == call {
+					indexes = append(indexes, i)
+				}
 			}
-			return namespace, name, arguments, true
+		}
+		return indexes
+	}
+	for i := range run {
+		var kept []CanonicalPart
+		moved := make(map[int][]CanonicalPart)
+		content := false
+		for _, part := range run[i].Parts {
+			record, ok := part.(CanonicalReasoning)
+			content = content || !ok
+			if ok && record.Call.CallID != "" && isChatReplayFamily(record.Kind) {
+				if found := holders(record.Call); len(found) == 1 && found[0] != i {
+					moved[found[0]] = append(moved[found[0]], part)
+					continue
+				}
+			}
+			kept = append(kept, part)
+		}
+		// A turn of records alone would be left empty: it stays as it is.
+		if len(moved) == 0 || !content {
+			continue
+		}
+		run[i].Parts = kept
+		for target, records := range moved {
+			run[target].Parts = slices.Concat(run[target].Parts, records)
 		}
 	}
-	for _, pending := range s.pendingCalls {
-		if pending.callID == id {
-			name, namespace = s.ctx.ToolNames.clientCallName(pending.name)
-			arguments = pending.complete.String()
-			if arguments == "" {
-				arguments = "{}"
+}
+
+// canonicalCallKey is a call's identity in the form a record's anchor names it.
+func canonicalCallKey(call CanonicalFunctionCall) GeminiSignatureKey {
+	return GeminiSignatureKey{
+		CallID: call.CallID, Namespace: call.Namespace, Function: call.Name, ArgsSHA256: canonicalArgsSHA256(call.Arguments),
+	}
+}
+
+// isChatReplayFamily reports whether a record came from a chat upstream.
+func isChatReplayFamily(family reasoningFamily) bool {
+	switch family {
+	case reasoningChatReasoningText, reasoningChatReasoningDetails, reasoningChatExtraContentSignature:
+		return true
+	}
+	return false
+}
+
+// firstCurrentTurn returns the index after the last user turn that holds more
+// than tool results: the assistant turns from there on are the current turn, the
+// only ones whose thought signatures Gemini validates.
+func firstCurrentTurn(turns []CanonicalTurn) int {
+	for i, turn := range slices.Backward(turns) {
+		if turn.Role != CanonicalUser {
+			continue
+		}
+		for _, part := range turn.Parts {
+			if _, result := part.(CanonicalFunctionResult); !result {
+				return i + 1
 			}
-			return namespace, name, arguments, true
 		}
 	}
-	return "", "", "", false
+	return len(turns)
 }

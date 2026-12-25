@@ -222,7 +222,7 @@ func (c *ReasoningCodec) maxEncodedEnvelopeBytes() int {
 }
 
 // sealUnits builds the shared inner plaintext for scope and seals it.
-func (c *ReasoningCodec) sealUnits(scope ExchangeScope, prefixDigest []byte, units []ReplayUnit) (string, int, error) {
+func (c *ReasoningCodec) sealUnits(ctx context.Context, scope ExchangeScope, prefixDigest []byte, units []ReplayUnit) (string, int, error) {
 	if c == nil {
 		return "", 0, errors.New("no reasoning codec")
 	}
@@ -271,7 +271,7 @@ func (c *ReasoningCodec) sealUnits(scope ExchangeScope, prefixDigest []byte, uni
 	if !c.wantsReference(len(inline)) {
 		return inline, decoded, nil
 	}
-	return c.sealReference(plain, decoded)
+	return c.sealReference(ctx, plain, decoded)
 }
 
 // wantsReference reports whether the encoded inline size selects the reference
@@ -297,7 +297,7 @@ const DefaultEnvelopeSpillBytes = 8192
 // sealReference stores one inner plaintext and returns its reference handle.
 // A store failure never falls back to inline: that would defeat the
 // operator's size/retention choice.
-func (c *ReasoningCodec) sealReference(plain []byte, decoded int) (string, int, error) {
+func (c *ReasoningCodec) sealReference(ctx context.Context, plain []byte, decoded int) (string, int, error) {
 	if c.Store == nil {
 		return "", decoded, fmt.Errorf("%w: no reference store is configured", errEnvelopeStore)
 	}
@@ -315,16 +315,25 @@ func (c *ReasoningCodec) sealReference(plain []byte, decoded int) (string, int, 
 		return "", decoded, err
 	}
 	storeKey := ReferenceStoreKey(c.keyring.StoreKey(), kid, handle)
-	if err := c.Store.Put(context.Background(), storeKey, record, c.StoreTTL); err != nil {
-		return "", decoded, fmt.Errorf("%w: %v", errEnvelopeStore, err)
+	if err := c.Store.Put(ctx, storeKey, record, c.StoreTTL); err != nil {
+		return "", decoded, referenceStoreError(ctx, err)
 	}
 	return token, decoded, nil
+}
+
+// referenceStoreError reports a failed store operation. One that the client's
+// departure ended says nothing about the store, so it stays a cancellation.
+func referenceStoreError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("%w: %v", errEnvelopeStore, err)
 }
 
 // openReferenceRecord resolves and opens one reference handle for scope. The
 // single-use delete runs only after every scope check passed, so an
 // unauthorized or foreign-scope request can never destroy the owner's entry.
-func (c *ReasoningCodec) openReferenceRecord(scope ExchangeScope, prefixDigest []byte, token string, maxEncoded int, budget *EnvelopeBudget) (EnvelopeInner, error) {
+func (c *ReasoningCodec) openReferenceRecord(ctx context.Context, scope ExchangeScope, prefixDigest []byte, token string, maxEncoded int, budget *EnvelopeBudget) (EnvelopeInner, error) {
 	if c.Store == nil {
 		return EnvelopeInner{}, errEnvelopeStore
 	}
@@ -336,10 +345,16 @@ func (c *ReasoningCodec) openReferenceRecord(scope ExchangeScope, prefixDigest [
 	if key == nil {
 		return EnvelopeInner{}, errInvalidReasoning
 	}
+	// Checked only after the handle authenticated: an outage never softens the
+	// refusal of a tampered one.
+	if !budget.StoreAvailable() {
+		return EnvelopeInner{}, errEnvelopeStore
+	}
 	storeKey := ReferenceStoreKey(key.refStoreKey, kid, handle)
-	stored, ok, err := c.Store.Get(context.Background(), storeKey)
+	stored, ok, err := c.Store.Get(ctx, storeKey)
 	if err != nil {
-		return EnvelopeInner{}, fmt.Errorf("%w: %v", errEnvelopeStore, err)
+		budget.StoreFailed()
+		return EnvelopeInner{}, referenceStoreError(ctx, err)
 	}
 	if !ok {
 		return EnvelopeInner{}, errEnvelopeReferenceMissing
@@ -366,9 +381,10 @@ func (c *ReasoningCodec) openReferenceRecord(scope ExchangeScope, prefixDigest [
 		return EnvelopeInner{}, err
 	}
 	if c.SingleUse {
-		deleted, err := c.Store.CompareAndDelete(context.Background(), storeKey, stored)
+		deleted, err := c.Store.CompareAndDelete(ctx, storeKey, stored)
 		if err != nil {
-			return EnvelopeInner{}, fmt.Errorf("%w: %v", errEnvelopeStore, err)
+			budget.StoreFailed()
+			return EnvelopeInner{}, referenceStoreError(ctx, err)
 		}
 		if !deleted {
 			// Another authorized request consumed it first.
@@ -379,7 +395,7 @@ func (c *ReasoningCodec) openReferenceRecord(scope ExchangeScope, prefixDigest [
 }
 
 // openUnits verifies, decrypts, and strictly decodes one envelope for scope.
-func (c *ReasoningCodec) openUnits(scope ExchangeScope, prefixDigest []byte, token string, budget *EnvelopeBudget) ([]ReplayUnit, error) {
+func (c *ReasoningCodec) openUnits(ctx context.Context, scope ExchangeScope, prefixDigest []byte, token string, budget *EnvelopeBudget) ([]ReplayUnit, error) {
 	if c == nil {
 		return nil, errKeylessReasoning
 	}
@@ -397,7 +413,7 @@ func (c *ReasoningCodec) openUnits(scope ExchangeScope, prefixDigest []byte, tok
 	var inner EnvelopeInner
 	if class == EnvelopeReference {
 		var err error
-		inner, err = c.openReferenceRecord(scope, prefixDigest, token, maxEncoded, budget)
+		inner, err = c.openReferenceRecord(ctx, scope, prefixDigest, token, maxEncoded, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -450,10 +466,10 @@ func (c *ReasoningCodec) classifyOpenError(err error, kid [8]byte, flags byte) e
 		if c.Ephemeral() || flags&EnvelopeFlagEphemeral != 0 {
 			return errEphemeralReasoning
 		}
-		return errInvalidReasoning
-	case EnvelopeReasonMACMismatch, EnvelopeReasonMalformed:
 		// Keep the underlying reason inspectable for metrics while the
 		// refusal stays the same errInvalidReasoning.
+		return fmt.Errorf("%w: %w", errInvalidReasoning, err)
+	case EnvelopeReasonMACMismatch, EnvelopeReasonMalformed:
 		return fmt.Errorf("%w: %w", errInvalidReasoning, err)
 	default:
 		return err
@@ -522,16 +538,16 @@ func (c *ExchangeContext) sealReasoningUnits(prefixDigest []byte, units ...Repla
 	if prefixDigest == nil {
 		prefixDigest = c.sealPrefixDigest
 	}
-	token, decoded, err := c.ReasoningCodec.sealUnits(c.reasoningScope(), prefixDigest, units)
+	ctx := c.envelope.storeContext()
+	token, decoded, err := c.ReasoningCodec.sealUnits(ctx, c.reasoningScope(), prefixDigest, units)
 	if err != nil {
-		event := EnvelopeEvent{Op: EnvelopeOpSeal, Outcome: EnvelopeOutcomeReject, Reason: EnvelopeReasonMalformed, Bytes: decoded}
-		switch {
-		case errors.Is(err, errEnvelopeArtifactTooLarge):
-			event = EnvelopeEvent{Op: EnvelopeOpSeal, Outcome: EnvelopeOutcomeMiss, Reason: ReasoningEnvelopeMissSizeLimit, Bytes: decoded}
-		case errors.Is(err, errEnvelopeStore):
-			event = EnvelopeEvent{Op: EnvelopeOpSeal, Outcome: EnvelopeOutcomeMiss, Reason: EnvelopeReasonReferenceStore, Bytes: decoded}
+		// Once the client is gone, a failed seal says nothing about the store
+		// or the artifact.
+		if ctx.Err() == nil {
+			event := sealFailureEvent(err, decoded)
+			c.observeEnvelope(event)
+			c.envelope.noteSealFailure(event.Reason)
 		}
-		c.observeEnvelope(event)
 		return "", false
 	}
 	c.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpSeal, Outcome: EnvelopeOutcomeOK, Bytes: len(token)})
@@ -583,7 +599,8 @@ func resolvableReasoningError(err error) bool {
 	}
 	_, ok := EnvelopeErrorReason(err)
 	return ok && !errors.Is(err, errEnvelopeMACMismatch) && !errors.Is(err, errEnvelopeMalformed) &&
-		!errors.Is(err, errEnvelopeInvalidKind) && !errors.Is(err, errEnvelopeLimitExceeded)
+		!errors.Is(err, errEnvelopeInvalidKind) && !errors.Is(err, errEnvelopeLimitExceeded) &&
+		!errors.Is(err, errEnvelopeUnknownKey)
 }
 
 // resolveReasoning opens the envelopes of a request for the upstream that is
@@ -595,8 +612,10 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 	retained := request.RetainedTurns
 	// A sealed artifact is bound to the history that will precede it on replay:
 	// the request's own turns, digested before resolution mutates them.
+	var history *envelopeHistory
 	if context != nil && context.ReasoningCodec != nil && context.ReasoningCodec.BindPrefix {
-		digest, _, err := ComputePrefixDigest(request, len(request.Turns))
+		history = newEnvelopeHistory(request, context.envelope.instructionTurns)
+		digest, _, err := history.replyDigest(len(request.Turns))
 		if err != nil {
 			return err
 		}
@@ -620,8 +639,8 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 		// actually carries an envelope to open, and charge its hashed bytes to
 		// the same work budget so a long history cannot amplify a request.
 		var prefixDigest []byte
-		if context != nil && context.ReasoningCodec != nil && context.ReasoningCodec.BindPrefix && !budgetExhausted && turnCarriesEnvelope(turn) {
-			digest, work, err := ComputePrefixDigest(request, i)
+		if history != nil && !budgetExhausted && turnCarriesEnvelope(turn) {
+			digest, work, err := history.replyDigest(i)
 			if err != nil {
 				return err
 			}
@@ -631,7 +650,7 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			}
 		}
 		parts := make([]CanonicalPart, 0, len(turn.Parts))
-		run := thinkingRun{outputIndex: -1}
+		run := thinkingRun{inputTurn: i, outputIndex: -1}
 		signatures := map[GeminiSignatureKey]string{}
 		blockStore := false
 		for j, part := range turn.Parts {
@@ -655,7 +674,7 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			var units []ReplayUnit
 			var err error
 			if context.ReasoningCodec != nil {
-				units, err = context.ReasoningCodec.openUnits(context.reasoningScope(), prefixDigest, reasoning.Token, &budget)
+				units, err = context.ReasoningCodec.openUnits(context.envelope.storeContext(), context.reasoningScope(), prefixDigest, reasoning.Token, &budget)
 			} else {
 				err = errKeylessReasoning
 			}
@@ -672,6 +691,8 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 				continue
 			}
 			switch {
+			case isContextCancellationError(err):
+				return err
 			case resolvableReasoningError(err):
 				run.dropped = true
 				reason := reasoningEnvelopeMissReason(err)
@@ -784,7 +805,7 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 		run.outputIndex = len(turns) - 1
 		cascadeRuns = append(cascadeRuns, run)
 	}
-	if cascade != "" && cascade != "none" {
+	if cascade != "" {
 		pruned, err := applyThinkingCascade(context, request, turns, cascadeRuns, report, retained)
 		if err != nil {
 			return err
@@ -806,133 +827,6 @@ func recordEnvelopeBudgetLoss(context *ExchangeContext, report *ConversionReport
 	})
 	return report.loseWithCause(context.lossPolicy(), FeatureAuthenticatedThinking, path,
 		"the request exceeded the configured envelope work budget", ReasoningEnvelopeMissSizeLimit)
-}
-
-// thinkingRun is one input turn's Anthropic thinking bookkeeping.
-type thinkingRun struct {
-	outputIndex int
-	carrier     bool
-	dropped     bool
-	retained    bool
-}
-
-// applyThinkingCascade repairs thinking linkage gaps: Anthropic requires a
-// replayed thinking run to be contiguous, so a drop followed by a later
-// retained block is pruned according to the configured policy.
-func applyThinkingCascade(
-	context *ExchangeContext,
-	request *CanonicalRequest,
-	turns []CanonicalTurn,
-	runs []thinkingRun,
-	report *ConversionReport,
-	retained int,
-) ([]CanonicalTurn, error) {
-	dropTurns := make(map[int]bool)
-	switch context.AnthropicThinkingCascade {
-	case "drop-all":
-		for i, run := range runs {
-			if run.carrier && run.outputIndex >= 0 {
-				dropTurns[i] = true
-			}
-		}
-	default: // prune-prefix
-		lastRetained := -1
-		for i, run := range runs {
-			if run.retained && run.outputIndex >= 0 {
-				lastRetained = i
-			}
-		}
-		// A dropped thinking carrier is a gap pruning can repair: the upstream
-		// requires one unbroken run, and pruning an older RETAINED run would
-		// change the prefix the newer signature binds, turning a working replay
-		// into a refusal.
-		cut := -1
-		for i, run := range runs {
-			if run.dropped && i < lastRetained {
-				cut = i
-			}
-		}
-		if cut >= 0 {
-			for i, run := range runs {
-				if i <= cut && run.carrier && run.outputIndex >= 0 {
-					dropTurns[i] = true
-				}
-			}
-		}
-		// An assistant turn without a thinking carrier between thinking runs
-		// breaks the same unbroken-run rule. Keeping a later run cannot work -
-		// the rule refuses it, and pruning the gap would change the prefix its
-		// signature binds - so every carrier after the first such turn is
-		// dropped and earlier runs keep their intact prefix.
-		lastCarrier := -1
-		for i, run := range runs {
-			if run.carrier && run.outputIndex >= 0 {
-				lastCarrier = i
-			}
-		}
-		gap := -1
-		for i := 0; i < lastCarrier; i++ {
-			run := runs[i]
-			if run.outputIndex < 0 || run.carrier {
-				continue
-			}
-			// Only an ASSISTANT turn without thinking breaks the run; a user
-			// turn (a tool result, a follow-up) between runs is normal.
-			if turns[run.outputIndex].Role != CanonicalAssistant {
-				continue
-			}
-			gap = i
-			break
-		}
-		if gap >= 0 {
-			for i, run := range runs {
-				if i > gap && run.carrier && run.outputIndex >= 0 {
-					dropTurns[i] = true
-				}
-			}
-		}
-	}
-	if len(dropTurns) == 0 {
-		return turns, nil
-	}
-	out := make([]CanonicalTurn, 0, len(turns))
-	for i, run := range runs {
-		if run.outputIndex < 0 {
-			continue
-		}
-		turn := turns[run.outputIndex]
-		if dropTurns[i] {
-			kept := turn.Parts[:0]
-			for _, part := range turn.Parts {
-				// Only Anthropic thinking blocks belong to the run: a restored
-				// compaction carrier or message-phase record is not thinking.
-				if reasoning, ok := part.(CanonicalReasoning); ok && reasoning.Kind == reasoningAnthropicBlock {
-					if err := report.loseWithCause(
-						context.lossPolicy(),
-						FeatureAuthenticatedThinking,
-						fmt.Sprintf("turns[%d]", i),
-						"the thinking run has a gap; the older thinking blocks are pruned so the upstream sees one contiguous run",
-						ReasoningEnvelopeMissThinkingRunGapPruned,
-					); err != nil {
-						return nil, err
-					}
-					context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeMiss, Reason: ReasoningEnvelopeMissThinkingRunGapPruned})
-					continue
-				}
-				kept = append(kept, part)
-			}
-			turn.Parts = kept
-			// An assistant message emptied by pruning is omitted entirely.
-			if len(kept) == 0 {
-				if i < retained {
-					request.RetainedTurns--
-				}
-				continue
-			}
-		}
-		out = append(out, turn)
-	}
-	return out, nil
 }
 
 // errEnvelopeArtifactTooLarge marks a response-side artifact above

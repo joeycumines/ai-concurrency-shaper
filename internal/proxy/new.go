@@ -379,7 +379,6 @@ func New(opts ...Option) (*Proxy, error) {
 		},
 		Transport: p,
 		ModifyResponse: func(res *http.Response) error {
-			stripProxyOwnedUpstreamHeaders(res)
 			if err := validateSwitchingProtocolsResponse(res); err != nil {
 				return err
 			}

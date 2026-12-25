@@ -96,7 +96,9 @@ func (c *ServerCollector) IncEnvelopeKeyringReload(result string) {
 	c.mu.Unlock()
 }
 
-// Reset zeroes every server-scope counter.
+// Reset zeroes the counters this collector owns. The reference-store readings,
+// including the eviction totals, come from the live stores and keep their
+// values.
 func (c *ServerCollector) Reset() {
 	if c == nil {
 		return

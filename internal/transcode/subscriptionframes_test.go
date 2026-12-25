@@ -1,6 +1,10 @@
 package transcode
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 // TestSubscriptionFrameStateObservesRateLimits proves an in-band
 // codex.rate_limits frame is consumed - it is transport telemetry, never a
@@ -30,5 +34,64 @@ func TestSubscriptionFrameStateObservesRateLimits(t *testing.T) {
 	}
 	if status != 429 {
 		t.Fatalf("error status = %d, want 429", status)
+	}
+}
+
+// TestSubscriptionFrameStateRebuildsOmittedOutput proves a terminal event whose
+// output is empty, null or absent gets the completed item snapshots.
+func TestSubscriptionFrameStateRebuildsOmittedOutput(t *testing.T) {
+	for name, response := range map[string]string{
+		"empty":  `{"id":"r","output":[]}`,
+		"null":   `{"id":"r","output":null}`,
+		"absent": `{"id":"r"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := &subscriptionFrameState{}
+			if _, err := state.process(SSEEvent{Data: []byte(`{"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1"}}`)}); err != nil {
+				t.Fatal(err)
+			}
+			frame, err := state.process(SSEEvent{Data: []byte(`{"type":"response.completed","response":` + response + `}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(frame.Data), `"output":[{"id":"msg_1"}]`) {
+				t.Fatalf("terminal = %s, want the recorded item", frame.Data)
+			}
+		})
+	}
+}
+
+// TestSubscriptionFrameStateErrorShape proves a nested error reaches the event
+// decoder with the upstream's own code and message and a sequence number the
+// stream accepts, while a frame that is already flat or is corrupt is unchanged.
+func TestSubscriptionFrameStateErrorShape(t *testing.T) {
+	state := &subscriptionFrameState{}
+	if _, err := state.process(SSEEvent{Data: []byte(`{"type":"response.in_progress","sequence_number":7}`)}); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := state.process(SSEEvent{Event: "error", Data: []byte(`{"type":"error","status":429,"error":{"type":"usage_limit_reached","code":null,"message":"usage limit reached"}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := decodeResponsesSSEEvent(frame.Data)
+	if err != nil {
+		t.Fatalf("decode %s: %v", frame.Data, err)
+	}
+	got, ok := event.(ResponseErrorEvent)
+	if !ok || got.Message != "usage limit reached" || got.Code != "usage_limit_reached" || got.SequenceNumber != 8 {
+		t.Fatalf("event = %+v, want the upstream error at sequence 8", event)
+	}
+	for _, raw := range []string{
+		`{"type":"error","sequence_number":9,"code":"x","message":"flat","param":null}`,
+		`{"type":"error","error":{"message":"a","message":"b"}}`,
+		`{"type":"error","status":500}`,
+	} {
+		frame, err := (&subscriptionFrameState{}).process(SSEEvent{Data: json.RawMessage(raw)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(frame.Data) != raw {
+			t.Errorf("frame %s was rewritten to %s", raw, frame.Data)
+		}
 	}
 }

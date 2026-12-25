@@ -5,20 +5,18 @@ import (
 )
 
 // EnvelopeKeyringSnapshot is one immutable, fleet-wide envelope key state: the
-// codec of every provider plus the active sealing key identifier. A reload
-// builds a whole new snapshot and swaps it in once, so every provider flips
-// together and no request ever sees a half-updated key graph.
+// codec of every provider. A reload builds a whole new snapshot and swaps it in
+// once, so every provider flips together and no request ever sees a
+// half-updated key graph.
 type EnvelopeKeyringSnapshot struct {
 	// Codecs maps an effective provider name to its codec. A provider with
 	// envelopes disabled maps to nil.
 	Codecs map[string]*ReasoningCodec
-	// SealKeyID is the identifier the first key seals under.
-	SealKeyID [8]byte
 	// Generation counts published snapshots, starting at 1.
 	Generation uint64
 }
 
-// EnvelopeKeys is the process-wide, atomically swapped key state.
+// EnvelopeKeyring is the process-wide, atomically swapped key state.
 type EnvelopeKeyring struct {
 	current atomic.Pointer[EnvelopeKeyringSnapshot]
 }
@@ -49,4 +47,16 @@ func (k *EnvelopeKeyring) Codec(provider string) *ReasoningCodec {
 		return nil
 	}
 	return snapshot.Codecs[provider]
+}
+
+// WithSiblingKeys returns a copy of c that recognizes exactly the identifiers
+// of siblingKeys as foreign, so an ephemeral codec that outlives a reload
+// follows the reloaded keys of its sibling providers. c is not mutated.
+func (c *ReasoningCodec) WithSiblingKeys(siblingKeys ...[]byte) *ReasoningCodec {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.siblingKids = newReasoningCodecFromRing(&c.keyring, siblingKeys).siblingKids
+	return &out
 }

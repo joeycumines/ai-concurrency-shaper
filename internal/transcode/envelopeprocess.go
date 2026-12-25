@@ -32,6 +32,21 @@ type EnvelopeBudget struct {
 	MaxBytes int
 
 	bytes int
+	// storeUnavailable records a reference store failure in this request.
+	// Every operation on an unresponsive store waits for its full timeout, so
+	// the request's later references are lost without another one.
+	storeUnavailable bool
+}
+
+// StoreAvailable reports whether this request may still call the reference
+// store.
+func (b *EnvelopeBudget) StoreAvailable() bool { return b == nil || !b.storeUnavailable }
+
+// StoreFailed ends this request's use of the reference store.
+func (b *EnvelopeBudget) StoreFailed() {
+	if b != nil {
+		b.storeUnavailable = true
+	}
 }
 
 // Inspect charges one unit of work, in byte-equivalents.

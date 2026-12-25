@@ -53,6 +53,12 @@ type openAIErrorEnvelope struct {
 	} `json:"error"`
 }
 
+// responsesFailedEnvelope is a response.failed event answered as an HTTP error
+// body: the error sits inside the response.
+type responsesFailedEnvelope struct {
+	Response openAIErrorEnvelope `json:"response"`
+}
+
 // anthropicErrorEnvelope is the Anthropic HTTP error shape.
 type anthropicErrorEnvelope struct {
 	Type  string `json:"type"`
@@ -103,8 +109,14 @@ func ReadCanonicalUpstreamError(
 	switch upstream {
 	case UpstreamResponses, UpstreamChatCompletions:
 		var envelope openAIErrorEnvelope
-		if err := json.Unmarshal(body, &envelope); err == nil &&
-			envelope.Error.Message != "" {
+		err := json.Unmarshal(body, &envelope)
+		if upstream == UpstreamResponses && err == nil && envelope.Error.Message == "" {
+			var failed responsesFailedEnvelope
+			if json.Unmarshal(body, &failed) == nil {
+				envelope = failed.Response
+			}
+		}
+		if err == nil && envelope.Error.Message != "" {
 			result.Message = envelope.Error.Message
 			result.Type = envelope.Error.Type
 			result.Param = rawScalarString(envelope.Error.Param)

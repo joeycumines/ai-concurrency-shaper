@@ -233,7 +233,6 @@ type ProviderUpdate struct {
 
 // providerState is the live state kept for a single provider in a dashboard
 // model: its display name, concurrency limit, journal and latest snapshot.
-
 type providerState struct {
 	name    string
 	conc    int
