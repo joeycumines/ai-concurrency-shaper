@@ -141,6 +141,10 @@ type Content struct {
 	Channels    Raw     `json:"channels,omitempty"`
 	SampleRate  Raw     `json:"sample_rate,omitempty"`
 	Name        Raw     `json:"name,omitempty"`
+	// Signature is the opaque signature the provider attaches to a content
+	// part. It is carried so a vendor-valid response decodes instead of being
+	// called corrupt wire; the conversion decides its loss policy.
+	Signature *string `json:"signature,omitempty"`
 }
 
 // ContentType reports whether a type names a content.
@@ -202,7 +206,7 @@ type Step struct {
 	Type      string
 	Content   []Content       // user_input, model_output
 	Error     Raw             // model_output
-	Signature string          // thought
+	Signature string          // thought, function_call, function_result
 	Summary   []Content       // thought
 	ID        string          // function_call
 	Name      string          // function_call, function_result
@@ -210,6 +214,9 @@ type Step struct {
 	CallID    string          // function_result
 	Result    json.RawMessage // function_result
 	IsError   bool            // function_result
+	// Raw is the step's original JSON, so a built-in provider step can be
+	// sealed whole and re-inserted unchanged. Only a provider step renders it.
+	Raw json.RawMessage
 }
 
 type (
@@ -228,6 +235,9 @@ type (
 		ID        string          `json:"id"`
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
+		// Signature is the Cloud step signature. Strictly validated here and
+		// omitted on marshal when empty, so Developer payloads stay clean.
+		Signature *string `json:"signature,omitempty"`
 	}
 	resultStep struct {
 		Type    string          `json:"type"`
@@ -235,6 +245,8 @@ type (
 		Name    string          `json:"name,omitempty"`
 		IsError bool            `json:"is_error,omitempty"`
 		Result  json.RawMessage `json:"result"`
+		// Signature is the Cloud step signature, as on a call step.
+		Signature *string `json:"signature,omitempty"`
 	}
 )
 
@@ -255,7 +267,7 @@ func (s *Step) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	*s = Step{Type: kind}
+	*s = Step{Type: kind, Raw: append(json.RawMessage(nil), data...)}
 	switch kind {
 	case "user_input", "model_output":
 		var v contentStep
@@ -284,6 +296,9 @@ func (s *Step) UnmarshalJSON(data []byte) error {
 			return errors.New("a function_call step needs id and name")
 		}
 		s.ID, s.Name, s.Arguments = v.ID, v.Name, v.Arguments
+		if v.Signature != nil {
+			s.Signature = *v.Signature
+		}
 	case "function_result":
 		var v resultStep
 		if err := wire.Decode(data, &v); err != nil {
@@ -293,10 +308,14 @@ func (s *Step) UnmarshalJSON(data []byte) error {
 			return errors.New("a function_result step needs call_id and result")
 		}
 		s.CallID, s.Name, s.IsError, s.Result = v.CallID, v.Name, v.IsError, v.Result
+		if v.Signature != nil {
+			s.Signature = *v.Signature
+		}
 	default:
 		if !providerSteps[kind] {
 			return fmt.Errorf("step type %q is unknown", kind)
 		}
+		// Built-in steps vary by provider, so Raw alone holds their members.
 	}
 	return nil
 }
@@ -313,9 +332,21 @@ func (s Step) MarshalJSON() ([]byte, error) {
 		}
 		return json.Marshal(v)
 	case "function_call":
-		return json.Marshal(callStep{s.Type, s.ID, s.Name, s.Arguments})
+		v := callStep{Type: s.Type, ID: s.ID, Name: s.Name, Arguments: s.Arguments}
+		if s.Signature != "" {
+			v.Signature = &s.Signature
+		}
+		return json.Marshal(v)
 	case "function_result":
-		return json.Marshal(resultStep{s.Type, s.CallID, s.Name, s.IsError, s.Result})
+		v := resultStep{Type: s.Type, CallID: s.CallID, Name: s.Name, IsError: s.IsError, Result: s.Result}
+		if s.Signature != "" {
+			v.Signature = &s.Signature
+		}
+		return json.Marshal(v)
+	default:
+		if providerSteps[s.Type] && len(s.Raw) > 0 && json.Valid(s.Raw) {
+			return s.Raw, nil
+		}
 	}
 	return nil, fmt.Errorf("a %q step cannot be rendered", s.Type)
 }

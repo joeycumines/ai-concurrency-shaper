@@ -472,3 +472,198 @@ func TestWritePrometheusRouteQueueCardinality(t *testing.T) {
 		}
 	}
 }
+
+func TestWritePrometheusReasoningEnvelopeMisses(t *testing.T) {
+	a := Snapshot{EnvelopeMisses: map[string]int64{
+		"foreign_scope":          1,
+		"ephemeral_key_mismatch": 3,
+		"keyless":                0, // zero causes are not diagnosis
+	}}
+	b := Snapshot{}
+
+	var buf bytes.Buffer
+	if err := WritePrometheusFleet(&buf, []ProviderSnapshot{
+		{Name: "a", Snapshot: a},
+		{Name: "b", Snapshot: b},
+	}); err != nil {
+		t.Fatalf("WritePrometheusFleet: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`shaper_reasoning_envelope_misses_total{provider="a",reason="ephemeral_key_mismatch"} 3`,
+		`shaper_reasoning_envelope_misses_total{provider="a",reason="foreign_scope"} 1`,
+	} {
+		if !strings.Contains(out, want+"\n") {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `reason="keyless"`) {
+		t.Errorf("zero-valued reason exported:\n%s", out)
+	}
+	if strings.Contains(out, `provider="b",reason=`) {
+		t.Errorf("provider without misses exported a reason series:\n%s", out)
+	}
+	if runs := familyRunCounts(t, out); runs["shaper_reasoning_envelope_misses_total"] != 1 {
+		t.Errorf("miss family forms %d blocks, want 1:\n%s", runs["shaper_reasoning_envelope_misses_total"], out)
+	}
+}
+
+// TestWritePrometheusEnvelopeFamilies proves the envelope operation,
+// rejection, native-scrub, bytes histogram, and principal families export
+// their closed labels, and that the server collector exports JWKS refreshes.
+func TestWritePrometheusEnvelopeFamilies(t *testing.T) {
+	c := NewCollector()
+	c.ObserveEnvelope("seal", "ok", "", 300)
+	c.ObserveEnvelope("open", "ok", "", 200)
+	c.ObserveEnvelope("open", "miss", "account_mismatch", 200)
+	c.ObserveEnvelope("open", "reject", "mac_mismatch", 200)
+	c.IncNativeScrubbed("v2")
+	c.IncPrincipalAuthRejection("jwt", "missing")
+
+	server := NewServerCollector()
+	server.IncJWKSRefresh("jwt", "success")
+
+	var buf bytes.Buffer
+	if err := WritePrometheusFleetWithServer(&buf,
+		server,
+		[]ProviderSnapshot{{Name: "p", Snapshot: c.Snapshot()}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		`shaper_reasoning_envelope_operations_total{provider="p",op="seal",outcome="ok"} 1`,
+		`shaper_reasoning_envelope_operations_total{provider="p",op="open",outcome="ok"} 1`,
+		`shaper_reasoning_envelope_operations_total{provider="p",op="open",outcome="miss"} 1`,
+		`shaper_reasoning_envelope_operations_total{provider="p",op="open",outcome="reject"} 1`,
+		`shaper_reasoning_envelope_misses_total{provider="p",reason="account_mismatch"} 1`,
+		`shaper_reasoning_envelope_rejections_total{provider="p",reason="mac_mismatch"} 1`,
+		`shaper_reasoning_native_scrubbed_total{provider="p",kind="v2"} 1`,
+		`shaper_reasoning_envelope_bytes_bucket{provider="p",op="open",le="256"} 3`,
+		`shaper_reasoning_envelope_bytes_bucket{provider="p",op="open",le="+Inf"} 3`,
+		`shaper_reasoning_envelope_bytes_sum{provider="p",op="open"} 600`,
+		`shaper_reasoning_envelope_bytes_count{provider="p",op="open"} 3`,
+		`shaper_principal_auth_rejections_total{provider="p",mode="jwt",reason="missing"} 1`,
+		`shaper_principal_jwks_refresh_total{scope="jwt",result="success"} 1`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing line %q in output:\n%s", want, got)
+		}
+	}
+	// Each metric family must form one contiguous block across every provider
+	// and op (the envelope histogram has open and seal series in this output).
+	for name, runs := range familyRunCounts(t, got) {
+		if runs != 1 {
+			t.Errorf("metric %s forms %d contiguous blocks, want 1:\n%s", name, runs, got)
+		}
+	}
+}
+
+// TestWritePrometheusReferenceStoreFamilies proves the reference-store
+// operation counters and Stats-backed gauges are exported.
+func TestWritePrometheusReferenceStoreFamilies(t *testing.T) {
+	server := NewServerCollector()
+	server.IncReferenceStoreOperation("p", "memory", "get", "ok")
+	server.IncReferenceStoreOperation("p", "memory", "put", "error")
+	server.RegisterReferenceStore("p", "memory", func() (int, int64, int64, int, int) {
+		return 3, 120, 1, 0, 0
+	})
+	server.RegisterReferenceStore("q", "memory", func() (int, int64, int64, int, int) {
+		return 4, 240, 2, 0, 0
+	})
+	server.RegisterReferenceStore("p", "redis", func() (int, int64, int64, int, int) {
+		return 0, 0, 0, 2, 5
+	})
+
+	var buf bytes.Buffer
+	if err := WritePrometheusFleetWithServer(&buf, server, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		`shaper_reasoning_reference_store_operations_total{scope="p",backend="memory",op="get",outcome="ok"} 1`,
+		`shaper_reasoning_reference_store_operations_total{scope="p",backend="memory",op="put",outcome="error"} 1`,
+		`shaper_reasoning_reference_store_entries{scope="p",backend="memory"} 3`,
+		`shaper_reasoning_reference_store_bytes{scope="p",backend="memory"} 120`,
+		`shaper_reasoning_reference_store_evictions_total{scope="p",backend="memory"} 1`,
+		`shaper_reasoning_reference_store_entries{scope="q",backend="memory"} 4`,
+		`shaper_reasoning_reference_store_connections{scope="p",backend="redis",state="idle"} 2`,
+		`shaper_reasoning_reference_store_connections{scope="p",backend="redis",state="open"} 5`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing line %q in output:\n%s", want, got)
+		}
+	}
+	// Two stores of one backend must not split a family into interleaved runs.
+	for name, runs := range familyRunCounts(t, got) {
+		if runs != 1 {
+			t.Errorf("family %s forms %d runs, want 1:\n%s", name, runs, got)
+		}
+	}
+}
+
+// TestWritePrometheusSignatureStoreFamily proves the Gemini signature-store
+// operation family is exported with its closed labels.
+func TestWritePrometheusSignatureStoreFamily(t *testing.T) {
+	c := NewCollector()
+	c.IncGeminiSignatureStoreOperation("put", "ok")
+	c.IncGeminiSignatureStoreOperation("get", "ambiguous")
+	var buf bytes.Buffer
+	if err := WritePrometheusFleet(&buf, []ProviderSnapshot{{Name: "p", Snapshot: c.Snapshot()}}); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		`shaper_gemini_signature_store_operations_total{provider="p",op="put",outcome="ok"} 1`,
+		`shaper_gemini_signature_store_operations_total{provider="p",op="get",outcome="ambiguous"} 1`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+}
+
+func TestWritePrometheusSubscriptionQuotaFamilies(t *testing.T) {
+	c := NewCollector()
+	reset := time.Unix(1_700_003_600, 0)
+	c.ObserveSubscriptionQuota(SubscriptionQuota{
+		Primary: SubscriptionWindow{Known: true, UsedPercent: 14.5, WindowMinutes: 300, ResetAt: reset},
+		Credits: SubscriptionCredits{Known: true, HasCredits: true},
+	}, "header")
+	c.ObserveSubscriptionQuota(SubscriptionQuota{
+		Secondary: SubscriptionWindow{Known: true, UsedPercent: 6},
+	}, "stream")
+	var buf bytes.Buffer
+	if err := WritePrometheusFleet(&buf, []ProviderSnapshot{{Name: "p", Snapshot: c.Snapshot()}}); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	for _, want := range []string{
+		`shaper_subscription_rate_limit_used_percent{provider="p",window="primary"} 14.5`,
+		`shaper_subscription_rate_limit_used_percent{provider="p",window="secondary"} 6`,
+		`shaper_subscription_rate_limit_reset_timestamp_seconds{provider="p",window="primary"} 1700003600`,
+		`shaper_subscription_rate_limit_window_seconds{provider="p",window="primary"} 18000`,
+		`shaper_subscription_credits{provider="p",kind="has_credits"} 1`,
+		`shaper_subscription_credits{provider="p",kind="unlimited"} 0`,
+		`shaper_subscription_quota_updates_total{provider="p",source="header"} 1`,
+		`shaper_subscription_quota_updates_total{provider="p",source="stream"} 1`,
+	} {
+		if !strings.Contains(got, want+"\n") {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	if strings.Contains(got, "shaper_subscription_credits_balance") {
+		t.Errorf("a balance no report carried was exported: %s", got)
+	}
+
+	c.ObserveSubscriptionQuota(SubscriptionQuota{
+		Credits: SubscriptionCredits{Known: true, HasCredits: true, BalanceKnown: true, Balance: 12.5},
+	}, "stream")
+	buf.Reset()
+	if err := WritePrometheusFleet(&buf, []ProviderSnapshot{{Name: "p", Snapshot: c.Snapshot()}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := `shaper_subscription_credits_balance{provider="p"} 12.5`; !strings.Contains(buf.String(), want+"\n") {
+		t.Errorf("missing %q in %s", want, buf.String())
+	}
+}

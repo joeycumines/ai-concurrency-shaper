@@ -923,3 +923,660 @@ func asUpstreamWire(err error, target **UpstreamWireError) (error, bool) {
 	}
 	return err, false
 }
+
+// TestChatThinkTagDuplicateStripped proves a leading think span that repeats
+// the reasoning field is removed from content with a Note, while raw think
+// content without a reasoning field passes unchanged.
+func TestChatThinkTagDuplicateStripped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reasoning *string
+		content   string
+		want      string
+		stripped  bool
+	}{
+		"duplicate": {new("hidden"), "<think>hidden</think>answer", "answer", true},
+		"mismatch":  {new("other"), " thinkinghidden</think>answer", "</think>answer", false},
+		"raw only":  {nil, " thinkinghidden</think>answer", " thinkinghidden</think>answer", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, stripped := stripDuplicatedThink(tc.content, derefString(tc.reasoning))
+			if stripped != tc.stripped {
+				t.Fatalf("stripped = %v, want %v", stripped, tc.stripped)
+			}
+			if tc.stripped && got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestProbeThinkSplitsAcrossDeltas proves the stream think probe holds a
+// partial span, strips the complete duplicate, then releases the answer.
+func TestProbeThinkSplitsAcrossDeltas(t *testing.T) {
+	s := &chatResponsesStreamState{}
+	s.reasoningSeen.WriteString("hidden")
+	emitted := ""
+	for _, fragment := range []string{openThinkTag + "hid", "den" + closeThinkTag, "answer"} {
+		emitted += s.probeThink(fragment, false)
+	}
+	if emitted != "answer" {
+		t.Fatalf("emitted = %q, want answer", emitted)
+	}
+	if !s.thinkDuplicate {
+		t.Fatal("the duplicate span was not recorded")
+	}
+
+	// A mismatching span is released as ordinary content.
+	mismatch := &chatResponsesStreamState{}
+	mismatch.reasoningSeen.WriteString("other")
+	if got := mismatch.probeThink("hidden", false); got != "hidden" {
+		t.Fatalf("mismatch released %q, want the raw content", got)
+	}
+	if mismatch.thinkDuplicate {
+		t.Fatal("a mismatch was recorded as a duplicate")
+	}
+}
+
+// TestChatReasoningReplayMode proves the mode captures the assistant reasoning
+// into a sealed record and restores it as the outbound provider member, while
+// off drops it with a loss.
+func TestChatReasoningReplayMode(t *testing.T) {
+	body := `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",` +
+		`"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_content":"hidden"}}],` +
+		`"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	codec := mustEphemeralCodec(t)
+	context := &ExchangeContext{
+		IDs:                 NewExchangeIDs(),
+		LossPolicy:          allLossesPolicy(),
+		ReasoningCodec:      codec,
+		ChatReasoningReplay: "reasoning_content",
+		Capabilities:        ChatCapabilities{ProviderReasoningText: true},
+	}
+	response, report, err := DecodeChatResponseWithPolicy([]byte(body), context.Capabilities, context.LossPolicy, context.ToolNames)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	facts, err := chatReplayFacts([]byte(body))
+	if err != nil {
+		t.Fatalf("facts: %v", err)
+	}
+	if err := sealChatReasoning(&response, facts, context, &report); err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	var token string
+	for _, item := range response.Items {
+		reasoning, ok := item.(*CanonicalReasoningItem)
+		if !ok {
+			continue
+		}
+		var carrier struct {
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if err := json.Unmarshal(reasoning.Raw, &carrier); err == nil {
+			token = carrier.EncryptedContent
+		}
+	}
+	if token == "" {
+		t.Fatalf("no sealed carrier in %+v", response.Items)
+	}
+	family, data, err := openArtifact(t, codec, ExchangeScope{}, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if family != reasoningChatReasoningText {
+		t.Fatalf("family = %q, want chat_reasoning_text", family)
+	}
+
+	// The replayed record becomes the outbound provider member.
+	request := CanonicalRequest{Turns: []CanonicalTurn{{
+		Role: CanonicalAssistant,
+		Parts: []CanonicalPart{
+			CanonicalText{Text: "answer"},
+			CanonicalReasoning{Kind: family, Data: data},
+		},
+	}}}
+	rendered, _, err := RenderChatRequest(request, context, context.Capabilities)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"reasoning_content":"hidden"`) {
+		t.Fatalf("the reasoning was not restored: %s", rendered)
+	}
+
+	// Off emits no non-standard member and records the loss.
+	off := *context
+	off.ChatReasoningReplay = "off"
+	rendered, offReport, err := RenderChatRequest(request, &off, off.Capabilities)
+	if err != nil {
+		t.Fatalf("off render: %v", err)
+	}
+	if strings.Contains(string(rendered), "reasoning_content") {
+		t.Fatalf("off emitted a provider reasoning member: %s", rendered)
+	}
+	recorded := false
+	for _, loss := range offReport.Losses {
+		recorded = recorded || loss.Feature == FeatureAuthenticatedThinking
+	}
+	if !recorded {
+		t.Fatalf("off dropped the record silently: %+v", offReport.Losses)
+	}
+}
+
+// TestChatReasoningDetailsReplay proves the structured array is sealed as one
+// canonical document and restored onto the outbound assistant message only in
+// its own mode.
+func TestChatReasoningDetailsReplay(t *testing.T) {
+	details := `[{"type":"reasoning.text","index":0,"text":"step"}]`
+	body := `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",` +
+		`"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_details":` + details + `}}],` +
+		`"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	codec := mustEphemeralCodec(t)
+	context := &ExchangeContext{
+		IDs:                 NewExchangeIDs(),
+		LossPolicy:          allLossesPolicy(),
+		ReasoningCodec:      codec,
+		ChatReasoningReplay: "reasoning_details",
+		Capabilities:        ChatCapabilities{},
+	}
+	response, report, err := DecodeChatResponseWithPolicy([]byte(body), context.Capabilities, context.LossPolicy, context.ToolNames)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	facts, err := chatReplayFacts([]byte(body))
+	if err != nil {
+		t.Fatalf("facts: %v", err)
+	}
+	if len(facts.ReasoningDetails) == 0 {
+		t.Fatal("the details were not captured")
+	}
+	if err := sealChatReasoning(&response, facts, context, &report); err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+	var token string
+	for _, item := range response.Items {
+		reasoning, ok := item.(*CanonicalReasoningItem)
+		if !ok {
+			continue
+		}
+		var carrier struct {
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if err := json.Unmarshal(reasoning.Raw, &carrier); err == nil {
+			token = carrier.EncryptedContent
+		}
+	}
+	family, data, err := openArtifact(t, codec, ExchangeScope{}, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if family != reasoningChatReasoningDetails {
+		t.Fatalf("family = %q", family)
+	}
+	request := CanonicalRequest{Turns: []CanonicalTurn{{
+		Role:  CanonicalAssistant,
+		Parts: []CanonicalPart{CanonicalText{Text: "answer"}, CanonicalReasoning{Kind: family, Data: data}},
+	}}}
+	rendered, _, err := RenderChatRequest(request, context, context.Capabilities)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"reasoning_details":`) {
+		t.Fatalf("the details were not restored: %s", rendered)
+	}
+}
+
+// TestChatReplayFactsLossInModeOff proves a reasoning extension the strict
+// decoder accepted but the facts reader cannot parse is one observable loss in
+// mode off, and fatal in a replay mode that needs it.
+func TestChatReplayFactsLossInModeOff(t *testing.T) {
+	body := []byte(`{"choices":[{"message":{"role":"assistant","content":"hi","reasoning_details":["\ud800"]}}]}`)
+	for _, tc := range []struct {
+		mode    string
+		wantErr bool
+	}{
+		{mode: ""},
+		{mode: "reasoning_details", wantErr: true},
+	} {
+		context := &ExchangeContext{ChatReasoningReplay: tc.mode, LossPolicy: allLossesPolicy()}
+		var report ConversionReport
+		_, ok, err := chatReplayFactsOrLoss(body, context, &report)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("mode %q accepted a malformed extension", tc.mode)
+			}
+			continue
+		}
+		if err != nil || ok {
+			t.Fatalf("mode %q: ok=%v err=%v", tc.mode, ok, err)
+		}
+		if !reportHasAt(report, FeatureProviderReasoningText, "choices[].message") {
+			t.Fatalf("mode %q recorded no loss: %+v", tc.mode, report.Losses)
+		}
+	}
+}
+
+// TestChatExtraContentSignatureReplay proves a Gemini-compat thought signature
+// is sealed, restored onto the outbound call, and written into the signature
+// store at logical completion.
+func TestChatExtraContentSignatureReplay(t *testing.T) {
+	body := `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"m",` +
+		`"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,` +
+		`"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"},` +
+		`"extra_content":{"google":{"thought_signature":"opaque-sig"}}}]}}],` +
+		`"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	codec := mustEphemeralCodec(t)
+	store := NewGeminiSignatureStore(GeminiSignatureConfig{})
+	context := &ExchangeContext{
+		IDs:                 NewExchangeIDs(),
+		LossPolicy:          allLossesPolicy(),
+		ReasoningCodec:      codec,
+		ChatReasoningReplay: "google_extra_content",
+		GeminiSignatures:    store,
+	}
+	response, report, err := DecodeChatResponseWithPolicy([]byte(body), context.Capabilities, context.LossPolicy, context.ToolNames)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	facts, err := chatReplayFacts([]byte(body))
+	if err != nil {
+		t.Fatalf("facts: %v", err)
+	}
+	if err := sealChatReasoning(&response, facts, context, &report); err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+
+	// The call signature is deferred until the exchange succeeds, then
+	// committed at logical completion.
+	storedKey := store.Key(context.GeminiSignatureScope, "call_1", "", "lookup", json.RawMessage(`{}`))
+	if _, ok := store.Get(storedKey); ok {
+		t.Fatal("the call signature was stored before the exchange completed")
+	}
+	if calls := response.Source.GeminiCallSignatures; len(calls) != 1 || calls[0].CallID != "call_1" || calls[0].Signature != "opaque-sig" {
+		t.Fatalf("deferred signatures = %v; want the call signature", calls)
+	}
+	handler := &TranscodeHandler{cfg: HandlerConfig{GeminiSignatures: store}}
+	handler.storeGeminiCallSignatures(context, response)
+	if got, ok := store.Get(storedKey); !ok || got != "opaque-sig" {
+		t.Fatalf("store = %q, %v; want the call signature", got, ok)
+	}
+
+	// The record restores onto the replayed call.
+	var family reasoningFamily
+	var data []byte
+	for _, item := range response.Items {
+		reasoningItem, ok := item.(*CanonicalReasoningItem)
+		if !ok {
+			continue
+		}
+		var carrier struct {
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if err := json.Unmarshal(reasoningItem.Raw, &carrier); err != nil {
+			continue
+		}
+		openedFamily, openedData, err := openArtifact(t, codec, ExchangeScope{}, carrier.EncryptedContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		family, data = openedFamily, openedData
+	}
+	if family != reasoningChatExtraContentSignature {
+		t.Fatalf("family = %q", family)
+	}
+	request := CanonicalRequest{Turns: []CanonicalTurn{{
+		Role: CanonicalAssistant,
+		Parts: []CanonicalPart{
+			CanonicalFunctionCall{CallID: "call_1", Name: "lookup", Arguments: json.RawMessage(`{}`)},
+			CanonicalReasoning{Kind: family, Data: data},
+		},
+	}}}
+	rendered, _, err := RenderChatRequest(request, context, context.Capabilities)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"thought_signature":"opaque-sig"`) {
+		t.Fatalf("the signature was not restored: %s", rendered)
+	}
+}
+
+// TestChatStreamReasoningReplay proves a streamed reasoning text seals into one
+// carrier item at the finish.
+func TestChatStreamReasoningReplay(t *testing.T) {
+	ctx := testStreamContext()
+	ctx.ReasoningCodec = mustEphemeralCodec(t)
+	ctx.ChatReasoningReplay = "reasoning_content"
+	state := newChatResponsesStreamState(ctx, allLossesPolicy(), ChatCapabilities{}, "resp_1", "m", 1, nil)
+	stream := sseChatChunk(`{"reasoning_content":"hidden "}`, "") +
+		sseChatChunk(`{"reasoning_content":"reasoning"}`, "stop")
+	for frame := range strings.SplitSeq(strings.TrimSpace(stream), "\n\n") {
+		chunk, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(strings.TrimPrefix(frame, "data: "))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := state.Convert(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := false
+	for _, item := range state.items {
+		if reasoning, ok := item.item.(*ResponsesReasoningOutputItem); ok && reasoning.EncryptedContent != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no sealed reasoning carrier: %+v", state.items)
+	}
+}
+
+// TestChatExtraContentPlaceholderFallback proves a call with neither a restored
+// signature nor a store entry gets the documented placeholder, with its loss.
+func TestChatExtraContentPlaceholderFallback(t *testing.T) {
+	context := &ExchangeContext{
+		IDs:                 NewExchangeIDs(),
+		LossPolicy:          allLossesPolicy(),
+		ChatReasoningReplay: "google_extra_content",
+	}
+	request := CanonicalRequest{Turns: []CanonicalTurn{
+		{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}},
+		{
+			Role:  CanonicalAssistant,
+			Parts: []CanonicalPart{CanonicalFunctionCall{CallID: "call_1", Name: "lookup", Arguments: json.RawMessage(`{}`)}},
+		},
+	}}
+	rendered, report, err := RenderChatRequest(request, context, context.Capabilities)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"thought_signature":"skip_thought_signature_validator"`) {
+		t.Fatalf("the placeholder was not sent: %s", rendered)
+	}
+	recorded := false
+	for _, loss := range report.Losses {
+		recorded = recorded || loss.Feature == FeatureGeminiThoughtSignaturePlaceholder
+	}
+	if !recorded {
+		t.Fatalf("the placeholder was not recorded: %+v", report.Losses)
+	}
+}
+
+// TestChatStreamReasoningDetailsMerged proves streamed details fragments merge
+// by index into one sealed record.
+func TestChatStreamReasoningDetailsMerged(t *testing.T) {
+	codec := mustEphemeralCodec(t)
+	ctx := testStreamContext()
+	ctx.ReasoningCodec = codec
+	ctx.ChatReasoningReplay = "reasoning_details"
+	state := newChatResponsesStreamState(ctx, allLossesPolicy(), ChatCapabilities{}, "resp_1", "m", 1, nil)
+	stream := sseChatChunk(`{"reasoning_details":[{"type":"reasoning.text","index":0,"text":"hel"}]}`, "") +
+		sseChatChunk(`{"reasoning_details":[{"type":"reasoning.text","index":0,"text":"lo"}]}`, "stop")
+	for frame := range strings.SplitSeq(strings.TrimSpace(stream), "\n\n") {
+		chunk, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(strings.TrimPrefix(frame, "data: "))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := state.Convert(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var token string
+	for _, item := range state.items {
+		if reasoning, ok := item.item.(*ResponsesReasoningOutputItem); ok && reasoning.EncryptedContent != "" {
+			token = string(reasoning.EncryptedContent)
+		}
+	}
+	if token == "" {
+		t.Fatalf("no sealed details carrier: %+v", state.items)
+	}
+	family, data, err := openArtifact(t, codec, ExchangeScope{}, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if family != reasoningChatReasoningDetails {
+		t.Fatalf("family = %q", family)
+	}
+	if !strings.Contains(string(data), `"text":"hello"`) {
+		t.Fatalf("the fragments were not merged: %s", data)
+	}
+}
+
+// TestChatReplayCarrierNeverInterruptsAnOpenToolCall is the regression for the
+// sealed reasoning carrier's placement: in every replay mode it must not be
+// emitted while a tool-use block is still open (the Messages client rejects a
+// reasoning item inside an open block and the turn dies with an SSE error
+// terminal). The carrier is held until the terminal release, after the item
+// closures, so the tool call and the terminal both reach the client.
+func TestChatReplayCarrierNeverInterruptsAnOpenToolCall(t *testing.T) {
+	frames := []string{
+		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"think","reasoning":"think","reasoning_details":[{"type":"reasoning.text","index":0,"text":"think","format":"deepseek"}]},"finish_reason":null}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":null}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+	}
+	for _, mode := range []string{"reasoning_content", "reasoning", "reasoning_details"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := testStreamContext()
+			ctx.ChatReasoningReplay = mode
+			policy := permissiveLossPolicy()
+			policy.Allowed[FeatureProviderReasoningText] = struct{}{}
+			policy.Allowed[FeatureAuthenticatedThinking] = struct{}{}
+			chat := newChatResponsesStreamState(ctx, policy, ChatCapabilities{}, "resp_1", "m", 1, nil)
+			anthropic := newAnthropicResponsesStreamState(ctx, policy, ChatCapabilities{}, "msg_1", "m", 1)
+			converter := newChatToAnthropicConverter(chat, anthropic)
+			var out strings.Builder
+			for i, f := range frames {
+				batch, err := converter.Convert(SSEEvent{Data: []byte(f)})
+				if err != nil {
+					t.Fatalf("frame %d: %v", i, err)
+				}
+				for _, e := range batch.Events {
+					out.WriteString(string(e.Data))
+				}
+			}
+			batch, err := converter.Convert(SSEEvent{Data: []byte("[DONE]")})
+			if err != nil {
+				t.Fatalf("DONE: %v", err)
+			}
+			for _, e := range batch.Events {
+				out.WriteString(string(e.Data))
+			}
+			stream := out.String()
+			if strings.Contains(stream, `"type":"error"`) {
+				t.Fatalf("error terminal in %s stream: %q", mode, stream)
+			}
+			if !strings.Contains(stream, `"type":"tool_use"`) {
+				t.Fatalf("missing tool_use block in %s stream: %q", mode, stream)
+			}
+			if !strings.Contains(stream, `"type":"message_stop"`) {
+				t.Fatalf("missing terminal in %s stream: %q", mode, stream)
+			}
+		})
+	}
+}
+
+// TestChatStreamHeldReasoningReachesTheRecord proves reasoning held behind an
+// incomplete tool call is part of the sealed replay record: it is released
+// only after the seal, so the record must read it from the held deltas.
+func TestChatStreamHeldReasoningReachesTheRecord(t *testing.T) {
+	ctx := testStreamContext()
+	codec := mustEphemeralCodec(t)
+	ctx.ReasoningCodec = codec
+	ctx.ChatReasoningReplay = "reasoning_content"
+	policy := permissiveLossPolicy()
+	policy.Allowed[FeatureProviderReasoningText] = struct{}{}
+	state := newChatResponsesStreamState(ctx, policy, ChatCapabilities{}, "resp_1", "m", 1, nil)
+	chunks := []ChatStreamResponse{
+		chatChunk(t, ChatStreamDelta{ToolCalls: []ChatToolCallDelta{{
+			Index: new(0), ID: new("call_1"), Type: new("function"),
+			Function: ChatToolCallFunction{Name: new("f"), Arguments: ""},
+		}}}, nil),
+		chatChunk(t, ChatStreamDelta{ReasoningContent: new("held-reasoning")}, nil),
+		chatChunk(t, ChatStreamDelta{}, new("tool_calls")),
+	}
+	var all []ResponsesSSEEvent
+	for i, chunk := range chunks {
+		events, err := state.Convert(chunk)
+		if err != nil {
+			t.Fatalf("chunk %d: %v", i, err)
+		}
+		all = append(all, events...)
+	}
+	held, ok := state.releaseTerminal()
+	if !ok {
+		t.Fatal("no held terminal")
+	}
+	all = append(all, held...)
+	var token string
+	for _, e := range all {
+		raw, err := json.Marshal(e)
+		if err != nil {
+			continue
+		}
+		var probe struct {
+			Item struct {
+				EncryptedContent *string `json:"encrypted_content"`
+			} `json:"item"`
+		}
+		if json.Unmarshal(raw, &probe) == nil && probe.Item.EncryptedContent != nil && *probe.Item.EncryptedContent != "" {
+			token = *probe.Item.EncryptedContent
+		}
+	}
+	if token == "" {
+		t.Fatal("no sealed reasoning carrier was emitted")
+	}
+	family, artifact, err := openArtifact(t, codec, ctx.reasoningScope(), token)
+	if err != nil {
+		t.Fatalf("open carrier: %v", err)
+	}
+	if family != reasoningChatReasoningText || !strings.Contains(string(artifact), "held-reasoning") {
+		t.Fatalf("record = %s %s, want the held reasoning text", family, artifact)
+	}
+}
+
+// TestChatReasoningDetailsMergeFailures proves each malformed merge path is a
+// typed upstream wire error, never a silent default: an entry whose index is
+// not a number, a non-string identity member, and a shared index that disagrees
+// on one.
+func TestChatReasoningDetailsMergeFailures(t *testing.T) {
+	for name, fragments := range map[string][]string{
+		"non-numeric index":     {`[{"index":"0","text":"x"}]`},
+		"non-string type":       {`[{"index":0,"type":5}]`},
+		"identity disagreement": {`[{"index":0,"id":"a"}]`, `[{"index":0,"id":"b"}]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := testStreamContext()
+			ctx.ChatReasoningReplay = "reasoning_details"
+			state := newChatResponsesStreamState(ctx, allLossesPolicy(), ChatCapabilities{}, "resp_1", "m", 1, nil)
+			var err error
+			for _, fragment := range fragments {
+				if _, err = state.Convert(chatChunk(t, ChatStreamDelta{ReasoningDetails: json.RawMessage(fragment)}, nil)); err != nil {
+					break
+				}
+			}
+			if err == nil {
+				t.Fatal("malformed reasoning_details accepted")
+			}
+		})
+	}
+}
+
+// TestChatExtraContentStoreFallback proves a replayed call whose carrier was
+// stripped still gets its stored Gemini-compat signature from the bounded
+// store, with no placeholder loss.
+func TestChatExtraContentStoreFallback(t *testing.T) {
+	store := NewGeminiSignatureStore(GeminiSignatureConfig{})
+	const scope = "exchange-scope"
+	store.Put(store.Key(scope, "call_1", "", "lookup", json.RawMessage(`{}`)), "stored-signature")
+	context := &ExchangeContext{
+		IDs:                  NewExchangeIDs(),
+		LossPolicy:           allLossesPolicy(),
+		ChatReasoningReplay:  "google_extra_content",
+		GeminiSignatures:     store,
+		GeminiSignatureScope: scope,
+	}
+	request := CanonicalRequest{Turns: []CanonicalTurn{{
+		Role:  CanonicalAssistant,
+		Parts: []CanonicalPart{CanonicalFunctionCall{CallID: "call_1", Name: "lookup", Arguments: json.RawMessage(`{}`)}},
+	}}}
+	rendered, report, err := RenderChatRequest(request, context, context.Capabilities)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(string(rendered), `"thought_signature":"stored-signature"`) {
+		t.Fatalf("the stored signature was not restored: %s", rendered)
+	}
+	for _, loss := range report.Losses {
+		if loss.Feature == FeatureGeminiThoughtSignaturePlaceholder {
+			t.Fatalf("placeholder recorded despite a store hit: %+v", report.Losses)
+		}
+	}
+}
+
+// TestChatLegacyThinkSpanDuplicateIsNoted proves a deepseek-legacy reply whose
+// leading think span repeats the reasoning field is absorbed with one named
+// Note and without duplicating the visible answer, on both the batch and
+// stream decoders.
+func TestChatLegacyThinkSpanDuplicateIsNoted(t *testing.T) {
+	capabilities := ChatCapabilities{ProviderReasoningThinking: true}
+	policy := allLossesPolicy()
+	countDuplicateNotes := func(t *testing.T, report ConversionReport) int {
+		t.Helper()
+		count := 0
+		for _, loss := range report.Losses {
+			if loss.Kind == NoteRecord && strings.Contains(loss.Detail, "chat_think_tag_duplicate") {
+				count++
+			}
+		}
+		return count
+	}
+
+	// The content repeats the reasoning inside a leading think span - the
+	// shape llama-server's deepseek-legacy format emits. The delimiters are
+	// JSON escapes so the fixture states them exactly once.
+	body := []byte(`{"id":"x","object":"chat.completion","created":1,"model":"m",` +
+		`"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"\u003cthink\u003ewhy\u003c/think\u003eVisible.","reasoning_content":"why"}}]}`)
+	response, report, err := DecodeChatResponseWithPolicy(body, capabilities, policy, nil)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	message, ok := response.Items[0].(*CanonicalMessageItem)
+	if !ok {
+		t.Fatalf("item = %T, want the assistant message", response.Items[0])
+	}
+	text := ""
+	for _, part := range message.Parts {
+		if value, ok := part.(CanonicalText); ok {
+			text += value.Text
+		}
+	}
+	if text != "Visible." {
+		t.Fatalf("text = %q, want the duplicated think span stripped", text)
+	}
+	if got := countDuplicateNotes(t, report); got != 1 {
+		t.Fatalf("duplicate notes = %d, want exactly one: %+v", got, report.Losses)
+	}
+
+	state := newChatResponsesStreamState(
+		testStreamContext(), policy, capabilities, "resp_1", "gpt-4.1", 1710000000, nil,
+	)
+	var visible strings.Builder
+	convert := func(delta ChatStreamDelta, finish *string) {
+		t.Helper()
+		events, err := state.Convert(chatChunk(t, delta, finish))
+		if err != nil {
+			t.Fatalf("convert: %v", err)
+		}
+		for _, event := range events {
+			if value, ok := event.(ResponseTextDeltaEvent); ok {
+				visible.WriteString(value.Delta)
+			}
+		}
+	}
+	convert(ChatStreamDelta{ReasoningContent: new("why")}, nil)
+	convert(ChatStreamDelta{Content: new("<" + "think>" + "why" + "</" + "think>")}, nil)
+	convert(ChatStreamDelta{Content: new("Visible.")}, new("stop"))
+	if got := visible.String(); got != "Visible." {
+		t.Fatalf("streamed text = %q, want the duplicated think span stripped", got)
+	}
+	if got := countDuplicateNotes(t, state.report); got != 1 {
+		t.Fatalf("streamed duplicate notes = %d, want exactly one: %+v", got, state.report.Losses)
+	}
+}

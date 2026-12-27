@@ -1,246 +1,658 @@
 package transcode
 
 import (
-	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/json"
+	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
-	"strings"
-
-	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
+	"maps"
+	"slices"
+	"time"
 )
 
-// A reasoning envelope carries an upstream's opaque reasoning artifact through
-// a client of another dialect, in the slot that client already replays opaque
-// reasoning in, so the artifact returns to the upstream that issued it without
-// any state here. The artifact is the upstream's own ciphertext or signature,
-// so the envelope authenticates it and does not encrypt it.
-
-// reasoningEnvelopePrefix marks a value this proxy owns. A value carrying it
-// never reaches an upstream. The whole value is base64, because the Google SDKs
-// type a signature as bytes: they decode it and encode it again, in either
-// alphabet. The prefix is whole base64 groups of letters and digits, so it
-// survives that.
-var reasoningEnvelopePrefix = base64.StdEncoding.EncodeToString([]byte(reasoningEnvelopeMagic))
-
-const reasoningEnvelopeMagic = "acs-reasoning-1"
-
-// maxReasoningArtifactBytes bounds one sealed artifact.
-const maxReasoningArtifactBytes = 1 << 20
-
-// reasoningKind says what an artifact is, and so which dialect can replay it.
-type reasoningKind string
-
+// Reasoning-envelope miss reasons reported to the optional miss observer.
 const (
-	reasoningAnthropicBlock  reasoningKind = "anthropic_block"  // a thinking or redacted_thinking block
-	reasoningResponsesItem   reasoningKind = "responses_item"   // a reasoning item with encrypted_content
-	reasoningGeminiPart      reasoningKind = "gemini_part"      // a signed content part
-	reasoningGeminiCall      reasoningKind = "gemini_call"      // the signature of one function call
-	reasoningInteractionStep reasoningKind = "interaction_step" // a signed thought step
+	ReasoningEnvelopeMissKeyless              = "keyless"
+	ReasoningEnvelopeMissEphemeralKeyMismatch = "ephemeral_key_mismatch"
+	ReasoningEnvelopeMissForeignScope         = "foreign_scope"
+	ReasoningEnvelopeMissSizeLimit            = "size_limit_exceeded"
+	ReasoningEnvelopeMissThinkingRunGapPruned = "thinking_run_gap_pruned"
 )
 
-// ReasoningScope is the upstream an artifact belongs to: another one could not
-// verify or decrypt it. Account identifies the credential source and may hold
-// private configuration, such as a credential helper's arguments. The codec
-// exposes only a keyed binding of the scope.
-type ReasoningScope struct {
-	Provider string `json:"p"`
-	Model    string `json:"m"`
-	Account  string `json:"a"`
+// Envelope operation and outcome labels for the metrics families.
+const (
+	EnvelopeOpSeal = "seal"
+	EnvelopeOpOpen = "open"
+
+	EnvelopeOutcomeOK     = "ok"
+	EnvelopeOutcomeMiss   = "miss"
+	EnvelopeOutcomeReject = "reject"
+)
+
+// EnvelopeEvent is one observed reasoning-envelope operation. Reason is the
+// miss or rejection reason (empty on success) and Bytes is the encoded
+// envelope size, or the decoded artifact size for a seal miss.
+type EnvelopeEvent struct {
+	Op      string
+	Outcome string
+	Reason  string
+	Bytes   int
 }
 
-// reasoningHeader precedes the artifact in an envelope.
-type reasoningHeader struct {
-	ScopeMAC []byte        `json:"h,omitempty"`
-	Kind     reasoningKind `json:"k"`
-
-	// Scope opens envelopes issued before the scope binding was made private.
-	// New envelopes never emit it. Its outer MAC must verify before it is read.
-	Scope *ReasoningScope `json:"s,omitempty"`
+// EnvelopeObserver receives envelope events for metrics. Implementations must
+// be safe for concurrent use.
+type EnvelopeObserver interface {
+	ObserveEnvelope(EnvelopeEvent)
 }
 
 var (
-	errForeignReasoning = errors.New("the reasoning belongs to another upstream")
+	errForeignReasoning = errors.New("the reasoning cannot be replayed in this upstream scope")
 	errInvalidReasoning = errors.New("the reasoning envelope is not authentic")
+
+	// errEphemeralReasoning wraps errForeignReasoning so the loss policy still
+	// treats it as a foreign artifact. The classification describes the loss
+	// policy selected for an unavailable key, not an authenticated origin.
+	errEphemeralReasoning = fmt.Errorf(
+		"%w: the envelope's key identifier is unavailable; the active codec or unverified envelope flag selects ephemeral-key loss, so authenticity was not checked (possible causes include a restart, another replica, switching between ephemeral and explicit keys, or an altered envelope); configure a shared -transcode-envelope-key to preserve reasoning across restarts and replicas",
+		errForeignReasoning,
+	)
+
+	// errKeylessReasoning is the diagnostic form of the disabled codec's
+	// foreign-scope decision.
+	errKeylessReasoning = fmt.Errorf(
+		"%w: reasoning envelopes are disabled (-transcode-envelope-key none)",
+		errForeignReasoning,
+	)
+
+	// errSiblingReasoning marks an envelope naming a key another provider in
+	// the same process holds: a foreign scope, never an invalid envelope.
+	errSiblingReasoning = fmt.Errorf(
+		"%w: the envelope names a key another provider in this process holds",
+		errForeignReasoning,
+	)
 )
 
-// ReasoningCodec seals with its first key and verifies with every key, so a key
-// can be rotated while conversations sealed under the old one continue.
-type ReasoningCodec struct{ keys [][]byte }
+// ReasoningCodec is one provider's resolved envelope configuration over one
+// keyring snapshot: the shared v2 format settings plus the sibling identifiers
+// that only influence loss classification.
+type ReasoningCodec struct {
+	keyring EnvelopeKeys
 
-// NewReasoningCodec returns a codec over at least one non-empty key.
-func NewReasoningCodec(keys ...[]byte) (*ReasoningCodec, error) {
-	if len(keys) == 0 {
-		return nil, errors.New("a reasoning codec needs a key")
-	}
-	c := &ReasoningCodec{}
-	for _, key := range keys {
-		if len(key) == 0 {
-			return nil, errors.New("a reasoning envelope key is empty")
-		}
-		c.keys = append(c.keys, bytes.Clone(key))
-	}
-	return c, nil
+	// siblingKids are other providers' configured key identifiers in the same
+	// process. An envelope naming one is a foreign-scope loss, not an
+	// unknown-key one. The identifier alone authenticates nothing.
+	siblingKids map[[8]byte]struct{}
+
+	// Mode is inline, reference, or hybrid.
+	Mode string
+	// Pad enables authenticated Padme padding.
+	Pad bool
+	// MaxAge bounds how old an envelope may be (0 = unlimited).
+	MaxAge time.Duration
+	// BindPrefix binds a sealed envelope to the preceding visible history.
+	BindPrefix bool
+	// MaxRequestBytes bounds the envelope work one request may trigger, in
+	// byte-equivalents (decoded tokens, fetched store records, per-open
+	// overhead, and prefix-digest bytes).
+	MaxRequestBytes int
+	// MaxArtifactBytes bounds the decoded payload of one sealed artifact.
+	MaxArtifactBytes int
+
+	// Store, when set, backs reference and hybrid transport. StoreTTL bounds
+	// every stored record; SpillBytes is the hybrid threshold on the encoded
+	// inline size; SingleUse deletes a record after its first authorized open.
+	Store      ReasoningReferenceStore
+	StoreTTL   time.Duration
+	SpillBytes int
+	SingleUse  bool
 }
 
-func reasoningMAC(key, sealed []byte) []byte {
-	h := hmac.New(sha256.New, key)
-	h.Write([]byte(reasoningEnvelopeMagic))
-	h.Write(sealed)
-	return h.Sum(nil)
-}
-
-// reasoningScopeMAC hides private scope values without allowing offline
-// guesses of credential configuration. The domain differs from the envelope
-// MAC; length prefixes preserve arbitrary strings and field boundaries.
-func reasoningScopeMAC(key []byte, scope ReasoningScope) []byte {
-	h := hmac.New(sha256.New, key)
-	h.Write([]byte(reasoningEnvelopeMagic + "\x00scope\x00"))
-	var size [8]byte
-	for _, field := range [...]string{scope.Provider, scope.Model, scope.Account} {
-		binary.BigEndian.PutUint64(size[:], uint64(len(field)))
-		h.Write(size[:])
-		h.Write([]byte(field))
-	}
-	return h.Sum(nil)
-}
-
-// seal returns base64(magic, MAC, header, newline, artifact).
-func (c *ReasoningCodec) seal(scope ReasoningScope, kind reasoningKind, data []byte) (string, error) {
-	header, err := json.Marshal(reasoningHeader{ScopeMAC: reasoningScopeMAC(c.keys[0], scope), Kind: kind})
+// NewEphemeralReasoningCodec returns a codec over one fresh 256-bit random key.
+// The key exists only in this process: a restart or another replica cannot open
+// its envelopes, which degrade observably.
+func NewEphemeralReasoningCodec(siblingKeys ...[]byte) (*ReasoningCodec, error) {
+	ring, err := NewEphemeralEnvelopeKeys()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	sealed := bytes.Join([][]byte{header, data}, []byte("\n"))
-	raw := bytes.Join([][]byte{[]byte(reasoningEnvelopeMagic), reasoningMAC(c.keys[0], sealed), sealed}, nil)
-	return base64.StdEncoding.EncodeToString(raw), nil
+	return newReasoningCodecFromRing(ring, siblingKeys), nil
 }
 
-func (c *ReasoningCodec) open(scope ReasoningScope, token string) (reasoningKind, []byte, error) {
-	token = strings.TrimRight(strings.NewReplacer("-", "+", "_", "/").Replace(token), "=")
-	raw, err := base64.RawStdEncoding.Strict().DecodeString(token)
+// NewReasoningCodecWithSiblingKeys returns a codec over keys that treats an
+// envelope naming a sibling key as a foreign-scope loss rather than invalid.
+func NewReasoningCodecWithSiblingKeys(siblingKeys [][]byte, keys ...[]byte) (*ReasoningCodec, error) {
+	return newReasoningCodec(siblingKeys, keys...)
+}
+
+func newReasoningCodec(siblingKeys [][]byte, keys ...[]byte) (*ReasoningCodec, error) {
+	ring, err := NewEnvelopeKeys(keys...)
 	if err != nil {
-		return "", nil, errInvalidReasoning
+		return nil, err
 	}
-	rest, ok := bytes.CutPrefix(raw, []byte(reasoningEnvelopeMagic))
-	if !ok || len(rest) < sha256.Size {
-		return "", nil, errInvalidReasoning
-	}
-	mac, sealed := rest[:sha256.Size], rest[sha256.Size:]
-	var signingKey []byte
-	for _, key := range c.keys {
-		if hmac.Equal(mac, reasoningMAC(key, sealed)) {
-			signingKey = key
-			break
-		}
-	}
-	if signingKey == nil {
-		return "", nil, errInvalidReasoning
-	}
-	line, data, ok := bytes.Cut(sealed, []byte("\n"))
-	var header reasoningHeader
-	if !ok || json.Unmarshal(line, &header) != nil {
-		return "", nil, errInvalidReasoning
-	}
-	if header.Scope != nil {
-		if header.ScopeMAC != nil {
-			return "", nil, errInvalidReasoning
-		}
-		if *header.Scope != scope {
-			return "", nil, errForeignReasoning
-		}
-	} else if !hmac.Equal(header.ScopeMAC, reasoningScopeMAC(signingKey, scope)) {
-		return "", nil, errForeignReasoning
-	}
-	return header.Kind, data, nil
+	return newReasoningCodecFromRing(ring, siblingKeys), nil
 }
 
-// isReasoningEnvelope reports whether a value is one this proxy sealed, or
-// claims to be.
-func isReasoningEnvelope(s string) bool { return strings.HasPrefix(s, reasoningEnvelopePrefix) }
-
-// CanonicalReasoning is opaque reasoning at its place in an assistant turn. A
-// decoder sets Token; resolveReasoning replaces it with the artifact, for the
-// renderer of the dialect that issued it.
-type CanonicalReasoning struct {
-	Token string
-	Kind  reasoningKind
-	Data  []byte
+func newReasoningCodecFromRing(ring *EnvelopeKeys, siblingKeys [][]byte) *ReasoningCodec {
+	codec := &ReasoningCodec{
+		keyring:          *ring,
+		Mode:             EnvelopeModeInline,
+		MaxRequestBytes:  8 << 20,
+		MaxArtifactBytes: 1 << 20,
+	}
+	if len(siblingKeys) > 0 {
+		kids := make(map[[8]byte]struct{}, len(siblingKeys))
+		for _, master := range siblingKeys {
+			if len(master) == 0 {
+				continue
+			}
+			sibling, err := NewEnvelopeKeys(append([]byte(nil), master...))
+			if err != nil {
+				continue
+			}
+			kids[sibling.SealingKeyID()] = struct{}{}
+		}
+		for i := range codec.keyring.keys {
+			delete(kids, codec.keyring.keys[i].kid)
+		}
+		if len(kids) > 0 {
+			codec.siblingKids = kids
+		}
+	}
+	return codec
 }
 
-func (CanonicalReasoning) isCanonicalPart() {}
-
-// reasoningScope is the upstream of this exchange.
-func (c *ExchangeContext) reasoningScope() ReasoningScope {
-	return ReasoningScope{Provider: c.ReasoningProvider, Model: c.UpstreamModel, Account: c.ReasoningAccount}
+// WithSiblingCodecs returns a copy of c that also recognizes each sibling
+// codec's key identifiers as foreign. Neither c nor any sibling is mutated.
+func (c *ReasoningCodec) WithSiblingCodecs(siblings ...*ReasoningCodec) *ReasoningCodec {
+	if c == nil || len(siblings) == 0 {
+		return c
+	}
+	kids := make(map[[8]byte]struct{}, len(c.siblingKids)+len(siblings))
+	maps.Copy(kids, c.siblingKids)
+	for _, sibling := range siblings {
+		if sibling == nil {
+			continue
+		}
+		for i := range sibling.keyring.keys {
+			kids[sibling.keyring.keys[i].kid] = struct{}{}
+		}
+	}
+	for i := range c.keyring.keys {
+		delete(kids, c.keyring.keys[i].kid)
+	}
+	out := *c
+	out.siblingKids = kids
+	return &out
 }
 
-// sealReasoning returns the envelope of an artifact this exchange's upstream
-// issued. ok is false when envelopes are not configured or there is nothing to
-// carry; the caller then applies its dialect's loss.
-func (c *ExchangeContext) sealReasoning(kind reasoningKind, data []byte) (token string, ok bool) {
-	if c == nil || c.ReasoningCodec == nil || len(data) == 0 || len(data) > maxReasoningArtifactBytes {
+// EnvelopeKeys returns the codec's keyring, or nil for a nil codec.
+func (c *ReasoningCodec) EnvelopeKeys() *EnvelopeKeys {
+	if c == nil {
+		return nil
+	}
+	return &c.keyring
+}
+
+// Ephemeral reports whether the codec seals with process-scoped keys.
+func (c *ReasoningCodec) Ephemeral() bool { return c != nil && c.keyring.Ephemeral() }
+
+// KeyCount returns the number of keys in the codec.
+func (c *ReasoningCodec) KeyCount() int {
+	if c == nil {
+		return 0
+	}
+	return c.keyring.KeyCount()
+}
+
+// SealingKeyID returns the identifier the codec seals under.
+func (c *ReasoningCodec) SealingKeyID() [8]byte {
+	if c == nil {
+		return [8]byte{}
+	}
+	return c.keyring.SealingKeyID()
+}
+
+// maxEncodedEnvelopeBytes is the encoded ceiling for this configuration.
+func (c *ReasoningCodec) maxEncodedEnvelopeBytes() int {
+	artifact := c.MaxArtifactBytes
+	if artifact <= 0 {
+		artifact = 1 << 20
+	}
+	return MaxEncodedBytes(artifact, EnvelopeMaxRecordsPerEnvelope)
+}
+
+// sealUnits builds the shared inner plaintext for scope and seals it.
+func (c *ReasoningCodec) sealUnits(ctx context.Context, scope ExchangeScope, prefixDigest []byte, units []ReplayUnit) (string, int, error) {
+	if c == nil {
+		return "", 0, errors.New("no reasoning codec")
+	}
+	if len(units) == 0 {
+		return "", 0, errors.New("nothing to seal")
+	}
+	maxArtifact := c.MaxArtifactBytes
+	if maxArtifact <= 0 {
+		maxArtifact = DefaultMaxEnvelopeArtifactBytes
+	}
+	records := make([]EnvelopeRecord, 0, len(units))
+	decoded := 0
+	for _, unit := range units {
+		record, err := unit.record()
+		if err != nil {
+			return "", decoded, err
+		}
+		for _, field := range record.Fields {
+			decoded += len(field.Data)
+		}
+		records = append(records, record)
+	}
+	if decoded > maxArtifact {
+		return "", decoded, fmt.Errorf("%w: %d decoded bytes exceed the %d byte bound", errEnvelopeArtifactTooLarge, decoded, maxArtifact)
+	}
+	principal, account, target := scope.InnerTags(c.keyring.ScopeKey())
+	inner := EnvelopeInner{
+		PrincipalTag: principal,
+		AccountTag:   account,
+		TargetTag:    target,
+		IssuedAt:     uint64(time.Now().Unix()),
+		PrefixBound:  c.BindPrefix,
+		PrefixDigest: prefixDigest,
+		Padded:       c.Pad,
+		Records:      records,
+	}
+	plain, err := inner.Encode()
+	if err != nil {
+		return "", decoded, err
+	}
+	defer clear(plain)
+	inline, err := c.keyring.SealInline(plain, 0)
+	if err != nil {
+		return "", decoded, err
+	}
+	if !c.wantsReference(len(inline)) {
+		return inline, decoded, nil
+	}
+	return c.sealReference(ctx, plain, decoded)
+}
+
+// wantsReference reports whether the encoded inline size selects the reference
+// transport for this codec.
+func (c *ReasoningCodec) wantsReference(inlineBytes int) bool {
+	switch c.Mode {
+	case EnvelopeModeReference:
+		return true
+	case EnvelopeModeHybrid:
+		spill := c.SpillBytes
+		if spill <= 0 {
+			spill = DefaultEnvelopeSpillBytes
+		}
+		return inlineBytes > spill
+	default:
+		return false
+	}
+}
+
+// DefaultEnvelopeSpillBytes is the hybrid threshold when none is configured.
+const DefaultEnvelopeSpillBytes = 8192
+
+// sealReference stores one inner plaintext and returns its reference handle.
+// A store failure never falls back to inline: that would defeat the
+// operator's size/retention choice.
+func (c *ReasoningCodec) sealReference(ctx context.Context, plain []byte, decoded int) (string, int, error) {
+	if c.Store == nil {
+		return "", decoded, fmt.Errorf("%w: no reference store is configured", errEnvelopeStore)
+	}
+	kid := c.keyring.SealingKeyID()
+	handle := make([]byte, EnvelopeHandleSize)
+	if _, err := rand.Read(handle); err != nil {
+		return "", decoded, fmt.Errorf("generate a reference handle: %w", err)
+	}
+	token, err := c.keyring.SealReference(handle, 0)
+	if err != nil {
+		return "", decoded, err
+	}
+	record, err := c.keyring.SealReferenceRecord(kid, handle, plain)
+	if err != nil {
+		return "", decoded, err
+	}
+	storeKey := ReferenceStoreKey(c.keyring.StoreKey(), kid, handle)
+	if err := c.Store.Put(ctx, storeKey, record, c.StoreTTL); err != nil {
+		return "", decoded, referenceStoreError(ctx, err)
+	}
+	return token, decoded, nil
+}
+
+// referenceStoreError reports a failed store operation. One that the client's
+// departure ended says nothing about the store, so it stays a cancellation.
+func referenceStoreError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("%w: %v", errEnvelopeStore, err)
+}
+
+// openReferenceRecord resolves and opens one reference handle for scope. The
+// single-use delete runs only after every scope check passed, so an
+// unauthorized or foreign-scope request can never destroy the owner's entry.
+func (c *ReasoningCodec) openReferenceRecord(ctx context.Context, scope ExchangeScope, prefixDigest []byte, token string, maxEncoded int, budget *EnvelopeBudget) (EnvelopeInner, error) {
+	if c.Store == nil {
+		return EnvelopeInner{}, errEnvelopeStore
+	}
+	handle, flags, kid, err := c.keyring.OpenReference(token, maxEncoded)
+	if err != nil {
+		return EnvelopeInner{}, c.classifyOpenError(err, kid, flags)
+	}
+	key := c.keyring.findKey(kid)
+	if key == nil {
+		return EnvelopeInner{}, errInvalidReasoning
+	}
+	// Checked only after the handle authenticated: an outage never softens the
+	// refusal of a tampered one.
+	if !budget.StoreAvailable() {
+		return EnvelopeInner{}, errEnvelopeStore
+	}
+	storeKey := ReferenceStoreKey(key.refStoreKey, kid, handle)
+	stored, ok, err := c.Store.Get(ctx, storeKey)
+	if err != nil {
+		budget.StoreFailed()
+		return EnvelopeInner{}, referenceStoreError(ctx, err)
+	}
+	if !ok {
+		return EnvelopeInner{}, errEnvelopeReferenceMissing
+	}
+	if maxEncoded > 0 && len(stored) > maxEncoded {
+		return EnvelopeInner{}, errEnvelopeLimitExceeded
+	}
+	// The stored record, not the compact handle, is the work this token
+	// triggers: charge its bytes so a repeated handle cannot amplify one
+	// request past the work budget.
+	if err := budget.Inspect(len(stored)); err != nil {
+		return EnvelopeInner{}, err
+	}
+	plain, err := c.keyring.OpenReferenceRecord(kid, handle, stored)
+	if err != nil {
+		return EnvelopeInner{}, c.classifyOpenError(err, kid, 0)
+	}
+	defer clear(plain)
+	inner, err := DecodeEnvelopeInner(plain)
+	if err != nil {
+		return EnvelopeInner{}, err
+	}
+	if err := inner.CheckScope(scope, key.scopeKey, c.MaxAge, time.Now(), prefixDigest); err != nil {
+		return EnvelopeInner{}, err
+	}
+	if c.SingleUse {
+		deleted, err := c.Store.CompareAndDelete(ctx, storeKey, stored)
+		if err != nil {
+			budget.StoreFailed()
+			return EnvelopeInner{}, referenceStoreError(ctx, err)
+		}
+		if !deleted {
+			// Another authorized request consumed it first.
+			return EnvelopeInner{}, errEnvelopeReferenceMissing
+		}
+	}
+	return inner, nil
+}
+
+// openUnits verifies, decrypts, and strictly decodes one envelope for scope.
+func (c *ReasoningCodec) openUnits(ctx context.Context, scope ExchangeScope, prefixDigest []byte, token string, budget *EnvelopeBudget) ([]ReplayUnit, error) {
+	if c == nil {
+		return nil, errKeylessReasoning
+	}
+	maxEncoded := c.maxEncodedEnvelopeBytes()
+	var class EnvelopeClass
+	if budget != nil {
+		var err error
+		class, err = budget.InspectToken(token, maxEncoded)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		class = ClassifyEnvelope(token, maxEncoded)
+	}
+	var inner EnvelopeInner
+	if class == EnvelopeReference {
+		var err error
+		inner, err = c.openReferenceRecord(ctx, scope, prefixDigest, token, maxEncoded, budget)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var flags byte
+		var kid [8]byte
+		var err error
+		inner, flags, kid, err = c.keyring.OpenInner(token, maxEncoded)
+		if err != nil {
+			return nil, c.classifyOpenError(err, kid, flags)
+		}
+		// Scope tags are checked with the key that authenticated the envelope,
+		// so a retained key keeps opening its own envelopes across a rotation.
+		key := c.keyring.findKey(kid)
+		if key == nil {
+			return nil, errInvalidReasoning
+		}
+		if err := inner.CheckScope(scope, key.scopeKey, c.MaxAge, time.Now(), prefixDigest); err != nil {
+			return nil, err
+		}
+	}
+	units := make([]ReplayUnit, 0, len(inner.Records))
+	for _, record := range inner.Records {
+		unit, err := replayUnitFromRecord(record)
+		if err != nil {
+			return nil, err
+		}
+		units = append(units, unit)
+	}
+	return units, nil
+}
+
+// classifyOpenError maps a codec open failure onto the loss classification the
+// exchange reports. An unknown key selects the hint-based category; a held key
+// that fails authentication is never downgraded to a loss hint.
+func (c *ReasoningCodec) classifyOpenError(err error, kid [8]byte, flags byte) error {
+	reason, ok := EnvelopeErrorReason(err)
+	if !ok {
+		return err
+	}
+	switch reason {
+	case EnvelopeReasonUnknownExplicitKey:
+		// Hints select only the loss category, in this order: a sibling
+		// provider's key is a foreign scope, then a process-scoped or
+		// ephemeral-flagged envelope is an ephemeral mismatch, and otherwise
+		// an unknown key is refused.
+		if _, sibling := c.siblingKids[kid]; sibling {
+			return errSiblingReasoning
+		}
+		if c.Ephemeral() || flags&EnvelopeFlagEphemeral != 0 {
+			return errEphemeralReasoning
+		}
+		// Keep the underlying reason inspectable for metrics while the
+		// refusal stays the same errInvalidReasoning.
+		return fmt.Errorf("%w: %w", errInvalidReasoning, err)
+	case EnvelopeReasonMACMismatch, EnvelopeReasonMalformed:
+		return fmt.Errorf("%w: %w", errInvalidReasoning, err)
+	default:
+		return err
+	}
+}
+
+// replayUnitFromRecord converts one decoded record to its replay unit.
+func replayUnitFromRecord(record EnvelopeRecord) (ReplayUnit, error) {
+	anchor, err := DecodeReplayAnchor(record.AnchorBytes)
+	if err != nil {
+		return ReplayUnit{}, errEnvelopeMalformed
+	}
+	unit := ReplayUnit{Kind: record.Kind, Anchor: anchor, Fields: ReplayFields{}, EncTags: map[uint8]byte{}}
+	for _, field := range record.Fields {
+		unit.Fields[field.ID] = field.Data
+		unit.EncTags[field.ID] = field.EncTag
+	}
+	return unit, nil
+}
+
+// record renders the unit as one wire record.
+func (u ReplayUnit) record() (EnvelopeRecord, error) {
+	anchor, err := u.Anchor.Encode()
+	if err != nil {
+		return EnvelopeRecord{}, err
+	}
+	ids := make([]uint8, 0, len(u.Fields))
+	for id := range u.Fields {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	fields := make([]EnvelopeField, 0, len(ids))
+	for _, id := range ids {
+		tag := u.EncTags[id]
+		fields = append(fields, EnvelopeField{ID: id, EncTag: tag, Data: u.Fields[id]})
+	}
+	return EnvelopeRecord{Kind: u.Kind, AnchorBytes: anchor, Fields: fields}, nil
+}
+
+// turnCarriesEnvelope reports whether any part of the turn is a proxy token.
+func turnCarriesEnvelope(turn CanonicalTurn) bool {
+	for _, part := range turn.Parts {
+		if reasoning, ok := part.(CanonicalReasoning); ok && reasoning.Token != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// reasoningScope is the exchange's 3-axis scope.
+func (c *ExchangeContext) reasoningScope() ExchangeScope {
+	if c == nil {
+		return ExchangeScope{}
+	}
+	return c.ReasoningExchangeScope
+}
+
+// sealReasoningUnits seals a bundle of replay units for this exchange's scope.
+func (c *ExchangeContext) sealReasoningUnits(prefixDigest []byte, units ...ReplayUnit) (token string, ok bool) {
+	if c == nil || c.ReasoningCodec == nil || len(units) == 0 {
 		return "", false
 	}
-	token, err := c.ReasoningCodec.seal(c.reasoningScope(), kind, data)
-	return token, err == nil
+	if c.deferGeminiCarriers {
+		return c.deferGeminiUnits(units)
+	}
+	if prefixDigest == nil {
+		prefixDigest = c.sealPrefixDigest
+	}
+	ctx := c.envelope.storeContext()
+	token, decoded, err := c.ReasoningCodec.sealUnits(ctx, c.reasoningScope(), prefixDigest, units)
+	if err != nil {
+		// Once the client is gone, a failed seal says nothing about the store
+		// or the artifact.
+		if ctx.Err() == nil {
+			event := sealFailureEvent(err, decoded)
+			c.observeEnvelope(event)
+			c.envelope.noteSealFailure(event.Reason)
+		}
+		return "", false
+	}
+	c.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpSeal, Outcome: EnvelopeOutcomeOK, Bytes: len(token)})
+	return token, true
 }
 
 // sealsReasoning reports whether the exchange carries opaque reasoning at all.
 func (c *ExchangeContext) sealsReasoning() bool { return c != nil && c.ReasoningCodec != nil }
 
-// reasoningItemToken returns the envelope for a Responses reasoning item. An
-// item built from another dialect already holds it; an item from a Responses
-// upstream is sealed whole, because the upstream takes back the item it sent.
-func (c *ExchangeContext) reasoningItemToken(item *ResponsesReasoningOutputItem) (string, bool) {
-	if encrypted := string(item.EncryptedContent); isReasoningEnvelope(encrypted) {
-		return encrypted, true
-	} else if encrypted == "" {
-		return "", false
+// reasoningEnvelopeMissReason classifies a dropped envelope for logs and the
+// miss counter.
+func reasoningEnvelopeMissReason(err error) string {
+	switch {
+	case errors.Is(err, errKeylessReasoning):
+		return ReasoningEnvelopeMissKeyless
+	case errors.Is(err, errSiblingReasoning):
+		return "sibling_key_hint"
+	case errors.Is(err, errEphemeralReasoning):
+		return ReasoningEnvelopeMissEphemeralKeyMismatch
+	default:
+		if reason, ok := EnvelopeErrorReason(err); ok {
+			return reason
+		}
+		return ReasoningEnvelopeMissForeignScope
 	}
-	raw, err := json.Marshal(item)
-	if err != nil {
-		return "", false
-	}
-	return c.sealReasoning(reasoningResponsesItem, raw)
 }
 
-// sealedReasoningItem is a reasoning item that holds only an envelope.
-func sealedReasoningItem(id, token string) *ResponsesReasoningOutputItem {
-	item := &ResponsesReasoningOutputItem{
-		ID: id, Type: "reasoning", Status: ResponsesItemCompleted, Summary: []ResponsesReasoningSummary{},
+// observeEnvelope reports one envelope operation to the exchange observer.
+func (c *ExchangeContext) observeEnvelope(event EnvelopeEvent) {
+	if c == nil || c.envelopeObserver == nil {
+		return
 	}
-	item.EncryptedContent = wire.NullOmitString(token)
-	return item
+	c.envelopeObserver.ObserveEnvelope(event)
 }
 
-// geminiSignature is the artifact of a signed Gemini part or call.
-type geminiSignature struct {
-	Signature string  `json:"sig"`
-	Text      *string `json:"text,omitempty"`
-	Thought   bool    `json:"thought,omitempty"`
-	CallID    string  `json:"call,omitempty"`
+// envelopeRejectionReason names a non-resolvable open failure for metrics.
+func envelopeRejectionReason(err error) string {
+	if reason, ok := EnvelopeErrorReason(err); ok {
+		return reason
+	}
+	return EnvelopeReasonMalformed
+}
 
-	// TextInContent marks text already emitted as ordinary client content.
-	// Replay consumes that copy before restoring this signed part, so its
-	// signature stays on the original text without duplicating the answer.
-	TextInContent bool `json:"visible,omitempty"`
+// resolvableReasoningError reports whether an open failure is a policy-gated
+// loss rather than an exchange failure.
+func resolvableReasoningError(err error) bool {
+	if errors.Is(err, errForeignReasoning) || errors.Is(err, errKeylessReasoning) {
+		return true
+	}
+	_, ok := EnvelopeErrorReason(err)
+	return ok && !errors.Is(err, errEnvelopeMACMismatch) && !errors.Is(err, errEnvelopeMalformed) &&
+		!errors.Is(err, errEnvelopeInvalidKind) && !errors.Is(err, errEnvelopeLimitExceeded) &&
+		!errors.Is(err, errEnvelopeUnknownKey)
 }
 
 // resolveReasoning opens the envelopes of a request for the upstream that is
 // about to receive it. An artifact another upstream issued, or one a client
 // replays after the key was removed, is lost by name: the conversation goes on
-// without it. One that does not authenticate is refused.
+// without it. Known-key authentication failures are refused; unavailable keys
+// follow the codec's loss classification without restoring any artifact.
 func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, report *ConversionReport) error {
 	retained := request.RetainedTurns
+	// A sealed artifact is bound to the history that will precede it on replay:
+	// the request's own turns, digested before resolution mutates them.
+	var history *envelopeHistory
+	if context != nil && context.ReasoningCodec != nil && context.ReasoningCodec.BindPrefix {
+		history = newEnvelopeHistory(request, context.envelope.instructionTurns)
+		digest, _, err := history.replyDigest(len(request.Turns))
+		if err != nil {
+			return err
+		}
+		context.sealPrefixDigest = digest
+	}
 	turns := make([]CanonicalTurn, 0, len(request.Turns))
+	// Anthropic thinking-run bookkeeping for the cascade policy: the policy
+	// repairs linkage gaps when the visible history is unchanged.
+	cascade := ""
+	if context != nil {
+		cascade = context.AnthropicThinkingCascade
+	}
+	cascadeRuns := make([]thinkingRun, 0, len(request.Turns))
+	var budget EnvelopeBudget
+	if context != nil && context.ReasoningCodec != nil {
+		budget.MaxBytes = context.ReasoningCodec.MaxRequestBytes
+	}
+	budgetExhausted := false
 	for i, turn := range request.Turns {
+		// The per-turn digest is O(history); compute it only when this turn
+		// actually carries an envelope to open, and charge its hashed bytes to
+		// the same work budget so a long history cannot amplify a request.
+		var prefixDigest []byte
+		if history != nil && !budgetExhausted && turnCarriesEnvelope(turn) {
+			digest, work, err := history.replyDigest(i)
+			if err != nil {
+				return err
+			}
+			prefixDigest = digest
+			if err := budget.Inspect(work); err != nil {
+				budgetExhausted = true
+			}
+		}
 		parts := make([]CanonicalPart, 0, len(turn.Parts))
-		signatures := map[string]string{}
+		run := thinkingRun{inputTurn: i, outputIndex: -1}
+		signatures := map[GeminiSignatureKey]string{}
+		blockStore := false
 		for j, part := range turn.Parts {
 			reasoning, ok := part.(CanonicalReasoning)
 			if !ok || reasoning.Token == "" {
@@ -248,34 +660,135 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 				continue
 			}
 			path := fmt.Sprintf("turns[%d].parts[%d]", i, j)
-			err := errForeignReasoning
+			// A Messages upstream carries only Anthropic thinking artifacts,
+			// so every envelope part is a thinking-run carrier.
+			run.carrier = true
+			if budgetExhausted {
+				run.dropped = true
+				blockStore = true
+				if err := recordEnvelopeBudgetLoss(context, report, path, reasoning.Token); err != nil {
+					return err
+				}
+				continue
+			}
+			var units []ReplayUnit
+			var err error
 			if context.ReasoningCodec != nil {
-				reasoning.Kind, reasoning.Data, err = context.ReasoningCodec.open(context.reasoningScope(), reasoning.Token)
+				units, err = context.ReasoningCodec.openUnits(context.envelope.storeContext(), context.reasoningScope(), prefixDigest, reasoning.Token, &budget)
+			} else {
+				err = errKeylessReasoning
+			}
+			if errors.Is(err, errEnvelopeBudgetExceeded) {
+				// Over budget: stop opening envelopes and record the same
+				// observable loss as an oversized artifact; the exchange stays
+				// servable at the same bounded work.
+				budgetExhausted = true
+				run.dropped = true
+				blockStore = true
+				if err := recordEnvelopeBudgetLoss(context, report, path, reasoning.Token); err != nil {
+					return err
+				}
+				continue
 			}
 			switch {
-			case errors.Is(err, errForeignReasoning):
-				if err := report.Lose(context.lossPolicy(), FeatureAuthenticatedThinking, path, err.Error()); err != nil {
+			case isContextCancellationError(err):
+				return err
+			case resolvableReasoningError(err):
+				run.dropped = true
+				reason := reasoningEnvelopeMissReason(err)
+				switch reason {
+				case ReasoningEnvelopeMissKeyless, ReasoningEnvelopeMissEphemeralKeyMismatch, "sibling_key_hint", EnvelopeReasonReferenceMissing, EnvelopeReasonReferenceStore:
+				default:
+					blockStore = true
+				}
+				context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeMiss, Reason: reason, Bytes: len(reasoning.Token)})
+				feature := FeatureAuthenticatedThinking
+				switch {
+				case errors.Is(err, errEnvelopePrincipalMismatch):
+					feature = FeatureReasoningPrincipalMismatch
+				case errors.Is(err, errEnvelopeUnsupportedVersion):
+					feature = FeatureUnsupportedEnvelopeVersion
+				}
+				if err := report.loseWithCause(context.lossPolicy(), feature, path, err.Error(), reason); err != nil {
 					return err
 				}
 				continue
 			case err != nil:
+				context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeReject, Reason: envelopeRejectionReason(err), Bytes: len(reasoning.Token)})
 				return fmt.Errorf("%s: %w", path, err)
 			}
-			reasoning.Token = ""
-			if reasoning.Kind == reasoningGeminiCall {
-				var signed geminiSignature
-				if err := json.Unmarshal(reasoning.Data, &signed); err != nil {
-					return fmt.Errorf("%s: %w", path, errInvalidReasoning)
-				}
-				signatures[signed.CallID] = signed.Signature
-				continue
+			context.observeEnvelope(EnvelopeEvent{Op: EnvelopeOpOpen, Outcome: EnvelopeOutcomeOK, Bytes: len(reasoning.Token)})
+			restored, callSignatures, err := restoreReasoningUnits(units)
+			if err != nil {
+				return fmt.Errorf("%s: %w", path, err)
 			}
-			parts = append(parts, reasoning)
+			for key, sig := range callSignatures {
+				mergeGeminiSignature(signatures, key, sig)
+			}
+			for _, restoredPart := range restored {
+				// Only a thinking artifact makes this turn a retained run.
+				if restoredReasoning, ok := restoredPart.(CanonicalReasoning); ok && restoredReasoning.Kind == reasoningAnthropicBlock {
+					run.retained = true
+				}
+			}
+			parts = append(parts, restored...)
+		}
+		var err error
+		parts, err = restoreGeminiCarrierPositions(parts, context.lossPolicy(), report, fmt.Sprintf("turns[%d].parts", i))
+		if err != nil {
+			return err
 		}
 		for j, part := range parts {
-			if call, ok := part.(CanonicalFunctionCall); ok && signatures[call.CallID] != "" {
-				call.ThoughtSignature = signatures[call.CallID]
+			call, ok := part.(CanonicalFunctionCall)
+			if !ok {
+				continue
+			}
+			key := GeminiSignatureKey{CallID: call.CallID, Namespace: call.Namespace, Function: call.Name, ArgsSHA256: canonicalArgsSHA256(call.Arguments)}
+			call.BlockSignatureStore = blockStore
+			if signature, exists := signatures[key]; exists {
+				if signature != "" {
+					call.ThoughtSignature = signature
+					delete(signatures, key)
+				} else {
+					call.BlockSignatureStore = true
+				}
+			}
+			parts[j] = call
+		}
+		if len(signatures) > 0 {
+			// The full identity is the primary match. A re-rendered call may
+			// differ in namespace or arguments, so a signature whose call id
+			// names exactly one replayed call still belongs to it; two
+			// candidates are ambiguous and are never applied.
+			byCall := make(map[string][]GeminiSignatureKey, len(signatures))
+			for key := range signatures {
+				byCall[key.CallID] = append(byCall[key.CallID], key)
+			}
+			for j, part := range parts {
+				call, ok := part.(CanonicalFunctionCall)
+				if !ok || call.ThoughtSignature != "" {
+					continue
+				}
+				keys := byCall[call.CallID]
+				if len(keys) != 1 || signatures[keys[0]] == "" {
+					continue
+				}
+				call.ThoughtSignature = signatures[keys[0]]
+				delete(signatures, keys[0])
+				byCall[call.CallID] = nil
 				parts[j] = call
+			}
+		}
+		if len(signatures) > 0 {
+			for j, part := range parts {
+				if call, ok := part.(CanonicalFunctionCall); ok && call.ThoughtSignature == "" {
+					call.BlockSignatureStore = true
+					parts[j] = call
+				}
+			}
+			if err := report.loseWithCause(context.lossPolicy(), FeatureAuthenticatedThinking, fmt.Sprintf("turns[%d].parts", i),
+				"a signed function call is ambiguous or no longer matches its replayed identity", "anchor_mismatch"); err != nil {
+				return err
 			}
 		}
 		// A turn that held only reasoning this upstream does not take is not a
@@ -284,11 +797,39 @@ func resolveReasoning(request *CanonicalRequest, context *ExchangeContext, repor
 			if i < retained {
 				request.RetainedTurns--
 			}
+			cascadeRuns = append(cascadeRuns, run)
 			continue
 		}
 		turn.Parts = parts
 		turns = append(turns, turn)
+		run.outputIndex = len(turns) - 1
+		cascadeRuns = append(cascadeRuns, run)
+	}
+	if cascade != "" {
+		pruned, err := applyThinkingCascade(context, request, turns, cascadeRuns, report, retained)
+		if err != nil {
+			return err
+		}
+		turns = pruned
 	}
 	request.Turns = turns
 	return nil
 }
+
+// recordEnvelopeBudgetLoss records one envelope dropped because the request
+// exhausted its work budget, using the observable size-limit loss.
+func recordEnvelopeBudgetLoss(context *ExchangeContext, report *ConversionReport, path, token string) error {
+	context.observeEnvelope(EnvelopeEvent{
+		Op:      EnvelopeOpOpen,
+		Outcome: EnvelopeOutcomeMiss,
+		Reason:  ReasoningEnvelopeMissSizeLimit,
+		Bytes:   len(token),
+	})
+	return report.loseWithCause(context.lossPolicy(), FeatureAuthenticatedThinking, path,
+		"the request exceeded the configured envelope work budget", ReasoningEnvelopeMissSizeLimit)
+}
+
+// errEnvelopeArtifactTooLarge marks a response-side artifact above
+// MaxArtifactBytes: the envelope is not sealed and the dialect reports the
+// loss instead.
+var errEnvelopeArtifactTooLarge = errors.New("the reasoning artifact exceeds the envelope size limit")

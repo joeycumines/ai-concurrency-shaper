@@ -1392,6 +1392,7 @@ func TestProvider_TranscodeMappings_DeepCopyIsIsolated(t *testing.T) {
 	m1[0].Mapping.ProfileMap.Profiles["injected"] = transcode.ProfileMapping{Model: "hacked"}
 	m1[0].Mapping.LossPolicy.Allowed[transcode.FeatureImageInput] = struct{}{}
 	m1[0].Mapping.AllowedClientQuery["hacked_param"] = struct{}{}
+	m1[0].Mapping.ConsumedClientQuery["hacked_param"] = struct{}{}
 
 	// Second copy
 	m2 := cfg.Providers[0].TranscodeMappings()
@@ -1413,6 +1414,23 @@ func TestProvider_TranscodeMappings_DeepCopyIsIsolated(t *testing.T) {
 	}
 	if _, ok := m2[0].Mapping.AllowedClientQuery["hacked_param"]; ok {
 		t.Error("mutation of AllowedClientQuery leaked into second copy")
+	}
+	if _, ok := m2[0].Mapping.ConsumedClientQuery["hacked_param"]; ok {
+		t.Error("mutation of ConsumedClientQuery leaked into second copy")
+	}
+}
+
+// TestProvider_TranscodeMappings_SubscriptionLiteModelsIsolated verifies the
+// deep copy covers the subscription Lite model set, so a caller mutation never
+// reaches live provider state.
+func TestProvider_TranscodeMappings_SubscriptionLiteModelsIsolated(t *testing.T) {
+	p := Provider{transcodeMappings: []proxy.TranscodeMapping{{
+		SubscriptionLiteModels: map[string]struct{}{"lite-model": {}}}}}
+	first := p.TranscodeMappings()
+	first[0].Mapping.SubscriptionLiteModels["mutated"] = struct{}{}
+	second := p.TranscodeMappings()
+	if _, ok := second[0].Mapping.SubscriptionLiteModels["mutated"]; ok {
+		t.Error("mutation of SubscriptionLiteModels leaked into second copy")
 	}
 }
 
@@ -2220,5 +2238,43 @@ func TestResolveAndValidate_MultiTargetRejectionIsDeterministic(t *testing.T) {
 		if !strings.Contains(err.Error(), "POST /a ") {
 			t.Fatalf("run %d: error = %q, want the first configured route POST /a", i, err)
 		}
+	}
+}
+
+// TestDefaultLossPolicyRefusesAnthropicSafeguards pins the fail-closed
+// default: no transcoded target can run the server-side classifier, so the
+// request is refused in the field-path wording the client recognises (it then
+// drops the field and classifies locally). An operator opts into the drop
+// explicitly with -transcode-allow-loss anthropic_safeguards.
+func TestDefaultLossPolicyRefusesAnthropicSafeguards(t *testing.T) {
+	def := mergedLossPolicy(transcode.StrictLossPolicy(), nil, false)
+	if def.Allows(transcode.FeatureAnthropicSafeguards) {
+		t.Fatal("the default loss policy must refuse anthropic_safeguards so the client keeps its local classifier")
+	}
+	approved := mergedLossPolicy(transcode.LossPolicy{Allowed: map[transcode.Feature]struct{}{
+		transcode.FeatureAnthropicSafeguards: {},
+	}}, nil, false)
+	if !approved.Allows(transcode.FeatureAnthropicSafeguards) {
+		t.Fatal("-transcode-allow-loss anthropic_safeguards must approve the drop")
+	}
+}
+
+// TestParseConsumedQuery verifies the -transcode-consume-client-query parsing:
+// positive names only, split on commas and spaces.
+func TestParseConsumedQuery(t *testing.T) {
+	got, err := parseConsumedQuery([]string{"beta", "api-version,foo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"beta", "api-version", "foo"} {
+		if _, ok := got[name]; !ok {
+			t.Fatalf("consumed = %v, want %s", got, name)
+		}
+	}
+	if _, err := parseConsumedQuery([]string{"!beta"}); err == nil {
+		t.Fatal("negation accepted: consumption is explicit and !name belongs to -transcode-allow-client-query")
+	}
+	if _, err := parseConsumedQuery([]string{"a=b"}); err == nil {
+		t.Fatal("invalid query name accepted")
 	}
 }

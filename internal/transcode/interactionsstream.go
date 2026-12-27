@@ -25,6 +25,9 @@ type interactionsUpstreamState struct {
 	open  *interactionsOpenStep
 	next  int                       // index of the next step
 	steps []geminiinteractions.Step // completed output, before client rendering
+	// providerSteps are the provider's own steps already decided, in order: the
+	// JSON of a sealed one, nil for a lost one.
+	providerSteps []json.RawMessage
 
 	checkpointStatus string
 	checkpointUsage  *geminiinteractions.Usage
@@ -34,6 +37,12 @@ type interactionsOpenStep struct {
 	step      geminiinteractions.Step
 	arguments strings.Builder
 	text      strings.Builder
+	// signatureReplaced is set once a delta has replaced the signature the step opened
+	// with.
+	signatureReplaced bool
+	// partial is set once a provider step had a delta, whose members only the
+	// provider knows: the step it opened with is then not the whole step.
+	partial bool
 }
 
 func newInteractionsUpstreamState(items *geminiResponsesStreamState) *interactionsUpstreamState {
@@ -42,6 +51,9 @@ func newInteractionsUpstreamState(items *geminiResponsesStreamState) *interactio
 }
 
 func (s *interactionsUpstreamState) convert(e geminiinteractions.Event) ([]ResponsesSSEEvent, error) {
+	if s.ended {
+		return nil, interactionsWireError(errors.New("an interaction event arrived after the terminal"))
+	}
 	if err := s.items.budget.addEvent(); err != nil {
 		return nil, interactionsWireError(err)
 	}
@@ -115,10 +127,10 @@ func (s *interactionsUpstreamState) start() ([]ResponsesSSEEvent, error) {
 			return nil, err
 		}
 		return nil, s.items.chargeTotal(len(step.Arguments), "tool arguments")
-	case "user_input":
-		return nil, nil // a stored interaction repeats its input
 	}
-	return nil, s.loseProviderStep(s.next)
+	// A stored interaction repeats its input, and a provider step is decided
+	// when it stops.
+	return nil, nil
 }
 
 func (s *interactionsUpstreamState) loseProviderStep(index int) error {
@@ -131,7 +143,7 @@ func (s *interactionsUpstreamState) contents(contents []geminiinteractions.Conte
 	if !all {
 		return nil, s.unrepresentable()
 	}
-	if err := interactionsAnnotations(contents, fmt.Sprintf("steps[%d]", s.next), s.items.ctx, &s.items.report); err != nil {
+	if err := interactionsContentLosses(contents, fmt.Sprintf("steps[%d]", s.next), s.items.ctx, &s.items.report); err != nil {
 		return nil, err
 	}
 	return s.text(text)
@@ -205,6 +217,7 @@ func (s *interactionsUpstreamState) delta(d geminiinteractions.Delta) ([]Respons
 	if kind, modeled := want[d.Type]; modeled && kind != s.open.step.Type {
 		return nil, interactionsWireError(fmt.Errorf("a %s delta on a %s step", d.Type, s.open.step.Type))
 	}
+	s.open.partial = s.open.step.Provider()
 	switch d.Type {
 	case "text":
 		return s.text(*d.Text)
@@ -217,6 +230,10 @@ func (s *interactionsUpstreamState) delta(d geminiinteractions.Delta) ([]Respons
 		signature := derefString(d.Signature)
 		if err := s.items.chargeTotal(len(signature), "thought signature"); err != nil {
 			return nil, err
+		}
+		// A step's own signature is its whole value when no fragment followed.
+		if signature != "" && !s.open.signatureReplaced {
+			s.open.step.Signature, s.open.signatureReplaced = "", true
 		}
 		s.open.step.Signature += signature
 		return nil, nil
@@ -232,7 +249,7 @@ func (s *interactionsUpstreamState) delta(d geminiinteractions.Delta) ([]Respons
 			"text annotations cannot be reproduced for this client")
 	}
 	if s.open.step.Provider() {
-		return nil, nil // the step's loss covers it
+		return nil, nil // stopProviderStep decides it with the step
 	}
 	return nil, s.unrepresentable()
 }
@@ -248,8 +265,10 @@ func (s *interactionsUpstreamState) stop() ([]ResponsesSSEEvent, error) {
 		events, err = s.stopThought()
 	case "function_call":
 		events, err = s.call()
-	default:
+	case "user_input":
 		return nil, nil
+	default:
+		return s.stopProviderStep()
 	}
 	if err != nil {
 		return nil, err
@@ -259,6 +278,30 @@ func (s *interactionsUpstreamState) stop() ([]ResponsesSSEEvent, error) {
 	}
 	s.steps = append(s.steps, s.open.step)
 	return events, nil
+}
+
+// stopProviderStep seals a whole step of the provider's own tools at its place,
+// as the non-streaming decode does, so an Interactions target can re-insert it.
+func (s *interactionsUpstreamState) stopProviderStep() ([]ResponsesSSEEvent, error) {
+	if err := s.items.budget.addStateEntries(1); err != nil {
+		return nil, interactionsWireError(err)
+	}
+	if !s.open.partial {
+		raw := s.open.step.Raw
+		if err := s.items.chargeTotal(len(raw), "provider step"); err != nil {
+			return nil, err
+		}
+		events, ok, err := s.items.sealArtifact(reasoningInteractionProviderStep, raw)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			s.providerSteps = append(s.providerSteps, raw)
+			return events, nil
+		}
+	}
+	s.providerSteps = append(s.providerSteps, nil)
+	return nil, s.loseProviderStep(s.next)
 }
 
 func (s *interactionsUpstreamState) stopThought() ([]ResponsesSSEEvent, error) {
@@ -294,7 +337,30 @@ func (s *interactionsUpstreamState) call() ([]ResponsesSSEEvent, error) {
 		return nil, interactionsWireError(fmt.Errorf("the arguments of call %q are not a JSON object", step.ID))
 	}
 	s.open.step.Arguments = json.RawMessage(arguments)
-	return s.items.emitCall(step.ID, step.Name, arguments)
+	events, err := s.items.emitCall(step.ID, step.Name, arguments)
+	if err != nil {
+		return nil, err
+	}
+	// A call-step signature crosses as its own replay unit.
+	if step.Signature != "" {
+		artifact, err := json.Marshal(map[string]any{
+			"step_type": step.Type, "step_id": step.ID, "signature": step.Signature,
+		})
+		if err != nil {
+			return nil, err
+		}
+		sealed, ok, err := s.items.sealArtifact(reasoningInteractionsStepSignature, artifact)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			events = append(events, sealed...)
+		} else if err := s.items.report.Lose(s.items.ctx.lossPolicy(), FeatureGeminiThoughtSignature,
+			fmt.Sprintf("steps[%d]", s.next), "a step signature cannot be reproduced for this client"); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
 }
 
 // responsesSource produces typed Responses events from an upstream stream.
@@ -381,6 +447,9 @@ func (s interactionsSource) state() *geminiResponsesStreamState { return s.items
 func (s interactionsSource) frame(frame SSEEvent) ([]ResponsesSSEEvent, error) {
 	data := trimJSONSpace(frame.Data)
 	if string(data) == "[DONE]" {
+		if s.ended {
+			s.items.continuation.endHop()
+		}
 		return s.end()
 	}
 	event, err := geminiinteractions.DecodeEvent(data)
@@ -390,11 +459,19 @@ func (s interactionsSource) frame(frame SSEEvent) ([]ResponsesSSEEvent, error) {
 	if frame.Event != "" && frame.Event != event.EventType {
 		return nil, interactionsWireError(fmt.Errorf("event name %q does not match its type %q", frame.Event, event.EventType))
 	}
-	return s.convert(event)
+	var boundary []ResponsesSSEEvent
+	if handle := s.items.continuation; handle != nil && handle.advanced {
+		handle.advanced = false
+		boundary = s.items.advanceContinuation()
+		s.id, s.ended, s.next, s.steps, s.providerSteps = "", false, 0, nil, nil
+		s.checkpointStatus, s.checkpointUsage = "", nil
+	}
+	events, err := s.convert(event)
+	return append(boundary, events...), err
 }
 
 func (s interactionsSource) end() ([]ResponsesSSEEvent, error) {
-	if !s.ended {
+	if !s.ended || s.items.continuation.hopUnanswered() {
 		return nil, interactionsWireError(errStreamTruncated)
 	}
 	return nil, nil
@@ -477,6 +554,14 @@ func newInteractionsEncoder(id, model string) *interactionsEncoder {
 	return &interactionsEncoder{interaction: newInteraction(id, model)}
 }
 
+// setContinuation records the upstream continuation handle for the terminal.
+func (e *interactionsEncoder) setContinuation(token string) {
+	if token == "" {
+		return
+	}
+	e.interaction.ContinuationToken = rawJSONString(token)
+}
+
 // encode renders chunks. It changes the encoder only when all of them render.
 func (e *interactionsEncoder) encode(chunks []geminiResponse) (convertedBatch, error) {
 	next := *e
@@ -515,6 +600,8 @@ func (e *interactionsEncoder) chunk(chunk geminiResponse) (events []geminiintera
 		completed.Updated = interactionsTime()
 		completed.Status = "completed"
 		switch {
+		case len(completed.ContinuationToken) != 0:
+			completed.Status = "requires_continuation"
 		case finish != "STOP":
 			completed.Status = "incomplete"
 		case e.called:

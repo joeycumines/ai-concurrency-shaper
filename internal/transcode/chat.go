@@ -7,7 +7,11 @@ package transcode
 //
 // Chat Completions is deliberately upstream-only.
 
-import "github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openaichat"
+import (
+	"encoding/json"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/openaichat"
+)
 
 // ChatMessageRole is the role of a chat message.
 type ChatMessageRole = openaichat.MessageRole
@@ -73,6 +77,14 @@ type ChatToolMessage = openaichat.ChatToolMessage
 
 // ChatToolCallFunction is the function payload of a tool call.
 type ChatToolCallFunction = openaichat.ToolCallFunction
+
+// chatCallIdentity is the signature-store identity of one replayed call.
+type chatCallIdentity struct {
+	blockSignatureStore bool
+	namespace           string
+	name                string
+	args                json.RawMessage
+}
 
 // ChatMessageToolCall is a non-stream tool call on an assistant message. The
 // official request/response shape carries id, function, and type and NO

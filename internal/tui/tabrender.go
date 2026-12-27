@@ -129,8 +129,11 @@ func (m Model) renderNetwork() string {
 		name := truncate(e.Name(), 22)
 		stStr := m.networkStatusStyle(e.StatusCode).Render(fmt.Sprintf("%4d", e.StatusCode))
 		typeStr := e.Type()
-		if e.Aborted {
+		switch {
+		case e.Aborted:
 			typeStr = "abort"
+		case e.UpstreamError:
+			typeStr = "error"
 		}
 		sizeStr := e.SizeLabel()
 		timeStr := e.Timing.Duration().Truncate(time.Millisecond).String()

@@ -18,5 +18,10 @@
     "source": "generativelanguage-discovery",
     "version": "v1beta-20261028",
     "snapshot_sha256": "c32b6b66b58f1587ef30c8beff868c5ee6d22cace94b39f86254c18e24ce3901"
+  },
+  "gemini_interactions": {
+    "source": "generativelanguage-discovery",
+    "version": "v1beta-20261028",
+    "snapshot_sha256": "c32b6b66b58f1587ef30c8beff868c5ee6d22cace94b39f86254c18e24ce3901"
   }
 }

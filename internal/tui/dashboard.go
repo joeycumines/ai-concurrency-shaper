@@ -18,12 +18,15 @@ package tui
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/rivo/uniseg"
+
+	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 )
 
 // renderDashboardContent returns the portion of the dashboard that is visible
@@ -390,26 +393,143 @@ func (m Model) dashboardLines() []string {
 	// 57-cell budget, so two metrics per row fit at viewports of 59
 	// cells or more; the packer therefore renders multiple metrics per
 	// row at standard widths and one or two per row at 40 columns.
+	// Envelope operations and refusals are shown both as totals and, below,
+	// as the active provider's per-operation breakdown; other providers are
+	// on their own tab (or in /metrics).
+	var envelopeByteSum float64
+	for _, histogram := range m.snap.EnvelopeBytes {
+		if histogram != nil {
+			envelopeByteSum += histogram.Sum
+		}
+	}
 	summaryMetrics := []struct {
 		label string
-		value int64
+		value string
 	}{
-		{"Clean proxied", m.snap.TotalProxied},
-		{"Clean passthrough", m.snap.TotalPassThrough},
-		{"Aborted", m.snap.TotalAborted},
-		{"Timeouts", m.snap.TotalTimeout},
-		{"Cancelled", m.snap.TotalCancelled},
-		{"Circuit rejects", m.snap.TotalCircuitRejected},
+		{"Clean proxied", formatCount(m.snap.TotalProxied)},
+		{"Clean passthrough", formatCount(m.snap.TotalPassThrough)},
+		{"Aborted", formatCount(m.snap.TotalAborted)},
+		{"Timeouts", formatCount(m.snap.TotalTimeout)},
+		{"Cancelled", formatCount(m.snap.TotalCancelled)},
+		{"Circuit rejects", formatCount(m.snap.TotalCircuitRejected)},
+		{"Envelope ops", formatCount(mapTotal(m.snap.EnvelopeOperations))},
+		{"Envelope rejects", formatCount(mapTotal(m.snap.EnvelopeRejections))},
+		{"Envelope misses", formatCount(mapTotal(m.snap.EnvelopeMisses))},
+		{"Envelope bytes", formatBytes(envelopeByteSum)},
+		{"Transformations", formatCount(mapTotal(m.snap.ReasoningTransformations))},
+		{"Gemini signatures", formatCount(mapTotal(m.snap.GeminiSignatureOperations))},
+		{"Continuation hops", formatCount(mapTotal(m.snap.ContinuationHops))},
+		{"Principal rejects", formatCount(mapTotal(m.snap.PrincipalAuthRejections))},
+		{"Native scrubbed", formatCount(mapTotal(m.snap.NativeScrubbed))},
+		{"Keyring reloads", formatCount(mapTotal(m.server.KeyringReload))},
 	}
 	summaryParts := make([]string, 0, len(summaryMetrics))
 	for _, sm := range summaryMetrics {
-		summaryParts = append(summaryParts, sm.label+": "+formatCount(sm.value))
+		summaryParts = append(summaryParts, sm.label+": "+sm.value)
 	}
 	for _, row := range packParts(summaryParts, max(m.viewportWidth()-2, 0), "  \u2502  ") {
 		lines = append(lines, "  "+row)
 	}
+	// The per-operation breakdown behind the totals above, from the closed
+	// vocabularies, so the line stays bounded.
+	if len(m.snap.EnvelopeOperations) > 0 {
+		keys := make([]metrics.EnvelopeOpKey, 0, len(m.snap.EnvelopeOperations))
+		for key := range m.snap.EnvelopeOperations {
+			keys = append(keys, key)
+		}
+		sort.Slice(keys, func(a, b int) bool {
+			if keys[a].Op != keys[b].Op {
+				return keys[a].Op < keys[b].Op
+			}
+			return keys[a].Outcome < keys[b].Outcome
+		})
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			parts = append(parts, key.Op+" "+key.Outcome+": "+formatCount(m.snap.EnvelopeOperations[key]))
+		}
+		lines = append(lines, m.labelledRows("Envelopes", parts)...)
+	}
+	if len(m.snap.EnvelopeRejections) > 0 {
+		reasons := make([]string, 0, len(m.snap.EnvelopeRejections))
+		for reason := range m.snap.EnvelopeRejections {
+			reasons = append(reasons, reason)
+		}
+		sort.Strings(reasons)
+		parts := make([]string, 0, len(reasons))
+		for _, reason := range reasons {
+			parts = append(parts, reason+": "+formatCount(m.snap.EnvelopeRejections[reason]))
+		}
+		lines = append(lines, m.labelledRows("Rejections", parts)...)
+	}
+	lines = append(lines, m.labelledRows("Subscription", subscriptionParts(m.snap.SubscriptionQuota))...)
 
 	return lines
+}
+
+// labelledRows renders one labelled, comma-separated list wrapped between its
+// parts to the viewport width. An empty list renders nothing.
+func (m Model) labelledRows(label string, parts []string) []string {
+	if len(parts) == 0 {
+		return nil
+	}
+	labelled := append([]string{label + ": " + parts[0]}, parts[1:]...)
+	rows := packParts(labelled, max(m.viewportWidth()-2, 0), ", ")
+	for i := range rows {
+		rows[i] = "  " + rows[i]
+	}
+	return rows
+}
+
+// subscriptionParts lists the quota facts a subscription upstream actually
+// reported.
+func subscriptionParts(quota metrics.SubscriptionQuota) []string {
+	var parts []string
+	if quota.Plan != "" {
+		parts = append(parts, "plan "+quota.Plan)
+	}
+	if quota.Primary.Known {
+		parts = append(parts, fmt.Sprintf("primary %.1f%%", quota.Primary.UsedPercent))
+	}
+	if quota.Secondary.Known {
+		parts = append(parts, fmt.Sprintf("secondary %.1f%%", quota.Secondary.UsedPercent))
+	}
+	switch credits := quota.Credits; {
+	case credits.Unlimited:
+		parts = append(parts, "credits unlimited")
+	case credits.BalanceKnown:
+		parts = append(parts, fmt.Sprintf("credits %.2f", credits.Balance))
+	}
+	return parts
+}
+
+// mapTotal sums one counter map keyed by any label type.
+func mapTotal[K comparable](counts map[K]int64) int64 {
+	var total int64
+	for _, count := range counts {
+		total += count
+	}
+	return total
+}
+
+// formatBytes renders a byte total with binary units, keeping the packed
+// Summary row short: whole bytes below 1 KiB, one decimal above. A value that
+// would round to 1024.0 in its unit is promoted instead, so the display never
+// reads "1024.0KiB".
+func formatBytes(v float64) string {
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+	unit := 0
+	for v >= 1024 && unit < len(units)-1 {
+		v /= 1024
+		unit++
+	}
+	if unit == 0 {
+		return fmt.Sprintf("%.0f%s", v, units[unit])
+	}
+	if v >= 1023.95 && unit < len(units)-1 {
+		v /= 1024
+		unit++
+	}
+	return fmt.Sprintf("%.1f%s", v, units[unit])
 }
 
 // cachedDashboardLines returns the dashboard lines for the current Update

@@ -1,0 +1,14 @@
+# Paths in Compose include files resolve relative to this file's directory (`integration/`), not the repo root.
+#
+# The offline adversarial upstream simulator used by the integration suites.
+# It serves every profile under /p/<profile> on :18080 and its control API on
+# :18081. It imports no package of the product module.
+services:
+  upstream:
+    build:
+      context: ..
+      dockerfile: internal/integration/mockupstream/Dockerfile
+    # The scratch image has no shell or probe tools; suites wait for readiness
+    # from the test driver (harnessctl wait -http http://upstream:18081/control/healthz).
+    healthcheck:
+      disable: true

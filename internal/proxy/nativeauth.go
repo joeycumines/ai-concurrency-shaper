@@ -16,6 +16,7 @@
 package proxy
 
 import (
+	"context"
 	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
@@ -110,4 +111,22 @@ func (v nativeAuthVariants) forProtocol(protocol transcode.NativeProtocol) *auth
 		}
 	}
 	return v.provider
+}
+
+// upstreamAuthFailureKey carries a local upstream-authentication error from
+// the outbound Rewrite hook to RoundTrip and the ReverseProxy ErrorHandler.
+// Rewrite cannot abort a request directly; RoundTrip refuses to dial when this
+// is present, so an authentication failure fails closed instead of forwarding
+// unauthenticated or credential-bearing bytes upstream.
+type upstreamAuthFailureKeyType struct{}
+
+var upstreamAuthFailureKey = upstreamAuthFailureKeyType{}
+
+func withUpstreamAuthFailure(ctx context.Context, err error) context.Context {
+	return context.WithValue(ctx, upstreamAuthFailureKey, err)
+}
+
+func upstreamAuthFailureFromContext(ctx context.Context) error {
+	err, _ := ctx.Value(upstreamAuthFailureKey).(error)
+	return err
 }

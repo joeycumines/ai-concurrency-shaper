@@ -87,11 +87,12 @@ const (
 	// acceptance). Deliberately NOT in lossRegistry: it is not a loss, so
 	// it is not policy-addressable via -transcode-allow-loss.
 	FeatureToolResultTextJoin Feature = "tool_result_text_join"
-	// The next three are notes about chat stream defects that have exactly one
+	// The next four are notes about chat stream defects that have exactly one
 	// reading, so they are absorbed; like the join above they are not losses.
 	FeatureChatContentDuringToolCall Feature = "chat_content_during_tool_call"
 	FeatureChatStreamToolIndex       Feature = "chat_stream_tool_index_missing"
 	FeatureChatStreamObject          Feature = "chat_stream_object_missing"
+	FeatureChatStreamIdentity        Feature = "chat_stream_identity_missing"
 	// InteractionsTerminalSteps records complete output first supplied in the
 	// terminal resource, after its streamed prefix has been reconciled.
 	FeatureInteractionsTerminalSteps Feature = "interactions_terminal_steps"
@@ -266,6 +267,31 @@ const (
 	FeatureAuthenticatedThinking Feature = "authenticated_thinking"
 	// TopK covers the top_k setting that the target cannot reproduce.
 	FeatureTopK Feature = "top_k"
+	// UnsupportedEnvelopeVersion covers a reasoning envelope written in a
+	// version this proxy does not know: it cannot be opened, and replaying it
+	// blind would hand the upstream a foreign token. Strict by default.
+	FeatureUnsupportedEnvelopeVersion Feature = "unsupported_envelope_version"
+	// ReasoningPrincipalMismatch covers an authentic reasoning envelope
+	// sealed for a different caller: the artifact is dropped for this
+	// request only. Default-approved for zero-config compatibility; deny it
+	// with -transcode-allow-loss '!reasoning_principal_mismatch' for
+	// fail-closed cross-tenant rejection.
+	FeatureReasoningPrincipalMismatch Feature = "reasoning_principal_mismatch"
+	// ResponsesCompactionTrigger covers a client's remote-compaction trigger
+	// item, which no other dialect can express. Default-approved so Codex
+	// keeps working against other upstreams.
+	FeatureResponsesCompactionTrigger Feature = "responses_compaction_trigger"
+	// ResponsesConfigurationUpdate covers a mid-conversation reasoning/text
+	// configuration change. Default-approved.
+	FeatureResponsesConfigurationUpdate Feature = "responses_configuration_update"
+	// SubscriptionRequestControls covers Responses request controls the
+	// ChatGPT subscription backend does not accept on its stateless
+	// streaming surface (max output tokens, temperature, top-p,
+	// top-logprobs, truncation, metadata, prompt cache retention): they are
+	// dropped observably and the model's own limits apply. Default-approved
+	// for compatibility; deny with
+	// -transcode-allow-loss '!subscription_request_controls'.
+	FeatureSubscriptionRequestControls Feature = "subscription_request_controls"
 	// ProfileRouting is the Note-only key recorded when a profile name
 	// resolves through the profile map: a collapse onto a different tier
 	// than the profile requested, or a fallback to the provider default
@@ -301,6 +327,11 @@ const (
 	// every member of output_config but its format. An approved loss drops them
 	// observably.
 	FeatureAnthropicControls Feature = "anthropic_controls"
+	// AnthropicSafeguards covers the server-side safety classifiers a Messages
+	// client requests (for example dangerous tool use) with its own opaque
+	// context. Only the Anthropic API can run them, so a transcoded target
+	// drops them observably.
+	FeatureAnthropicSafeguards Feature = "anthropic_safeguards"
 	// AnthropicToolChanges covers mid-conversation tool changes and replayed
 	// MCP listings. A custom definition is hoisted into the global tool list;
 	// its timing and any schema supersession are recorded together as a Note.
@@ -381,9 +412,11 @@ const (
 	// retrieval). Dropping them changes what the model can do, so the loss is
 	// not a default.
 	FeatureGeminiProviderTools Feature = "gemini_provider_tools"
-	// GeminiClientQuery covers a client query parameter with no mapping to a
-	// GenerateContent or Interactions upstream: it is dropped and logged.
-	FeatureGeminiClientQuery Feature = "gemini_client_query"
+	// ClientQuery covers a client query parameter the target cannot express:
+	// it is dropped and logged. Both the Gemini/Interactions targets (which
+	// map no client query at all) and the Anthropic `beta` selector on a
+	// non-Messages target report it.
+	FeatureClientQuery Feature = "client_query"
 	// GeminiThoughtSignaturePlaceholder covers the documented
 	// skip_thought_signature_validator placeholder sent on the first
 	// functionCall of a current-turn model content that has no stored
@@ -504,10 +537,16 @@ var lossRegistry = []lossEntry{
 	{FeatureImageInput, "image input cannot be reproduced in the target"},
 	{FeatureDocumentInput, "document input cannot be reproduced in the target"},
 	{FeatureAuthenticatedThinking, "provider-authenticated thinking (Anthropic thinking blocks, Responses reasoning items) cannot be reproduced in any target request: the canonical IR records no position for them, so no renderer can put them back, and an approved loss drops them observably while the strict policy refuses"},
+	{FeatureUnsupportedEnvelopeVersion, "a reasoning envelope carries an envelope version this proxy does not know; it is dropped observably (the strict policy refuses, which is the default)"},
+	{FeatureReasoningPrincipalMismatch, "an authentic reasoning envelope was sealed for a different caller; it is dropped for this request only (approved by default, deniable for fail-closed cross-tenant rejection)"},
+	{FeatureResponsesCompactionTrigger, "a Responses compaction trigger has no representation in the target request; the target compacts on its own policy (approved by default so Codex keeps working)"},
+	{FeatureResponsesConfigurationUpdate, "a mid-conversation reasoning/text configuration update cannot be applied by the target request (approved by default)"},
+	{FeatureSubscriptionRequestControls, "a Responses request control the ChatGPT subscription backend does not accept on its stateless streaming surface was dropped (max output tokens, temperature, top-p, top-logprobs, truncation, metadata or prompt cache retention); the model's own limits and defaults apply"},
 	{FeatureTopK, "the top_k setting cannot be reproduced in the target"},
 	{FeatureLogprobs, "token log-probabilities in an upstream RESPONSE cannot be reproduced in the target response (the response-side key; replayed log-probabilities on a request are relayed provider metadata and are noted under request_logprobs_replay instead)"},
 	{FeatureResponsesControls, "the Responses envelope controls that are tolerated observably: include and client_metadata are noted, prompt_cache_key is dropped, and user and store are dropped on a target that models neither (Chat renders both), all under this permission, and Responses envelope controls echoed on an upstream response are dropped under this permission; the request-side conversation-state controls (background, max_tool_calls, prompt, safety_identifier, status) remain typed unsupported-feature errors under every policy"},
 	{FeatureAnthropicControls, "the Anthropic Messages client-side envelope controls (context_management, and output_config other than its format) have no representation in the target request; an approved loss drops them observably"},
+	{FeatureAnthropicSafeguards, "the server-side safeguard classifiers a Messages client requests cannot run on the target; an approved loss drops them observably"},
 	{FeatureRequestCitations, "request citations on text blocks cannot be reproduced in the target request"},
 	{FeatureAnthropicToolChanges, "Anthropic mid-conversation tool changes use a global tool list: new and unchanged definitions are hoisted with a timing Note; changed definitions also require a policy-gated loss and their Note explains supersession; withdrawals, references and replayed MCP listings are policy-gated losses, while upstream response listings produce a Note"},
 	{FeatureBuiltinTools, "Responses built-in tools (web_search, file_search, code_interpreter, computer_use, and other non-function tool types) cannot be reproduced in a chat request; an approved loss drops them, and a tool_choice the drop leaves dangling is reconciled (auto drops with a note, required and named references reject)"},
@@ -521,7 +560,7 @@ var lossRegistry = []lossEntry{
 	{FeatureGeminiThoughtSignature, "Gemini thought summaries and thought signatures cannot be replayed to another provider and are dropped"},
 	{FeatureGeminiPartMetadata, "Gemini per-part metadata (mediaResolution, mediaProcessing, partMetadata) cannot be reproduced in the target request"},
 	{FeatureGeminiProviderTools, "Gemini provider-executed tools (code execution, search, URL context, maps, computer use, MCP servers, retrieval) cannot be reproduced and dropping them changes what the model can do"},
-	{FeatureGeminiClientQuery, "a client query parameter with no mapping to a GenerateContent or Interactions upstream is not forwarded"},
+	{FeatureClientQuery, "a client query parameter with no mapping to the target API is not forwarded"},
 	{FeatureGeminiThoughtSignaturePlaceholder, "no stored thought signature exists for this function call, so the documented skip_thought_signature_validator placeholder is sent to Gemini"},
 	{FeatureGeminiCandidateCollapse, "the Gemini response carried multiple candidates and only the lowest index can be represented in the target response"},
 	{FeatureGeminiSafetyMetadata, "Gemini safety ratings (prompt feedback and per-candidate) cannot be reproduced in the target response"},
@@ -653,7 +692,12 @@ type ConversionLoss struct {
 	Feature Feature
 	Path    string
 	Detail  string
-	Kind    LossKind
+	// Cause is an optional actionable classification of an approved loss,
+	// logged per request alongside feature at path (for example an
+	// envelope-miss reason). It is distinct from Detail, which may carry the
+	// full rationale for the flow record.
+	Cause string
+	Kind  LossKind
 }
 
 // ConversionReport accumulates approved losses for one conversion. When the
@@ -741,6 +785,28 @@ func (r *ConversionReport) Lose(
 	path string,
 	detail string,
 ) error {
+	return r.lose(policy, feature, path, detail, "")
+}
+
+// loseWithCause is Lose with an actionable cause classification recorded for
+// the per-request log and the flow record.
+func (r *ConversionReport) loseWithCause(
+	policy LossPolicy,
+	feature Feature,
+	path string,
+	detail string,
+	cause string,
+) error {
+	return r.lose(policy, feature, path, detail, cause)
+}
+
+func (r *ConversionReport) lose(
+	policy LossPolicy,
+	feature Feature,
+	path string,
+	detail string,
+	cause string,
+) error {
 	if err := policy.refusal(feature, path); err != nil {
 		return err
 	}
@@ -754,6 +820,7 @@ func (r *ConversionReport) Lose(
 		Feature: feature,
 		Path:    path,
 		Detail:  detail,
+		Cause:   cause,
 		Kind:    LossRecord,
 	})
 	return nil

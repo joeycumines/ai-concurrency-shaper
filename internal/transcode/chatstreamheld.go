@@ -144,11 +144,10 @@ func (s *toolArgumentScan) complete(arguments string) bool {
 }
 
 // continuesSealedCall reports whether a fragment addresses a call that was
-// already sealed. An empty continuation says nothing and is ignored; anything
-// else cannot be merged back.
-func (s *chatResponsesStreamState) continuesSealedCall(call ChatToolCallDelta) (bool, error) {
+// already sealed, and which one when it says. An empty continuation says nothing
+// and is ignored; anything else cannot be merged back.
+func (s *chatResponsesStreamState) continuesSealedCall(call ChatToolCallDelta) (sealed *pendingToolCall, ignore bool, err error) {
 	id, name := derefStr(call.ID), derefStr(call.Function.Name)
-	var sealed *pendingToolCall
 	if id != "" {
 		for _, closed := range s.closedCalls {
 			if closed.callID == id {
@@ -160,12 +159,12 @@ func (s *chatResponsesStreamState) continuesSealedCall(call ChatToolCallDelta) (
 	if call.Index != nil {
 		pending, indexed := s.pendingCalls[*call.Index], s.sealedIndexes[*call.Index]
 		if sealed != nil && (pending != nil || indexed != nil && indexed != sealed) {
-			return false, s.wireError(fmt.Errorf("chat tool call fragment index %d reuses the id %q of a sealed call", *call.Index, id))
+			return nil, false, s.wireError(fmt.Errorf("chat tool call fragment index %d reuses the id %q of a sealed call", *call.Index, id))
 		}
 		if sealed == nil && pending == nil {
 			sealed = indexed
 			if sealed != nil && (id != "" && id != sealed.callID || name != "" && name != sealed.name) {
-				return false, nil // a new call reuses the index
+				return nil, false, nil // a new call reuses the index
 			}
 		}
 	}
@@ -173,14 +172,14 @@ func (s *chatResponsesStreamState) continuesSealedCall(call ChatToolCallDelta) (
 		// An omitted index is not the synthetic key of a previous call.
 		// An identity-free empty tail is inert once every call has closed;
 		// other fragments resolve by id, index or the sole pending call.
-		return call.Index == nil && len(s.pendingCalls) == 0 && len(s.closedCalls) > 0 &&
+		return nil, call.Index == nil && len(s.pendingCalls) == 0 && len(s.closedCalls) > 0 &&
 			id == "" && name == "" && strings.TrimSpace(call.Function.Arguments) == "", nil
 	}
 	if name != "" && name != sealed.name {
-		return false, s.wireError(fmt.Errorf("chat tool call name changed from %q to %q after the call was sealed", sealed.name, name))
+		return nil, false, s.wireError(fmt.Errorf("chat tool call name changed from %q to %q after the call was sealed", sealed.name, name))
 	}
 	if strings.TrimSpace(call.Function.Arguments) == "" {
-		return true, nil
+		return sealed, true, nil
 	}
-	return false, s.wireError(fmt.Errorf("chat tool call fragment continues the sealed call %q", sealed.callID))
+	return nil, false, s.wireError(fmt.Errorf("chat tool call fragment continues the sealed call %q", sealed.callID))
 }

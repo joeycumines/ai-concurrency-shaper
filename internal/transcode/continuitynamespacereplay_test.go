@@ -10,6 +10,7 @@ package transcode
 // surviving tool that owns it.
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -102,7 +103,7 @@ func TestContinuityFollowUpDeclaringTheQualifierResolvesTheDeclaredName(t *testi
 
 	// The retained chain carries the qualifier the client sent, whatever the
 	// tool-less exchange had to render.
-	retained, _, ok := resolveContinuityChain(store, "test-map", firstEnvelope.ID)
+	retained, _, ok, _ := resolveContinuityChain(context.Background(), nil, store, handler.continuityMappingKey("", handler.accountDomain, nil), firstEnvelope.ID)
 	if !ok {
 		t.Fatal("turn 1 chain was not retained")
 	}

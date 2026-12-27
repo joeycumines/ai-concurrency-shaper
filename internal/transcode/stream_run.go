@@ -243,6 +243,10 @@ func classifyStreamObservation(o streamObservation) streamOutcome {
 		if o.ClientContextErr != nil {
 			return streamOutcomeClientAbort
 		}
+		if errors.Is(o.ReaderErr, errContinuationHopLocal) {
+			// The read failure is a hop that never reached upstream: local.
+			return streamOutcomeLocalConversionFailure
+		}
 		if o.UpstreamBodyError ||
 			errors.Is(o.ReaderErr, errStreamTruncated) ||
 			isSSEBoundError(o.ReaderErr) {
@@ -260,11 +264,18 @@ func classifyStreamObservation(o streamObservation) streamOutcome {
 		if o.ClientContextErr != nil {
 			return streamOutcomeClientAbort
 		}
+		if errors.Is(o.ReaderErr, errContinuationHopLocal) {
+			// A hop that failed before reaching upstream is a local failure.
+			return streamOutcomeLocalConversionFailure
+		}
 		return streamOutcomeUpstreamFailure
 	}
 	if o.CopyErr != nil {
 		if o.ClientContextErr != nil {
 			return streamOutcomeClientAbort
+		}
+		if errors.Is(o.CopyErr, errContinuationHopLocal) {
+			return streamOutcomeLocalConversionFailure
 		}
 		return streamOutcomeUpstreamFailure
 	}

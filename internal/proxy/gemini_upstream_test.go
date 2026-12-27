@@ -92,7 +92,7 @@ const geminiOKResponse = `{
 var geminiUpstreamDefaultLosses = []transcode.Feature{
 	transcode.FeatureMetadata,
 	transcode.FeatureParallelToolCalls,
-	transcode.FeatureGeminiClientQuery,
+	transcode.FeatureClientQuery,
 	transcode.FeatureGeminiThoughtSignaturePlaceholder,
 	transcode.FeatureGeminiSafetyMetadata,
 	transcode.FeatureGeminiGroundingMetadata,
@@ -739,7 +739,7 @@ func TestGeminiUpstreamStrictDefaultsRefuseInjectedLosses(t *testing.T) {
 				transcode.FeatureUsageCacheWriteUnknown: {},
 				transcode.FeatureUsageReasoningUnknown:  {},
 				transcode.FeatureUsageUnknown:           {},
-				transcode.FeatureGeminiClientQuery:      {},
+				transcode.FeatureClientQuery:            {},
 				transcode.FeatureResponseServiceTier:    {},
 			}},
 			Auth: transcode.AuthPolicy{

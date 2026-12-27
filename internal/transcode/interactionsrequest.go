@@ -60,7 +60,6 @@ func (d *interactionsDecoder) request(req geminiinteractions.Request, result *De
 		{"agent_config", req.AgentConfig != nil},
 		{"environment", req.Environment != nil},
 		{"webhook_config", req.WebhookConfig != nil},
-		{"continuation_token", req.ContinuationToken != nil},
 		{"cached_content", req.CachedContent != nil},
 		{"background", req.Background != nil && *req.Background},
 	} {
@@ -72,6 +71,13 @@ func (d *interactionsDecoder) request(req geminiinteractions.Request, result *De
 		return errors.New("model is required")
 	}
 	out.ClientModel = req.Model
+	if req.ContinuationToken != nil {
+		// A continuation handle is opaque state of the upstream that issued
+		// it; it is carried and only forwarded to a matching upstream.
+		if err := json.Unmarshal(req.ContinuationToken, &out.ContinuationToken); err != nil {
+			return errors.New("continuation_token must be a string")
+		}
+	}
 	if req.Stream != nil {
 		result.StreamSet, out.Stream = true, *req.Stream
 	}
@@ -204,6 +210,9 @@ func (d *interactionsDecoder) step(path string, step geminiinteractions.Step, ou
 		}
 		return d.lose(FeatureGeminiThoughtSignature, path, "a thought cannot be replayed to another provider")
 	case "function_call":
+		if err := d.loseSignature(path, step.Signature); err != nil {
+			return err
+		}
 		arguments := step.Arguments
 		if absent(arguments) {
 			arguments = json.RawMessage("{}")
@@ -214,6 +223,9 @@ func (d *interactionsDecoder) step(path string, step geminiinteractions.Step, ou
 		assistant(CanonicalFunctionCall{CallID: step.ID, Name: step.Name, Arguments: arguments})
 		return nil
 	case "function_result":
+		if err := d.loseSignature(path, step.Signature); err != nil {
+			return err
+		}
 		parts, err := d.result(path, step.Result)
 		if err != nil {
 			return err
@@ -222,6 +234,16 @@ func (d *interactionsDecoder) step(path string, step geminiinteractions.Step, ou
 		return nil
 	}
 	return d.lose(FeatureGeminiProviderTools, path, "a step of a provider-executed tool cannot be replayed to another provider")
+}
+
+// loseSignature decides a signature the client sent on a call, a result or a
+// content. The proxy issues signatures on thoughts only, so it is another
+// provider's.
+func (d *interactionsDecoder) loseSignature(path, signature string) error {
+	if signature == "" {
+		return nil
+	}
+	return d.lose(FeatureGeminiThoughtSignature, path+".signature", "the signature is not replayed")
 }
 
 // result reads a tool result: a string, an object, or contents.
@@ -287,6 +309,9 @@ func (d *interactionsDecoder) contents(path string, contents []geminiinteraction
 }
 
 func (d *interactionsDecoder) content(path string, content geminiinteractions.Content) (CanonicalPart, error) {
+	if err := d.loseSignature(path, derefString(content.Signature)); err != nil {
+		return nil, err
+	}
 	if content.Type == "text" {
 		if content.Annotations != nil {
 			if err := d.lose(FeatureRequestCitations, path+".annotations", "text annotations are not replayed"); err != nil {

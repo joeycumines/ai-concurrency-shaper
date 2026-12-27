@@ -41,32 +41,53 @@ func derefInt(v *int) int {
 // aggregates ALL entries of one conversion into a SINGLE line for the given
 // stage (request/response), so a route whose defaults approve several losses
 // does not flood the log/TUI with one line per loss. Each entry is classified:
-// an approved loss (the policy allows it) is logged as `feature at path`; a
-// Note (a sanctioned encoding recorded WITHOUT a policy decision, losses.go
-// Note) is logged as `note: feature at path: <detail>`, because the startup
-// summary only covers the policy's Allowed set. The header is `approved
-// loss(es)` when every entry is an approved loss, else `loss(es)/note(s)`.
-// Duplicate feature@path entries are deduped preserving first-seen order.
+// an approved loss (the policy allows it) is logged as `feature at path`,
+// followed by `[cause: <classification>]` when the loss carries an actionable
+// cause (for example an envelope miss); a Note (a sanctioned encoding recorded
+// WITHOUT a policy decision, losses.go Note) is logged as `note: feature at
+// path: <detail>`, because the startup summary only covers the policy's
+// Allowed set. The header is `approved loss(es)` when every entry is an
+// approved loss, else `loss(es)/note(s)`. Duplicate feature@path entries are
+// deduped preserving first-seen order.
 func (h *TranscodeHandler) logConversionReport(report ConversionReport, r *http.Request, stage string) {
 	flowFromContext(r.Context()).addReport(stage, report)
 	if len(report.Losses) == 0 {
 		return
 	}
-	seen := make(map[string]struct{}, len(report.Losses))
+	type reportEntryKey struct {
+		feature Feature
+		path    string
+		cause   string
+	}
+	seen := make(map[reportEntryKey]struct{}, len(report.Losses))
 	var entries []string
 	anyNote := false
 	for _, loss := range report.Losses {
-		key := fmt.Sprintf("%s at %s", loss.Feature, loss.Path)
-		if _, dup := seen[key]; dup {
+		// Dedupe on the raw feature/path/cause identity (preserving distinct
+		// causes at one path while keeping the feature@path dedup contract
+		// across Loss/Note), then render sanitized fields: a path or Note
+		// detail can carry client-influenced text, and one request must never
+		// forge a second "transcode:" log line.
+		rawKey := reportEntryKey{
+			feature: loss.Feature,
+			path:    loss.Path,
+			cause:   loss.Cause,
+		}
+		if _, dup := seen[rawKey]; dup {
 			continue
 		}
-		seen[key] = struct{}{}
+		seen[rawKey] = struct{}{}
+		key := fmt.Sprintf("%s at %s", logSafeText(string(loss.Feature)), logSafeText(loss.Path))
 		if loss.Kind == LossRecord {
-			entries = append(entries, key)
+			entry := key
+			if loss.Cause != "" {
+				entry += fmt.Sprintf(" [cause: %s]", logSafeText(loss.Cause))
+			}
+			entries = append(entries, entry)
 		} else {
 			anyNote = true
 			if loss.Detail != "" {
-				entries = append(entries, fmt.Sprintf("note: %s: %s", key, loss.Detail))
+				entries = append(entries, fmt.Sprintf("note: %s: %s", key, logSafeText(loss.Detail)))
 			} else {
 				entries = append(entries, fmt.Sprintf("note: %s", key))
 			}
@@ -87,8 +108,8 @@ func (h *TranscodeHandler) logConversionReport(report ConversionReport, r *http.
 	}
 	log.Printf(
 		"transcode: %s %s: %s %s: %s",
-		r.Method,
-		r.URL.Path,
+		logSafeText(r.Method),
+		logSafeText(r.URL.Path),
 		stage,
 		header,
 		strings.Join(entries, ", "),
@@ -139,13 +160,51 @@ func logSafeText(s string) string {
 	return b.String()
 }
 
-// logRequestError logs a local failure with its detail (never the client
-// message): local construction and conversion failures are logged,
-// sanitized, and reported neutrally (the conversion-failure path stays
-// observable to the operator).
+// logRequestError logs a failure with its detail: local construction and
+// conversion failures are logged, sanitized, and reported neutrally (the
+// conversion-failure path stays observable to the operator). The upstream
+// funnel caller passes the bounded outcome reason, which for an HTTP or body
+// error is the client-visible message.
 func (h *TranscodeHandler) logRequestError(r *http.Request, err error) {
 	log.Printf("transcode: %s %s: %v",
 		logSafeText(r.Method), logSafeText(r.URL.Path), logSafeText(err.Error()))
+}
+
+// logSealFailures writes one line naming why the exchange could not seal some of
+// its reasoning. The loss each dialect records says only that the reasoning did
+// not reach the client.
+func (h *TranscodeHandler) logSealFailures(r *http.Request, context *ExchangeContext) {
+	if reasons := context.envelope.sealFailures; len(reasons) > 0 {
+		h.logRequestError(r, fmt.Errorf("reasoning envelope not sealed: %s", strings.Join(reasons, ", ")))
+	}
+}
+
+// logUpstreamFailure records exactly one bounded, sanitized line for an
+// upstream-side failure of the exchange's FIRST outcome. The provenance labels
+// the failure, the observed upstream status is included when there is one, and
+// the detail is the bounded reason carried on the outcome. Transport errors are
+// excluded: their site line already logs the URL-sanitized error. Local
+// conversion errors keep their own site-specific lines, and a later outcome
+// (the handler's default local-failure defer) is not the exchange's truth and
+// is never logged again.
+func (h *TranscodeHandler) logUpstreamFailure(r *http.Request, outcome Outcome) {
+	if r == nil || !outcome.UpstreamError() || outcome.Provenance == ProvenanceUpstreamTransportError {
+		return
+	}
+	if sink := OutcomeSinkFromContext(r.Context()); sink != nil {
+		if _, recorded := sink.Load(); recorded {
+			return
+		}
+	}
+	detail := outcome.ErrorDetail
+	if detail == "" {
+		detail = "the upstream exchange failed"
+	}
+	status := ""
+	if outcome.UpstreamStatus.Set {
+		status = fmt.Sprintf(" %d:", outcome.UpstreamStatus.Value)
+	}
+	h.logRequestError(r, fmt.Errorf("[%s]%s %s", outcome.Provenance, status, detail))
 }
 
 // logStreamConversionError records the operator-visible reason a live

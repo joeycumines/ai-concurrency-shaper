@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -269,35 +270,22 @@ func TestCodexMultiTurnReplayStress160(t *testing.T) {
 			t.Fatalf("marshal: %v", err)
 		}
 
-		// Under StrictLossPolicy: rejected with UnsupportedFeatureError(FeatureOutputPhase)
-		_, _, err = DecodeResponsesRequest(bodyWithPhase, StrictLossPolicy())
-		if err == nil {
-			t.Fatal("expected error under StrictLossPolicy with output_phase")
+		// The phase is carried on the turn; the loss is decided at render.
+		decodedWithPhase, _, err := DecodeResponsesRequest(bodyWithPhase, StrictLossPolicy())
+		if err != nil {
+			t.Fatalf("the phase is carried at decode: %v", err)
 		}
+		// A target that cannot reproduce it refuses under StrictLossPolicy.
 		var unsuppErr *UnsupportedFeatureError
-		if !strings.Contains(err.Error(), "output_phase") {
-			t.Fatalf("expected output_phase in error, got %v", err)
+		if _, _, err := RenderChatRequest(decodedWithPhase.Request, testExchangeContext(), ChatCapabilities{DeveloperRole: true}); err == nil {
+			t.Fatal("expected a strict refusal rendering the phase to chat")
+		} else if !errors.As(err, &unsuppErr) || !strings.Contains(err.Error(), "output_phase") {
+			t.Fatalf("expected output_phase in the refusal, got %v", err)
 		}
-
-		// Under policy allowing FeatureOutputPhase: approved and converted
 		phasePolicy := LossPolicy{
 			Allowed: map[Feature]struct{}{
 				FeatureOutputPhase: {},
 			},
-		}
-		decodedWithPhase, _, err := DecodeResponsesRequest(bodyWithPhase, phasePolicy)
-		if err != nil {
-			t.Fatalf("DecodeResponsesRequest failed with allowed output_phase: %v", err)
-		}
-		var sawPhaseLoss bool
-		for _, loss := range decodedWithPhase.Report.Losses {
-			if loss.Feature == FeatureOutputPhase {
-				sawPhaseLoss = true
-				break
-			}
-		}
-		if !sawPhaseLoss {
-			t.Fatal("expected FeatureOutputPhase loss recorded in conversion report")
 		}
 
 		// Render to chat must succeed

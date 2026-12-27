@@ -77,6 +77,7 @@ type flowLoss struct {
 	Feature string `json:"feature"`
 	Path    string `json:"path"`
 	Detail  string `json:"detail"`
+	Cause   string `json:"cause,omitempty"`
 }
 
 func flowLosses(report ConversionReport) []flowLoss {
@@ -91,6 +92,7 @@ func flowLosses(report ConversionReport) []flowLoss {
 			Feature: string(l.Feature),
 			Path:    l.Path,
 			Detail:  l.Detail,
+			Cause:   l.Cause,
 		})
 	}
 	return out
@@ -110,6 +112,8 @@ type flowOutcome struct {
 	LocalFailure       bool   `json:"local_failure"`
 	CircuitRejected    bool   `json:"circuit_rejected"`
 	StreamOutcome      string `json:"stream_outcome,omitempty"`
+	UpstreamError      bool   `json:"upstream_error"`
+	ErrorDetail        string `json:"error_detail,omitempty"`
 }
 
 // flowOutcomeOf renders outcome for reading. streamClassified selects
@@ -128,6 +132,8 @@ func flowOutcomeOf(outcome Outcome, streamClassified bool) *flowOutcome {
 		DownstreamComplete: outcome.DownstreamComplete,
 		LocalFailure:       outcome.LocalFailure,
 		CircuitRejected:    outcome.CircuitRejected,
+		UpstreamError:      outcome.UpstreamError(),
+		ErrorDetail:        outcome.ErrorDetail,
 	}
 	if streamClassified {
 		out.StreamOutcome = outcome.StreamOutcome.String()

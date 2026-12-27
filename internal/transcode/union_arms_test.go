@@ -86,7 +86,6 @@ func TestAnthropicContentBlockPerArmRejectsMixedArms(t *testing.T) {
 		{"tool use non-object input", `{"type":"tool_use","id":"t1","name":"f","input":[1,2]}`},
 		{"tool result without tool use id", `{"type":"tool_result","content":"ok"}`},
 		{"tool result without content", `{"type":"tool_result","tool_use_id":"t1"}`},
-		{"thinking without signature", `{"type":"thinking","thinking":"x"}`},
 		{"thinking without thinking", `{"type":"thinking","signature":"s"}`},
 		{"redacted thinking without data", `{"type":"redacted_thinking"}`},
 	}
@@ -352,6 +351,20 @@ func TestChatMessageRoleConditionalValidate(t *testing.T) {
 	for i, msg := range accepted {
 		if err := msg.Validate(); err != nil {
 			t.Fatalf("valid message %d rejected: %v", i, err)
+		}
+	}
+}
+
+// TestThinkingBlockSignatureOptional proves an unsigned thinking block (the
+// open-weights gateway shape) decodes: the exchange decides what it can replay.
+func TestThinkingBlockSignatureOptional(t *testing.T) {
+	for _, body := range []string{
+		`{"type":"thinking","thinking":"x"}`,
+		`{"type":"thinking","thinking":"x","signature":""}`,
+	} {
+		var block AnthropicContentBlock
+		if err := json.Unmarshal([]byte(body), &block); err != nil {
+			t.Fatalf("unsigned thinking refused: %v", err)
 		}
 	}
 }

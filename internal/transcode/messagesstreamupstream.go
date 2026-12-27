@@ -85,10 +85,19 @@ type anthropicStreamBlock struct {
 	text        strings.Builder
 	args        strings.Builder
 	signature   strings.Builder
-	redacted    string
-	shown       bool // thinking text is streamed as a reasoning summary
-	summarized  bool // its summary part was announced
-	closed      bool
+	// signed records that a signature member was received, even an empty
+	// one, so an unsigned block replays with the member absent.
+	signed   bool
+	redacted string
+	// encrypted is the compaction payload; compactionContent retains the raw
+	// content member so null and absent stay distinct, and contentStreamed
+	// marks text deltas that supersede it.
+	encrypted         string
+	compactionContent json.RawMessage
+	contentStreamed   bool
+	shown             bool // thinking text is streamed as a reasoning summary
+	summarized        bool // its summary part was announced
+	closed            bool
 }
 
 // wireError types a stream failure as an upstream wire error, so a budget
@@ -212,6 +221,9 @@ func (s *anthropicUpstreamResponsesStreamState) messageStart(
 			errors.New("anthropic message_start has no message"),
 		)
 	}
+	if err := noteUpstreamTransformations(s.ctx, &s.report, TransformationDialectMessages, "message_start.input_transformations", event.Message.InputTransformations); err != nil {
+		return nil, err
+	}
 	if len(event.Message.Content) > 0 {
 		return nil, s.wireError(errors.New("anthropic message_start carries content; content must arrive through content_block events"))
 	}
@@ -295,6 +307,35 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 		}
 		return events, nil
 
+	case anthropicmessages.ContentBlockTypeCompaction:
+		if err := s.budget.addStateEntries(1); err != nil {
+			return nil, s.wireError(err)
+		}
+		tracked := &anthropicStreamBlock{kind: block.Type}
+		if block.EncryptedContent != nil {
+			tracked.encrypted = *block.EncryptedContent
+			if err := s.budget.addSemanticBytes(int64(len(tracked.encrypted))); err != nil {
+				return nil, s.wireError(err)
+			}
+		}
+		if len(block.CompactionContent) > 0 {
+			tracked.compactionContent = append(json.RawMessage(nil), block.CompactionContent...)
+			var content string
+			if err := json.Unmarshal(block.CompactionContent, &content); err == nil {
+				if err := s.budget.addSemanticBytes(int64(len(content))); err != nil {
+					return nil, s.wireError(err)
+				}
+				tracked.text.WriteString(content)
+			}
+		}
+		if block.Signature != nil {
+			if err := s.signatureDelta(tracked, *block.Signature); err != nil {
+				return nil, err
+			}
+		}
+		s.blocks[index] = tracked
+		return nil, nil
+
 	case anthropicmessages.ContentBlockTypeToolUse,
 		anthropicmessages.ContentBlockTypeMCPToolUse:
 		// mcp_tool_use starts exactly like tool_use (client-side call
@@ -362,8 +403,10 @@ func (s *anthropicUpstreamResponsesStreamState) blockStart(
 		if err := s.budget.addSemanticBytes(int64(len(tracked.redacted))); err != nil {
 			return nil, s.wireError(err)
 		}
-		if err := s.signatureDelta(tracked, derefString(block.Signature)); err != nil {
-			return nil, err
+		if block.Signature != nil {
+			if err := s.signatureDelta(tracked, *block.Signature); err != nil {
+				return nil, err
+			}
 		}
 		return s.thinkingDelta(tracked, derefString(block.Thinking))
 
@@ -485,6 +528,15 @@ func (s *anthropicUpstreamResponsesStreamState) blockDelta(
 	}
 	switch delta.Type {
 	case anthropicmessages.StreamDeltaTypeTextDelta:
+		if tracked.kind == anthropicmessages.ContentBlockTypeCompaction {
+			text := derefString(delta.Text)
+			if err := s.budget.addSemanticBytes(int64(len(text))); err != nil {
+				return nil, s.wireError(err)
+			}
+			tracked.text.WriteString(text)
+			tracked.contentStreamed = true
+			return nil, nil
+		}
 		out, err := s.textDelta(tracked, derefString(delta.Text))
 		if err != nil {
 			return nil, err
@@ -571,6 +623,8 @@ func (s *anthropicUpstreamResponsesStreamState) blockStop(
 	switch tracked.kind {
 	case anthropicmessages.ContentBlockTypeThinking, anthropicmessages.ContentBlockTypeRedactedThinking:
 		return s.thinkingStop(tracked)
+	case anthropicmessages.ContentBlockTypeCompaction:
+		return s.compactionStop(tracked)
 
 	case anthropicmessages.ContentBlockTypeText:
 		text := tracked.text.String()
@@ -646,6 +700,7 @@ func (s *anthropicUpstreamResponsesStreamState) signatureDelta(tracked *anthropi
 	if err := s.budget.addSemanticBytes(int64(len(signature))); err != nil {
 		return s.wireError(err)
 	}
+	tracked.signed = true
 	tracked.signature.WriteString(signature)
 	return nil
 }
@@ -734,7 +789,10 @@ func (s *anthropicUpstreamResponsesStreamState) thinkingStop(tracked *anthropicS
 	if tracked.kind == anthropicmessages.ContentBlockTypeRedactedThinking {
 		block.Data = &tracked.redacted
 	} else {
-		block.Thinking, block.Signature = &text, new(tracked.signature.String())
+		block.Thinking = &text
+		if tracked.signed {
+			block.Signature = new(tracked.signature.String())
+		}
 	}
 	raw, err := json.Marshal(block)
 	if err != nil {
@@ -761,6 +819,55 @@ func (s *anthropicUpstreamResponsesStreamState) thinkingStop(tracked *anthropicS
 			Type: "response.output_item.done", SequenceNumber: s.nextSequence(), OutputIndex: outputIndex, Item: item,
 		},
 	), nil
+}
+
+// compactionStop seals a completed server-side compaction block.
+func (s *anthropicUpstreamResponsesStreamState) compactionStop(tracked *anthropicStreamBlock) ([]ResponsesSSEEvent, error) {
+	block := anthropicmessages.ContentBlock{Type: anthropicmessages.ContentBlockTypeCompaction}
+	switch {
+	case tracked.contentStreamed:
+		content, err := json.Marshal(tracked.text.String())
+		if err != nil {
+			return nil, err
+		}
+		block.CompactionContent = content
+	case len(tracked.compactionContent) > 0:
+		block.CompactionContent = tracked.compactionContent
+	default:
+		// An absent content member encodes JSON null.
+		block.CompactionContent = json.RawMessage("null")
+	}
+	if tracked.encrypted != "" {
+		block.EncryptedContent = new(tracked.encrypted)
+	}
+	if signature := tracked.signature.String(); signature != "" {
+		block.Signature = &signature
+	}
+	raw, err := json.Marshal(block)
+	if err != nil {
+		return nil, err
+	}
+	token, ok := s.ctx.sealReasoning(reasoningAnthropicCompaction, raw)
+	if !ok {
+		return nil, s.loseAuthenticatedThinking()
+	}
+	if err := s.budget.addItem(); err != nil {
+		return nil, s.wireError(err)
+	}
+	if err := s.budget.addSemanticBytes(int64(len(token))); err != nil {
+		return nil, s.wireError(err)
+	}
+	itemID, outputIndex := s.allocateOutput("rs_")
+	item := sealedReasoningItem(itemID, token)
+	s.output[outputIndex] = item
+	return []ResponsesSSEEvent{
+		ResponseOutputItemAddedEvent{
+			Type: "response.output_item.added", SequenceNumber: s.nextSequence(), OutputIndex: outputIndex, Item: item,
+		},
+		ResponseOutputItemDoneEvent{
+			Type: "response.output_item.done", SequenceNumber: s.nextSequence(), OutputIndex: outputIndex, Item: item,
+		},
+	}, nil
 }
 
 // allocateOutput reserves an item's final position when it is announced,

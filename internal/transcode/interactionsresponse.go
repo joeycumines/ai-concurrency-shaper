@@ -18,7 +18,8 @@ func interactionsTerminal(v geminiinteractions.Interaction) (CanonicalResponseSt
 	switch v.Status {
 	case "completed", "requires_action":
 		return CanonicalResponseCompleted, nil
-	case "incomplete", "budget_exceeded", "requires_continuation":
+	case "incomplete", "budget_exceeded", "requires_continuation", "too_many_tool_calls":
+		// A continuation-shaped terminal: the upstream wants another hop.
 		return CanonicalResponseIncomplete, nil
 	case "failed", "cancelled":
 		return CanonicalResponseFailed, nil
@@ -53,6 +54,11 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	if out.Status, err = interactionsTerminal(v); err != nil {
 		return CanonicalResponse{}, report, err
 	}
+	// The continuation handle is opaque upstream state, forwarded only to a
+	// client of the family that issued it (the renderers decide).
+	if out.ContinuationToken, err = interactionsContinuation(v); err != nil {
+		return CanonicalResponse{}, report, err
+	}
 	var message *CanonicalMessageItem
 	say := func(part CanonicalPart) {
 		if message == nil {
@@ -64,6 +70,36 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	out.Stop.Reason = CanonicalStopEndTurn
 	for i, step := range v.Steps {
 		path := fmt.Sprintf("steps[%d]", i)
+		// A signature on a call step is carried as its own replay unit anchored
+		// by step type and id; a thought step or any step the switch seals
+		// whole (a provider step, or a result step) keeps its signature inside
+		// that artifact instead.
+		if step.Type == "function_call" && step.Signature != "" {
+			identity := step.ID
+			if identity == "" {
+				identity = step.CallID
+			}
+			artifact, err := json.Marshal(map[string]any{
+				"step_type": step.Type, "step_id": identity, "signature": step.Signature,
+			})
+			if err != nil {
+				return CanonicalResponse{}, report, err
+			}
+			token, ok := context.sealReasoning(reasoningInteractionsStepSignature, artifact)
+			if !ok {
+				if err := report.Lose(context.lossPolicy(), FeatureGeminiThoughtSignature, path,
+					"a step signature cannot be reproduced for this client"); err != nil {
+					return CanonicalResponse{}, report, err
+				}
+			} else {
+				item, err := canonicalSealedReasoning(context.IDs, token)
+				if err != nil {
+					return CanonicalResponse{}, report, err
+				}
+				message = nil
+				out.Items = append(out.Items, item)
+			}
+		}
 		switch step.Type {
 		case "user_input":
 			// A stored interaction repeats its input; it is not the reply.
@@ -77,7 +113,7 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 					Protocol: string(UpstreamInteractions), Path: path, Detail: "only text output can be represented for this client",
 				}
 			}
-			if err := interactionsAnnotations(step.Content, path, context, &report); err != nil {
+			if err := interactionsContentLosses(step.Content, path, context, &report); err != nil {
 				return CanonicalResponse{}, report, err
 			}
 			say(CanonicalText{Text: text})
@@ -125,7 +161,17 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 			out.Items = append(out.Items, &CanonicalFunctionCallItem{CallID: step.ID, Name: name, Namespace: namespace, Arguments: arguments})
 			out.Stop.Reason = CanonicalStopToolUse
 		default:
+			// A built-in provider step is sealed whole so an Interactions target
+			// can re-insert it at its position.
 			message = nil
+			if token, ok := context.sealReasoning(reasoningInteractionProviderStep, step.Raw); ok {
+				item, err := canonicalSealedReasoning(context.IDs, token)
+				if err != nil {
+					return CanonicalResponse{}, report, err
+				}
+				out.Items = append(out.Items, item)
+				continue
+			}
 			if err := report.Lose(context.lossPolicy(), FeatureGeminiProviderTools, path,
 				"a step of a provider-executed tool cannot be reproduced for this client"); err != nil {
 				return CanonicalResponse{}, report, err
@@ -135,6 +181,9 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 	switch out.Status {
 	case CanonicalResponseIncomplete:
 		out.Stop.Reason, out.IncompleteReason = CanonicalStopMaxTokens, "max_output_tokens"
+		if out.ContinuationToken != "" {
+			out.IncompleteReason = "CONTINUATION"
+		}
 	case CanonicalResponseFailed:
 		out.Stop.Reason, out.ErrorMessage = CanonicalStopEndTurn, interactionsFailure(v)
 	}
@@ -145,6 +194,21 @@ func decodeInteractionsResponse(body []byte, context *ExchangeContext) (Canonica
 		return CanonicalResponse{}, report, interactionsWireError(err)
 	}
 	return out, report, nil
+}
+
+// interactionsContinuation is the handle of an interaction that wants another
+// hop. An empty one is none, which only a status that asks for a hop refuses.
+func interactionsContinuation(v geminiinteractions.Interaction) (string, error) {
+	var token string
+	if len(v.ContinuationToken) > 0 {
+		if err := json.Unmarshal(v.ContinuationToken, &token); err != nil {
+			return "", interactionsWireError(errors.New("invalid continuation_token"))
+		}
+	}
+	if v.Status == "requires_continuation" && token == "" {
+		return "", interactionsWireError(errors.New("continuation status without a continuation_token"))
+	}
+	return token, nil
 }
 
 const thoughtMediaLostDetail = "a medium in a thought summary cannot be reproduced for this client"
@@ -165,7 +229,7 @@ func loseInteractionsThought(step geminiinteractions.Step, path string, context 
 		return report.Lose(context.lossPolicy(), FeatureGeminiResponseThoughtSignature, path+".signature",
 			"a thought signature cannot be reproduced for this client")
 	}
-	return nil
+	return loseContentSignature(step.Summary, path+".summary", context, report)
 }
 
 // showThought is the client's form of a provider's readable thought, or nil
@@ -181,11 +245,28 @@ func (c *ExchangeContext) showThought(text, path string, report *ConversionRepor
 	return nil, report.Lose(c.lossPolicy(), FeatureProviderReasoningText, path, chatProviderReasoningDroppedDetail)
 }
 
-func interactionsAnnotations(contents []geminiinteractions.Content, path string, context *ExchangeContext, report *ConversionReport) error {
+// interactionsContentLosses decides what the contents of a model output carry
+// beside their text.
+func interactionsContentLosses(contents []geminiinteractions.Content, path string, context *ExchangeContext, report *ConversionReport) error {
+	if err := loseContentSignature(contents, path+".content", context, report); err != nil {
+		return err
+	}
 	for _, content := range contents {
 		if content.Annotations != nil {
 			return report.Lose(context.lossPolicy(), FeatureGeminiGroundingMetadata, path+".annotations",
 				"text annotations cannot be reproduced for this client")
+		}
+	}
+	return nil
+}
+
+// loseContentSignature decides the signatures of contents that no sealed
+// artifact carries.
+func loseContentSignature(contents []geminiinteractions.Content, path string, context *ExchangeContext, report *ConversionReport) error {
+	for _, content := range contents {
+		if derefString(content.Signature) != "" {
+			return report.Lose(context.lossPolicy(), FeatureGeminiResponseThoughtSignature, path+".signature",
+				"a signature on a content part cannot be reproduced for this client")
 		}
 	}
 	return nil
@@ -251,7 +332,13 @@ func RenderInteractionsResponse(response CanonicalResponse, context *ExchangeCon
 		out.Steps = appendInteractionsPart(out.Steps, part)
 	}
 	out.Status = interactionsStatus(finish, out.Steps)
+	if response.ContinuationToken != "" {
+		out.Status = "requires_continuation"
+	}
 	out.Usage = renderInteractionsUsage(usage)
+	if response.ContinuationToken != "" {
+		out.ContinuationToken = rawJSONString(response.ContinuationToken)
+	}
 	body, err := json.Marshal(out)
 	return body, report, err
 }
@@ -291,6 +378,9 @@ func appendInteractionsPart(steps []geminiinteractions.Step, part geminiPart) []
 // interactionsStatus is the status of a finished reply. The API has no status
 // for a refusal; the note of the finish reason names it.
 func interactionsStatus(finish string, steps []geminiinteractions.Step) string {
+	if geminiContinuationReason(finish) {
+		return "requires_continuation"
+	}
 	if finish != "STOP" {
 		return "incomplete"
 	}

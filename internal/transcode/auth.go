@@ -146,6 +146,11 @@ func (s staticSecretSource) Secret(context.Context) (string, error) {
 // validated by the same eager resolution but retained, because its
 // credential is meant to rotate.
 func freezeSecretSource(ctx context.Context, source SecretSource) (SecretSource, error) {
+	// A gateway-managed subscription has no stored credential to resolve:
+	// the enterprise gateway supplies it on each request.
+	if subscription, ok := source.(*auth.ChatGPTSource); ok && subscription.GatewayManaged() {
+		return source, nil
+	}
 	secret, err := source.Secret(ctx)
 	if err != nil {
 		return nil, err
@@ -180,6 +185,13 @@ type AuthPolicy struct {
 // IsZero reports whether the AuthPolicy is unconfigured (all zero values).
 func (p AuthPolicy) IsZero() bool {
 	return p.Mode == "" && !p.Inbound && p.Secret == nil && p.Signer == nil && p.CustomHeader == "" && p.AnthropicVersion == ""
+}
+
+// ForwardsInbound reports whether the policy authenticates the target request
+// with the client's own credential. It mirrors ApplyTargetAuthentication's
+// use of the inbound value: none and external-signer never resolve a secret.
+func (p AuthPolicy) ForwardsInbound() bool {
+	return p.Inbound && p.Mode != AuthNone && p.Mode != AuthExternalSigner
 }
 
 // FromProviderAuth converts an internal/auth.AuthPolicy into a transcode.AuthPolicy.
@@ -321,6 +333,9 @@ func ApplyTargetAuthentication(
 		// body reconstruction.
 		*req = *req.WithContext(WithRequestSigner(req.Context(), policy.Signer))
 		return nil
+	}
+	if source, ok := policy.Secret.(*auth.ChatGPTSource); ok {
+		return auth.ApplySubscriptionAuthentication(ctx, req, source)
 	}
 
 	secret, err := resolveSecret(ctx, policy, inbound)

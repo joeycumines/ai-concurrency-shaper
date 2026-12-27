@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
+	"time"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/auth"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/circuitbreaker"
@@ -185,7 +186,9 @@ func New(opts ...Option) (*Proxy, error) {
 		adaptiveHeadroomWindow: cfg.adaptiveHeadroomWindow,
 		limitAll:               cfg.limitAll,
 		authPolicy:             cfg.authPolicy,
+		principalResolver:      cfg.principalResolver,
 		opencode:               cfg.opencode,
+		nativeAnthropicBetas:   cfg.nativeAnthropicBetas,
 	}
 
 	// Build one transcode handler per mapping, each forwarding through the
@@ -200,6 +203,8 @@ func New(opts ...Option) (*Proxy, error) {
 		mapping.ProfileMap = cloneProfileMap(m.ProfileMap)
 		mapping.LossPolicy = cloneLossPolicy(m.LossPolicy)
 		mapping.AllowedClientQuery = cloneStringSet(m.AllowedClientQuery)
+		mapping.ConsumedClientQuery = cloneStringSet(m.ConsumedClientQuery)
+		mapping.SubscriptionLiteModels = cloneStringSet(mapping.SubscriptionLiteModels)
 		if mapping.Auth.IsZero() {
 			if cfg.authPolicy != nil {
 				// Inherited provider auth adapts to the mapping's upstream
@@ -213,16 +218,28 @@ func New(opts ...Option) (*Proxy, error) {
 		if err := mapping.Validate(); err != nil {
 			return nil, fmt.Errorf("proxy: invalid transcode mapping: %w", err)
 		}
+		if m.GeminiSignatures != nil {
+			// The provider's signature-store operations feed its metrics.
+			m.GeminiSignatures.SetObserver(p.m.IncGeminiSignatureStoreOperation)
+		}
 		h := transcode.NewTranscodeHandler(
 			transcode.HandlerConfig{
-				Mapping:              mapping,
-				Upstream:             cfg.upstream,
-				BodyLimits:           m.BodyLimits,
-				FlowLogDir:           m.FlowLogDir,
-				Continuity:           m.Continuity,
-				ContinuityKey:        m.ContinuityKey,
-				GeminiSignatures:     m.GeminiSignatures,
-				GeminiSignatureScope: m.GeminiSignatureScope,
+				Mapping:                mapping,
+				Upstream:               cfg.upstream,
+				BodyLimits:             m.BodyLimits,
+				FlowLogDir:             m.FlowLogDir,
+				Continuity:             m.Continuity,
+				ContinuityKey:          m.ContinuityKey,
+				GeminiSignatures:       m.GeminiSignatures,
+				GeminiSignatureScope:   m.GeminiSignatureScope,
+				EnvelopeObserver:       envelopeMetrics{p.m},
+				TransformationObserver: p.m.IncReasoningTransformation,
+				ContinuationObserver:   p.m.IncContinuationHop,
+				// In-band subscription telemetry on the HTTP SSE/JSON path
+				// feeds the same quota state as the WebSocket path.
+				RateLimitsObserver: func(raw []byte) {
+					observeCodexRateLimits(p.m, raw, time.Now())
+				},
 			},
 			p.RoundTrip,
 			nil,
@@ -284,6 +301,12 @@ func New(opts ...Option) (*Proxy, error) {
 				nr.RouteKey.Method, nr.RouteKey.Path, verdict,
 			)
 		}
+		if nr.NormalizeAgentContext && nr.Protocol == transcode.NativeResponses {
+			log.Printf(
+				"native: %s %s: named call_id-less agent-context outputs render as user content",
+				nr.RouteKey.Method, nr.RouteKey.Path,
+			)
+		}
 	}
 
 	// The catalog is a local answer, not an upstream route: build its handler
@@ -320,15 +343,25 @@ func New(opts ...Option) (*Proxy, error) {
 				if alias, ok := nativeAliasFromContext(pr.In.Context()); ok {
 					effectiveAuth = nativeAuth.forProtocol(alias.protocol)
 				}
-				// Effectively unreachable for config-built policies: their
-				// sources reject blank credentials at construction time, and
-				// Validate ran at startup. Kept defensive for direct callers
-				// and future SecretSource implementations. On failure, fall
-				// back to strip-only rather than forwarding an
-				// unauthenticated or client-credentialed request.
+				// A credential-source failure is a local failure: strip
+				// every credential header and mark the outbound request so
+				// RoundTrip refuses to dial. Forwarding stripped-only would
+				// fail open (and could leak a gateway inference header or
+				// cookie that StripCredentials deliberately preserves).
 				if err := auth.ApplyUpstreamAuthentication(pr.Out.Context(), pr.Out, effectiveAuth); err != nil {
-					slog.Error("upstream auth failed; forwarding stripped-only", "error", err)
 					auth.StripCredentials(pr.Out.Header)
+					pr.Out = pr.Out.WithContext(withUpstreamAuthFailure(pr.Out.Context(), err))
+				}
+			}
+			if len(p.nativeAnthropicBetas) > 0 {
+				// Authentication (when configured) already stripped the
+				// client's own beta; the operator configured this upstream to
+				// understand these members, so they are merged exactly as a
+				// transcoded exchange does. The resolved native dialect
+				// decides: a beta is Anthropic wire, never sent to another
+				// vendor.
+				if alias, ok := nativeAliasFromContext(pr.In.Context()); ok && alias.protocol == transcode.NativeMessages {
+					transcode.MergeAnthropicBetas(pr.Out.Header, p.nativeAnthropicBetas)
 				}
 			}
 			if cfg.opencode.Enabled {
@@ -355,6 +388,27 @@ func New(opts ...Option) (*Proxy, error) {
 			return rewriteNativeResponseAlias(res)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if authErr := upstreamAuthFailureFromContext(r.Context()); authErr != nil {
+				if isContextCancellation(r.Context().Err()) && isContextCancellation(authErr) {
+					// The credential lookup was cancelled before any transport
+					// attempt. Record the cancellation signal on the recorder so
+					// the admission path's suppressed-abort accounting marks the
+					// exchange aborted (journal Aborted, ResponseComplete unset,
+					// aborted metric) exactly like a cancelled transport error.
+					if rec, ok := w.(*statusRecorder); ok {
+						rec.transportErr = authErr
+						rec.upstreamAttempted = false
+					}
+					return
+				}
+				protocol := transcode.NativeResponses
+				if alias, ok := nativeAliasFromContext(r.Context()); ok {
+					protocol = alias.protocol
+				}
+				slog.Error("upstream authentication failed", "error", transcode.BoundErrorMessage(authErr.Error(), 512))
+				writeNativeDialectError(w, r, protocol, http.StatusBadGateway, "upstream authentication failed")
+				return
+			}
 			if rec, ok := w.(*statusRecorder); ok {
 				rec.transportErr = err
 				// Record whether the round trip actually started, so a

@@ -1,0 +1,268 @@
+# Paths in this file resolve relative to the repository root.
+#
+# Telemetry suite: a real Prometheus scrapes the shaper's /metrics endpoint and
+# the driver queries it through the Prometheus HTTP API, verifying the families
+# the test driver exercises as the operator would see them.
+include:
+  - integration/shaper-compose-include.yaml
+
+services:
+  prometheus:
+    image: quay.io/prometheus/prometheus:v3.16.0
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    volumes:
+      - ./internal/integration/telemetry-prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  shaper:
+    environment:
+      - ENVELOPE_KEY=0123456789abcdef0123456789abcdef
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "env:ENVELOPE_KEY"
+      - "-model-table"
+      - "mp@p=m;via=chat"
+      - "-model-table"
+      - "mref@ref=m;via=chat"
+      - "-model-table"
+      - "mgate@gate=m;via=chat"
+      - "-model-table"
+      - "mg@g=m;via=gemini"
+      - "-model-table"
+      - "mjwt@jwt=m;via=chat"
+      - "-model-table"
+      - "mn@n=m;via=messages"
+      - "-model-table"
+      - "mm@m=m;via=messages;max_output=4096"
+      - "-model-table"
+      - "mr@r=m;via=responses"
+      - "-transcode-envelope-key-reload-interval"
+      - "1s"
+      - "--provider=p"
+      - "-upstream"
+      - "http://main:18080/p"
+      - "-prefix"
+      - "/p"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-chat-reasoning-replay"
+      - "reasoning_content"
+      - "-transcode-allow-loss"
+      - "provider_reasoning_text"
+      - "-transcode-allow-loss"
+      - "authenticated_thinking"
+      - "-transcode-route"
+      - "messages@/v1/messages=chat-completions@/v1/chat/completions"
+      - "-native-route"
+      - "chat@/v1/chat/completions"
+      # A second mount keeps the reference-store families live over the
+      # in-process store (no external service needed).
+      - "--provider=ref"
+      - "-upstream"
+      - "http://main:18080/ref"
+      - "-prefix"
+      - "/ref"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-envelope-mode"
+      - "reference"
+      - "-transcode-envelope-store"
+      - "memory"
+      - "-transcode-chat-reasoning-replay"
+      - "reasoning_content"
+      - "-transcode-allow-loss"
+      - "provider_reasoning_text"
+      - "-transcode-allow-loss"
+      - "authenticated_thinking"
+      - "-transcode-route"
+      - "messages@/v1/messages=chat-completions@/v1/chat/completions"
+      # A seventh mount is native only, so a proxy envelope in its body is
+      # scrubbed keylessly.
+      - "--provider=n"
+      - "-upstream"
+      - "http://main:18080/n"
+      - "-prefix"
+      - "/n"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-native-route"
+      - "messages@/v1/messages"
+      # A sixth mount points at an HTTPS JWKS the driver hosts, with a short
+      # refresh interval: the refresh loop is what the family proves.
+      - "--provider=jwt"
+      - "-upstream"
+      - "http://main:18080/jwt"
+      - "-prefix"
+      - "/jwt"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-principal-mode"
+      - "jwt"
+      - "-transcode-principal-jwks"
+      - "https://main:18443/jwks"
+      - "-transcode-principal-jwks-ca"
+      - "file:/fixtures/ca.pem"
+      - "-transcode-principal-jwks-refresh"
+      - "200ms"
+      - "-transcode-principal-issuer"
+      - "https://issuer.example"
+      - "-transcode-principal-audience"
+      - "shaper"
+      - "-transcode-route"
+      - "messages@/v1/messages=chat-completions@/v1/chat/completions"
+      # A fifth mount continues Gemini upstream hops automatically.
+      - "--provider=g"
+      - "-upstream"
+      - "http://main:18080/g"
+      - "-prefix"
+      - "/g"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-gemini-auto-continue"
+      - "-transcode-allow-loss"
+      - "provider_reasoning_text"
+      - "-transcode-allow-loss"
+      - "authenticated_thinking"
+      - "-transcode-route"
+      - "messages@/v1/messages=gemini@/v1beta"
+      # A fourth mount gates callers: no peer is in its trusted CIDR, so the
+      # principal refusal family is exercised.
+      - "--provider=gate"
+      - "-upstream"
+      - "http://main:18080/gate"
+      - "-prefix"
+      - "/gate"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-principal-mode"
+      - "trusted-header"
+      - "-transcode-principal-header"
+      - "X-Principal"
+      - "-transcode-principal-trusted-proxy"
+      - "192.0.2.1/32"
+      - "-transcode-route"
+      - "messages@/v1/messages=chat-completions@/v1/chat/completions"
+      # An eighth mount is a Messages upstream, so the Anthropic
+      # input_transformations report family is proved end to end.
+      - "--provider=m"
+      - "-upstream"
+      - "http://main:18080/m"
+      - "-prefix"
+      - "/m"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-allow-loss"
+      - "provider_reasoning_text"
+      - "-transcode-allow-loss"
+      - "authenticated_thinking"
+      - "-transcode-route"
+      - "responses@/v1/responses=messages@/v1/messages"
+      # A ninth mount is a Responses upstream.
+      - "--provider=r"
+      - "-upstream"
+      - "http://main:18080/r"
+      - "-prefix"
+      - "/r"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-allow-loss"
+      - "provider_reasoning_text"
+      - "-transcode-allow-loss"
+      - "authenticated_thinking"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+    volumes:
+      - ./internal/integration/principals-and-mtls/fixtures:/fixtures:ro
+    depends_on:
+      prometheus:
+        condition: service_started
+      main:
+        condition: service_healthy
+
+  main:
+    build:
+      context: .
+      dockerfile: internal/integration/telemetry-prometheus/Dockerfile
+    volumes:
+      - ./internal/integration/principals-and-mtls/fixtures:/fixtures:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:18080/healthz"]
+      interval: 1s
+      timeout: 2s
+      retries: 120
+    depends_on:
+      prometheus:
+        condition: service_started
+
+networks:
+  default:
+    internal: true

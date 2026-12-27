@@ -1,0 +1,189 @@
+# Paths in this file resolve relative to the repository root.
+#
+# Principals and inbound TLS/mTLS suite: real Dex issues JWTs, an HTTPS JWKS
+# mirror signed by the suite's private CA serves its keys, real nginx is the
+# trusted proxy, and two shaper instances cover trusted-header/JWT (plaintext)
+# and mTLS (inbound TLS) admission. The driver hosts the scripted upstream.
+include:
+  - integration/shaper-compose-include.yaml
+
+services:
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1-alpine
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    volumes:
+      - ./internal/integration/principals-and-mtls/dex-config.yaml:/etc/dex/config.yaml:ro
+
+  jwks:
+    build:
+      context: .
+      dockerfile: internal/integration/principals-and-mtls/jwksserver/Dockerfile
+    command:
+      - "-dex-keys"
+      - "http://dex:5556/dex/keys"
+      - "-cert"
+      - "/fixtures/jwks.pem"
+      - "-key"
+      - "/fixtures/jwks-key.pem"
+    volumes:
+      - ./internal/integration/principals-and-mtls/fixtures:/fixtures:ro
+    depends_on:
+      dex:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/healthz"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+
+  shaper:
+    environment:
+      - ENVELOPE_KEY=0123456789abcdef0123456789abcdef
+    command:
+      - "-bind"
+      - ":8080"
+      - "-metrics-bind"
+      - ":9090"
+      - "-transcode-envelope-key"
+      - "env:ENVELOPE_KEY"
+      - "--provider=trusted"
+      - "-upstream"
+      - "http://main:18080/trusted"
+      - "-prefix"
+      - "/trusted"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-principal-mode"
+      - "trusted-header"
+      - "-transcode-principal-header"
+      - "X-Forwarded-User"
+      - "-transcode-principal-trusted-proxy"
+      - "10.213.77.10/32"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "-native-route"
+      - "responses@/v1/responses"
+      - "--provider=jwt"
+      - "-upstream"
+      - "http://main:18080/jwt"
+      - "-prefix"
+      - "/jwt"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-principal-mode"
+      - "jwt"
+      - "-transcode-principal-jwks"
+      - "https://jwks:8443/jwks"
+      - "-transcode-principal-jwks-ca"
+      - "file:/fixtures/ca.pem"
+      - "-transcode-principal-jwks-refresh"
+      - "200ms"
+      - "-transcode-principal-issuer"
+      - "http://dex:5556/dex"
+      - "-transcode-principal-audience"
+      - "shaper-client"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+      - "-native-route"
+      - "responses@/v1/responses"
+    volumes:
+      - ./internal/integration/principals-and-mtls/fixtures:/fixtures:ro
+    depends_on:
+      jwks:
+        condition: service_healthy
+      dex:
+        condition: service_started
+
+  shaper-tls:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      - ENVELOPE_KEY=0123456789abcdef0123456789abcdef
+    command:
+      - "-bind"
+      - ":8443"
+      - "-bind-tls"
+      - "-bind-cert"
+      - "file:/fixtures/shaper.pem"
+      - "-bind-key"
+      - "file:/fixtures/shaper-key.pem"
+      - "-bind-client-ca"
+      - "file:/fixtures/ca.pem"
+      - "-metrics-bind"
+      - ":9091"
+      - "-transcode-envelope-key"
+      - "env:ENVELOPE_KEY"
+      - "--provider=mtls"
+      - "-upstream"
+      - "http://main:18080/mtls"
+      - "-prefix"
+      - "/mtls"
+      - "-concurrency"
+      - "4"
+      - "-queue-timeout"
+      - "10s"
+      - "-release-cooldown"
+      - "10ms"
+      - "-cancel-cooldown"
+      - "10ms"
+      - "-retry"
+      - "0"
+      - "-transcode-principal-mode"
+      - "mtls"
+      - "-transcode-principal-mtls-source"
+      - "spiffe"
+      - "-transcode-route"
+      - "messages@/v1/messages=responses@/v1/responses"
+    volumes:
+      - ./internal/integration/principals-and-mtls/fixtures:/fixtures:ro
+
+  nginx:
+    image: nginx:1.29-alpine
+    volumes:
+      - ./internal/integration/principals-and-mtls/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      default:
+        ipv4_address: 10.213.77.10
+    depends_on:
+      shaper:
+        condition: service_started
+
+  main:
+    build:
+      context: .
+      dockerfile: internal/integration/principals-and-mtls/Dockerfile
+    volumes:
+      - ./internal/integration/principals-and-mtls/fixtures:/fixtures:ro
+    depends_on:
+      shaper:
+        condition: service_started
+      shaper-tls:
+        condition: service_started
+      nginx:
+        condition: service_started
+      dex:
+        condition: service_started
+
+networks:
+  default:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.77.0/24

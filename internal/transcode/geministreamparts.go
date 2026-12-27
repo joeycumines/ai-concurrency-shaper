@@ -155,7 +155,7 @@ func (s *geminiResponsesStreamState) finishPart(
 
 // sealSignature emits a reasoning item that carries the signature, or reports
 // false when envelopes are not configured.
-func (s *geminiResponsesStreamState) sealSignature(kind reasoningKind, signed geminiSignature) ([]ResponsesSSEEvent, bool, error) {
+func (s *geminiResponsesStreamState) sealSignature(kind reasoningFamily, signed geminiSignature) ([]ResponsesSSEEvent, bool, error) {
 	raw, err := json.Marshal(signed)
 	if err != nil {
 		return nil, false, err
@@ -164,7 +164,7 @@ func (s *geminiResponsesStreamState) sealSignature(kind reasoningKind, signed ge
 }
 
 // sealArtifact emits a reasoning item that carries an artifact.
-func (s *geminiResponsesStreamState) sealArtifact(kind reasoningKind, raw []byte) ([]ResponsesSSEEvent, bool, error) {
+func (s *geminiResponsesStreamState) sealArtifact(kind reasoningFamily, raw []byte) ([]ResponsesSSEEvent, bool, error) {
 	token, ok := s.ctx.sealReasoning(kind, raw)
 	if !ok {
 		return nil, false, nil
@@ -389,7 +389,7 @@ func (s *geminiResponsesStreamState) convertFunctionCall(
 	events := s.closeOpenMessage()
 	events = append(events, s.closeOpenReasoning()...)
 	if part.ThoughtSignature != nil && *part.ThoughtSignature != "" {
-		sealed, _, err := s.sealSignature(reasoningGeminiCall, geminiSignature{Signature: *part.ThoughtSignature, CallID: callID})
+		sealed, _, err := s.sealSignature(reasoningGeminiCall, geminiSignature{Signature: *part.ThoughtSignature, CallID: callID, Namespace: namespace, Function: name, ArgsSHA256: canonicalArgsSHA256(json.RawMessage(args))})
 		if err != nil {
 			return nil, err
 		}
@@ -400,7 +400,7 @@ func (s *geminiResponsesStreamState) convertFunctionCall(
 	if part.ThoughtSignature != nil && *part.ThoughtSignature != "" &&
 		s.ctx.GeminiSignatures != nil {
 		s.pendingSignatures = append(s.pendingSignatures, pendingSignature{
-			callID:    callID,
+			key:       s.ctx.GeminiSignatures.Key(s.ctx.GeminiSignatureScope, callID, namespace, name, json.RawMessage(args)),
 			signature: *part.ThoughtSignature,
 		})
 	}
@@ -484,17 +484,4 @@ func (s *geminiResponsesStreamState) appendRefusal(text string) ([]ResponsesSSEE
 		s.builder.RefusalDelta(message.ID, item.outputIndex, contentIndex, text),
 	)
 	return events, nil
-}
-
-// rejectContinuationToken refuses a candidate carrying an unrepresentable
-// continuation token. It is pure, so callers run it before committing output.
-func rejectContinuationToken(candidate *geminigeneratecontent.Candidate) error {
-	if candidate.ContinuationToken == nil || *candidate.ContinuationToken == "" {
-		return nil
-	}
-	return &UnrepresentableError{
-		Protocol: string(UpstreamGemini),
-		Path:     "candidates[].continuationToken",
-		Detail:   "a continuation token cannot be represented in the target dialect",
-	}
 }

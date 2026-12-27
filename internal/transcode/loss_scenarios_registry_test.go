@@ -20,6 +20,7 @@ func lossScenariosReachable(t *testing.T) []lossScenario {
 		lossScenariosGemini(t),
 		lossScenariosAnthropicToolChanges(t),
 		lossScenariosAnthropicServerToolOutput(t),
+		lossScenariosAnthropicSafeguards(t),
 	)
 }
 
@@ -42,6 +43,26 @@ func lossScenariosAnthropicToolChanges(t *testing.T) []lossScenario {
 					`"tool":{"type":"tool_reference","name":"get_weather"}}]},`+
 					`{"role":"assistant","content":"ok"},`+
 					`{"role":"user","content":"go"}]}`), policy)
+				return result.Report, err
+			},
+		},
+	}
+}
+
+// lossScenariosAnthropicSafeguards covers the server-side safeguard
+// classifier key: a Messages request asking the server to run a safety
+// classifier is refused under strict policy and drops observably under its
+// own permission.
+func lossScenariosAnthropicSafeguards(t *testing.T) []lossScenario {
+	t.Helper()
+	return []lossScenario{
+		{
+			key:  FeatureAnthropicSafeguards,
+			perm: []Feature{FeatureAnthropicSafeguards},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				result, err := DecodeMessagesRequest([]byte(`{"model":"m","max_tokens":16,`+
+					`"messages":[{"role":"user","content":"hi"}],`+
+					`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]}`), policy)
 				return result.Report, err
 			},
 		},

@@ -77,7 +77,9 @@ type proxyConfig struct {
 	limitAll               bool
 	transcodeMappings      []TranscodeMapping
 	nativeRoutes           []NativeRoute
+	nativeAnthropicBetas   []string
 	authPolicy             *auth.AuthPolicy
+	principalResolver      transcode.PrincipalResolver
 	modelCatalog           *transcode.CatalogConfig
 	opencode               transcode.OpencodePreset
 }
@@ -631,6 +633,24 @@ func (o *AuthPolicyOption) applyProxyOption(cfg *proxyConfig) error {
 	return nil
 }
 
+// PrincipalResolverOption attaches the pre-admission principal resolver.
+type PrincipalResolverOption struct {
+	value transcode.PrincipalResolver
+}
+
+// WithPrincipalResolver returns an option that sets the resolver verifying
+// caller identity before admission on every POST to this provider's
+// transcoded or native routes. A nil resolver (the default) leaves the
+// in-handler derivation (inbound credential or shared route principal).
+func WithPrincipalResolver(resolver transcode.PrincipalResolver) *PrincipalResolverOption {
+	return &PrincipalResolverOption{value: resolver}
+}
+
+func (o *PrincipalResolverOption) applyProxyOption(cfg *proxyConfig) error {
+	cfg.principalResolver = o.value
+	return nil
+}
+
 var (
 	_ Option = (*UpstreamOption)(nil)
 	_ Option = (*MatcherOption)(nil)
@@ -656,4 +676,27 @@ var (
 	_ Option = (*AdaptiveHeadroomWindowOption)(nil)
 	_ Option = (*LimitAllOption)(nil)
 	_ Option = (*AuthPolicyOption)(nil)
+	_ Option = (*NativeAnthropicBetasOption)(nil)
+	_ Option = (*PrincipalResolverOption)(nil)
 )
+
+// NativeAnthropicBetasOption sets the Anthropic-Beta members every natively
+// served Messages exchange requires.
+type NativeAnthropicBetasOption struct {
+	value []string
+}
+
+// WithNativeAnthropicBetas returns an option that merges the given
+// Anthropic-Beta members into natively served Messages requests. The
+// configured members are added AFTER authentication stripped the client's own
+// beta header, exactly as a transcoded exchange merges its exchange-required
+// members - the strip invariant is unchanged, and an operator opts in by
+// configuring the feature that needs the beta.
+func WithNativeAnthropicBetas(betas []string) *NativeAnthropicBetasOption {
+	return &NativeAnthropicBetasOption{value: betas}
+}
+
+func (o *NativeAnthropicBetasOption) applyProxyOption(cfg *proxyConfig) error {
+	cfg.nativeAnthropicBetas = append([]string(nil), o.value...)
+	return nil
+}

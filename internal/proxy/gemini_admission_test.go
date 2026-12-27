@@ -182,7 +182,7 @@ func geminiAdmissionDirections() []geminiDirection {
 		LossPolicy: transcode.LossPolicy{Allowed: map[transcode.Feature]struct{}{
 			transcode.FeatureMetadata:                          {},
 			transcode.FeatureParallelToolCalls:                 {},
-			transcode.FeatureGeminiClientQuery:                 {},
+			transcode.FeatureClientQuery:                       {},
 			transcode.FeatureGeminiThoughtSignaturePlaceholder: {},
 			transcode.FeatureGeminiGenerationControls:          {},
 			transcode.FeatureGeminiSafetySettings:              {},
@@ -204,7 +204,7 @@ func geminiAdmissionDirections() []geminiDirection {
 		transcode.FeatureToolSchemaStrictness:              {},
 		transcode.FeatureMetadata:                          {},
 		transcode.FeatureParallelToolCalls:                 {},
-		transcode.FeatureGeminiClientQuery:                 {},
+		transcode.FeatureClientQuery:                       {},
 		transcode.FeatureGeminiThoughtSignaturePlaceholder: {},
 		transcode.FeatureGeminiGenerationControls:          {},
 		transcode.FeatureGeminiSafetySettings:              {},

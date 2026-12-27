@@ -282,7 +282,35 @@ func TestParseModelTableEntry_EmptyFact(t *testing.T) {
 // TestParseModelTableEntry_UnknownFact rejects an unmodelled fact key.
 func TestParseModelTableEntry_UnknownFact(t *testing.T) {
 	assertModelTableParseError(t, "s@p=w;foo=1",
-		`invalid -model-table "s@p=w;foo=1": unknown fact "foo" (want context, max_output, efforts, modalities, default, deprecated, cost_input, cost_output, tags, description, created, via)`)
+		`invalid -model-table "s@p=w;foo=1": unknown fact "foo" (want context, max_output, efforts, modalities, default, deprecated, cost_input, cost_output, tags, description, created, via, reasoning_group)`)
+}
+
+// TestParseModelTableEntry_ReasoningGroup proves the reasoning-group fact is
+// parsed, validated, projected, and round-tripped through the canonical form.
+func TestParseModelTableEntry_ReasoningGroup(t *testing.T) {
+	entry, err := parseModelTableEntry("s@p=w;reasoning_group=shared-backend.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.ReasoningGroup != "shared-backend.1" {
+		t.Fatalf("ReasoningGroup = %q", entry.ReasoningGroup)
+	}
+	mappings := modelMapFromTable([]modelTableEntry{entry})
+	if got := mappings.Exact["s"].ReasoningGroup; got != "shared-backend.1" {
+		t.Fatalf("projected ReasoningGroup = %q", got)
+	}
+	if canonical := entry.factSuffix(); !strings.Contains(canonical, "reasoning_group=shared-backend.1") {
+		t.Fatalf("canonical form %q omits the reasoning_group fact", canonical)
+	}
+	for _, invalid := range []string{
+		"s@p=w;reasoning_group=",
+		"s@p=w;reasoning_group=has space",
+		"s@p=w;reasoning_group=" + strings.Repeat("x", 129),
+	} {
+		if _, err := parseModelTableEntry(invalid); err == nil {
+			t.Errorf("invalid reasoning_group accepted: %q", invalid)
+		}
+	}
 }
 
 func TestParseModelTableEntry_RichFacts(t *testing.T) {

@@ -19,9 +19,15 @@ import (
 // SSEReader parses one SSE event at a time from an upstream stream, applying
 // configurable line and frame bounds (the package defaults when unset).
 type SSEReader struct {
-	br       *bufio.Reader
-	lineMax  int
-	frameMax int
+	br                 *bufio.Reader
+	lineMax            int
+	frameMax           int
+	subscriptionFrames *subscriptionFrameState
+	pairResponses      bool
+	// pending holds frames read ahead while a reasoning carrier collects its
+	// following sibling announcements; pendingErr is delivered after them.
+	pending    []SSEEvent
+	pendingErr error
 }
 
 // NewSSEReaderWithLimits wraps r with explicit line and frame bounds. Zero
@@ -36,8 +42,71 @@ func NewSSEReaderWithLimits(r io.Reader, lineMax, frameMax int) *SSEReader {
 	return &SSEReader{br: bufio.NewReader(r), lineMax: lineMax, frameMax: frameMax}
 }
 
+// maxPairedItemIDs bounds the sibling announcements one reasoning carrier may
+// collect, so a pathological stream cannot grow the read-ahead without limit.
+const maxPairedItemIDs = 32
+
 // Next returns the next SSE event, or io.EOF at the end of the stream.
 func (r *SSEReader) Next() (SSEEvent, error) {
+	var frame SSEEvent
+	var err error
+	switch {
+	case len(r.pending) > 0:
+		frame = r.pending[0]
+		r.pending = r.pending[1:]
+		// The parser delivers a final frame together with its error; keep
+		// that pairing when the queued frames drain.
+		if len(r.pending) == 0 && r.pendingErr != nil {
+			err, r.pendingErr = r.pendingErr, nil
+		}
+	default:
+		frame, err = r.nextVisibleFrame()
+	}
+	if !r.pairResponses || err != nil || !responsesReasoningDone(frame) {
+		return frame, err
+	}
+	// Collect every following sibling announcement: a parallel-call turn
+	// announces its calls consecutively before any of their deltas, so a
+	// single-frame peek recorded only the first sibling and a later pruned
+	// sibling left the reasoning unpaired. The read-ahead stays bounded and
+	// the frames are replayed in order.
+	var ids []pairedItemID
+	for len(ids) < maxPairedItemIDs {
+		next, nextErr := r.nextVisibleFrame()
+		r.pending = append(r.pending, next)
+		if nextErr != nil {
+			// Deliver the error with the last queued frame, exactly as the
+			// SSE parser pairs a final frame with io.EOF.
+			r.pendingErr = nextErr
+			break
+		}
+		id := responsesFollowingItemID(next)
+		if id.ID == "" {
+			break
+		}
+		ids = append(ids, id)
+	}
+	frame.PairedItemIDs = ids
+	return frame, nil
+}
+
+func (r *SSEReader) nextVisibleFrame() (SSEEvent, error) {
+	for {
+		frame, err := r.nextFrame()
+		if r.subscriptionFrames == nil || (err != nil && !errors.Is(err, io.EOF)) {
+			return frame, err
+		}
+		frame, processErr := r.subscriptionFrames.process(frame)
+		if processErr != nil {
+			return SSEEvent{}, processErr
+		}
+		if len(frame.Data) != 0 || err != nil {
+			return frame, err
+		}
+	}
+}
+
+func (r *SSEReader) nextFrame() (SSEEvent, error) {
 	if r.lineMax == 0 {
 		return readSSEEvent(r.br)
 	}
@@ -110,6 +179,11 @@ type convertingReader struct {
 	source *SSEReader
 	conv   frameConverter
 	buf    bytes.Buffer
+
+	// onTerminal, when set, runs once before the first bytes of a batch that
+	// ends the stream without an error leave Read. Conversion is complete by
+	// then, but nothing of that batch has reached the client.
+	onTerminal func()
 
 	stopAfterDrain bool
 	err            error
@@ -254,7 +328,22 @@ func (r *convertingReader) Read(p []byte) (int, error) {
 		}
 	}
 
+	if r.onTerminal != nil && r.sawTerminal && !r.sawErrorEvent && r.err == nil {
+		r.onTerminal()
+		r.onTerminal = nil
+	}
 	return r.buf.Read(p)
+}
+
+// stop ends conversion: once it returns, no Read converts another frame or runs
+// onTerminal.
+func (r *convertingReader) stop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onTerminal = nil
+	if r.err == nil {
+		r.err = errStreamWriterSealed
+	}
 }
 
 // appendErrorEvent appends the converter's client-dialect error event frame

@@ -20,7 +20,7 @@ func TestMessagesUnknownFieldIsRefusedInTheClientsOwnWords(t *testing.T) {
 		return nil, io.ErrUnexpectedEOF
 	})
 	for name, tc := range map[string]struct{ body, want string }{
-		"request":      {`{"model":"m","max_tokens":9,"messages":[{"role":"user","content":"hi"}],"safeguards":{"tool_use":{}}}`, "safeguards"},
+		"request":      {`{"model":"m","max_tokens":9,"messages":[{"role":"user","content":"hi"}],"surprise":{"tool_use":{}}}`, "surprise"},
 		"block":        {`{"model":"m","max_tokens":9,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"text","text":"a"},{"type":"tool_use","id":"t","name":"f","input":{"safeguards":1},"safeguards":{}}]}]}`, "messages.1.content.1.safeguards"},
 		"tool":         {`{"model":"m","max_tokens":9,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":{"type":"object","properties":{"surprise":{}}},"surprise":1}]}`, "tools.0.surprise"},
 		"system block": {`{"model":"m","max_tokens":9,"system":[{"type":"text","text":"s","surprise":1}],"messages":[{"role":"user","content":"hi"}]}`, "system.0.surprise"},
@@ -73,5 +73,37 @@ func TestMessagesUnknownFieldIsRefusedInTheClientsOwnWords(t *testing.T) {
 				t.Fatalf("claude-code would not recognise %q", body.Error.Message)
 			}
 		})
+	}
+}
+
+// TestSafeguardsDeniedLossKeepsTheClientsRecoveryWording proves that denying
+// the anthropic_safeguards loss still refuses in the field-path wording the
+// Claude Code matcher accepts (a generic unsupported-feature message strands
+// the session), and that the message names the loss and its remedy.
+func TestSafeguardsDeniedLossKeepsTheClientsRecoveryWording(t *testing.T) {
+	handler := newIsErrorTestHandler(t, StrictLossPolicy(), func(*http.Request) (*http.Response, error) {
+		t.Error("a refused request reached the upstream")
+		return nil, io.ErrUnexpectedEOF
+	})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(
+		`{"model":"m","max_tokens":9,"messages":[{"role":"user","content":"hi"}],"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]}`)))
+	var body struct {
+		Type  string
+		Error struct{ Type, Message string }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if !safeguardsRefusal.MatchString(body.Error.Message) {
+		t.Fatalf("claude-code would not recognise %q", body.Error.Message)
+	}
+	for _, want := range []string{"anthropic_safeguards", "-transcode-allow-loss"} {
+		if !strings.Contains(body.Error.Message, want) {
+			t.Fatalf("message %q lacks %q", body.Error.Message, want)
+		}
 	}
 }

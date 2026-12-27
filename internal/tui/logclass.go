@@ -164,6 +164,14 @@ func parseSlogRecord(line string) (*slogRecord, bool) {
 	}
 }
 
+// startupLossSummaryRe matches the per-route loss-profile summary the transcode
+// handler prints at startup (behind the stdlib date prefix). It is a
+// configuration report, not an incident, but the loss descriptions it quotes
+// contain words like "error" ("tool_result_error_status: the tool result error
+// status ..."), so the keyword scan below would raise a toast on every TUI
+// start of a transcoding route.
+var startupLossSummaryRe = regexp.MustCompile(`^(?:\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} )?transcode: \S+ \S+: loss policy approves: `)
+
 // errWarnKeywords are whole-word tokens that make a log line eligible for a
 // toast. Matching is token-boundary based (see wordContains) so that keywords
 // embedded inside identifier-like config values — e.g. "open-timeouts=10s"
@@ -230,6 +238,9 @@ func logLineIsActionable(line string) bool {
 				break
 			}
 		}
+	}
+	if startupLossSummaryRe.MatchString(strings.TrimSpace(line)) {
+		return false
 	}
 	for _, kw := range errWarnKeywords {
 		if wordContains(keywordScope, kw) {

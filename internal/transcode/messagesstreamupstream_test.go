@@ -4,9 +4,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/joeycumines/ai-concurrency-shaper/internal/metrics"
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire/anthropicmessages"
 )
 
@@ -669,5 +671,56 @@ func TestAnthropicUpstreamIgnoredBlockLossesAreGated(t *testing.T) {
 	}
 	if reportHasFeature(s.report, FeatureAnthropicServerToolOutput) {
 		t.Fatalf("server-tool loss recorded for a rejected block: %+v", s.report.Losses)
+	}
+}
+
+// TestGeminiStreamMessagesInputTransformations proves the STREAM path records
+// the upstream input_transformations extension exactly like the batch path:
+// one metric increment per entry, with unknown reasons folded into "other".
+func TestGeminiStreamMessagesInputTransformations(t *testing.T) {
+	collector := metrics.NewCollector()
+	sse := "" +
+		"event: message_start\n" +
+		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-x","stop_reason":null,"stop_sequence":null,"input_transformations":[{"reason":"prefix_binding_mismatch"},{"reason":"brand_new"},{"note":"no reason"}],"usage":{"input_tokens":3,"output_tokens":1}}}` + "\n\n" +
+		anthropicStopSSE("end_turn")
+	key, err := NewRouteKey(http.MethodPost, "/v1beta/models/{model}:generateContent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := LossPolicy{Allowed: map[Feature]struct{}{
+		FeatureUsageUnknown:           {},
+		FeatureUsageCacheReadUnknown:  {},
+		FeatureUsageCacheWriteUnknown: {},
+		FeatureUsageReasoningUnknown:  {},
+	}}
+	handler := NewTranscodeHandler(
+		HandlerConfig{
+			Mapping: Mapping{
+				ClientRoute:      key,
+				ClientProtocol:   ClientGemini,
+				UpstreamProtocol: UpstreamMessages,
+				UpstreamPath:     "/v1/messages",
+				ModelMap:         ModelMap{AllowIdentity: true},
+				Auth:             AuthPolicy{Mode: AuthNone},
+				LossPolicy:       policy,
+			},
+			Upstream:               mustParseURL(t, "https://upstream.example"),
+			TransformationObserver: collector.IncReasoningTransformation,
+		},
+		func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}, nil
+		},
+		nil,
+	)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, geminiMessagesStreamTarget,
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":64}}`)))
+	counts := collector.Snapshot().ReasoningTransformations
+	if counts["messages\x00prefix_binding_mismatch"] != 1 || counts["messages\x00other"] != 2 {
+		t.Fatalf("transformations = %+v, want one known and two other", counts)
 	}
 }

@@ -20,6 +20,13 @@ func (s *chatResponsesStreamState) finish(
 		}
 		events = released
 	}
+	// Released content may itself be a think span still forming, so the probe
+	// settles after it.
+	settled, err := s.settleThinkProbe()
+	if err != nil {
+		return nil, err
+	}
+	events = append(events, settled...)
 
 	// Close every pending tool call: arguments done (arguments, "{}" for
 	// empty, no name — ) then output_item.done. A
@@ -189,7 +196,15 @@ func (s *chatResponsesStreamState) finish(
 		}
 	}
 
-	return events, nil
+	// The replay carriers are sealed last: the whole reply has been converted,
+	// every other item is closed, and a carrier never interrupts an open
+	// tool-use block. Their output indexes therefore follow every other item's,
+	// in the stream as in the terminal envelope.
+	sealed, err := s.sealStreamReplay()
+	if err != nil {
+		return nil, err
+	}
+	return append(events, sealed...), nil
 }
 
 // terminalEnvelope builds the terminal envelope with the final usage (which

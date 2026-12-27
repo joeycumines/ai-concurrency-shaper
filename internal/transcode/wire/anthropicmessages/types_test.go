@@ -91,14 +91,18 @@ func TestContentBlockValidateArms(t *testing.T) {
 	if err := (ContentBlock{Type: ContentBlockTypeToolResult, ToolUseID: &toolUseID}).Validate(); err == nil {
 		t.Fatal("content-less tool_result accepted")
 	}
-	// thinking requires thinking and signature; redacted_thinking requires
-	// data — both preserved byte-exact, never synthesized.
+	// thinking requires the thinking text; its signature is optional (the
+	// open-weights gateway shape). redacted_thinking requires data. Both are
+	// preserved byte-exact, never synthesized.
 	thinking, signature := "t", "sig"
 	if err := (ContentBlock{Type: ContentBlockTypeThinking, Thinking: &thinking, Signature: &signature}).Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if err := (ContentBlock{Type: ContentBlockTypeThinking, Thinking: &thinking}).Validate(); err == nil {
-		t.Fatal("signature-less thinking accepted")
+	if err := (ContentBlock{Type: ContentBlockTypeThinking, Thinking: &thinking}).Validate(); err != nil {
+		t.Fatalf("unsigned thinking refused: %v", err)
+	}
+	if err := (ContentBlock{Type: ContentBlockTypeThinking, Signature: &signature}).Validate(); err == nil {
+		t.Fatal("text-less thinking accepted")
 	}
 	data := "redacted"
 	if err := (ContentBlock{Type: ContentBlockTypeRedactedThinking, Data: &data}).Validate(); err != nil {
@@ -166,6 +170,31 @@ func TestRequestShape(t *testing.T) {
 	}
 	if request.Model != "m" || request.MaxTokens != 10 || len(request.Messages) != 1 {
 		t.Fatalf("request = %+v", request)
+	}
+}
+
+// TestRequestSafeguardsShape pins the safeguard envelope: it is an array of
+// vendor-owned objects whose members stay opaque (a new classifier or context
+// member is accepted, never a client-dialect error), while a malformed
+// envelope is still refused.
+func TestRequestSafeguardsShape(t *testing.T) {
+	base := `{"model":"m","max_tokens":10,"messages":[{"role":"user","content":"hi"}]`
+	var request Request
+	if err := json.Unmarshal([]byte(base+`,"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1},"future_member":true}]}`), &request); err != nil {
+		t.Fatalf("safeguards with a vendor extension rejected: %v", err)
+	}
+	if len(request.Safeguards) != 1 || request.Safeguards[0]["type"] != "dangerous_tool_use" {
+		t.Fatalf("safeguards = %+v", request.Safeguards)
+	}
+	for _, body := range []string{
+		`,"safeguards":{"type":"dangerous_tool_use"}`, // not an array
+		`,"safeguards":["x"]`,                         // element is not an object
+		`,"safeguards":null`,                          // explicit null, not absence
+		`,"safeguards":[null]`,                        // null element
+	} {
+		if err := json.Unmarshal([]byte(base+body+"}"), &request); err == nil {
+			t.Fatalf("malformed safeguards accepted: %s", body)
+		}
 	}
 }
 

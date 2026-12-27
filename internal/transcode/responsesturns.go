@@ -60,9 +60,6 @@ func responsesInputToTurns(
 					return nil, err
 				}
 			}
-			if err := loseInputPhase(policy, report, value.Phase, i); err != nil {
-				return nil, err
-			}
 			role := canonicalRoleFromResponsesInputRole(value.Role)
 			parts, err := responsesInputContentToParts(value.Content)
 			if err != nil {
@@ -74,16 +71,13 @@ func responsesInputToTurns(
 			if err := annotatedInputPartLosses(value.Content.Parts, fmt.Sprintf("input[%d].content", i), policy, report, &replayedLogprobsNoted); err != nil {
 				return nil, err
 			}
-			turns = append(turns, CanonicalTurn{Role: role, Parts: parts})
+			turns = append(turns, CanonicalTurn{Role: role, Parts: parts, Phase: phaseOf(value.Phase)})
 
 		case *ResponsesPreviousOutputMessage:
 			if value.ID != "" {
 				if err := noteItemIdentity(); err != nil {
 					return nil, err
 				}
-			}
-			if err := loseInputPhase(policy, report, value.Phase, i); err != nil {
-				return nil, err
 			}
 			if err := annotatedInputLosses(value.Content, i, policy, report, &replayedLogprobsNoted); err != nil {
 				return nil, err
@@ -95,6 +89,7 @@ func responsesInputToTurns(
 			turns = append(turns, CanonicalTurn{
 				Role:  CanonicalAssistant,
 				Parts: parts,
+				Phase: phaseOf(value.Phase),
 			})
 
 		case *ResponsesFunctionCallInput:
@@ -170,6 +165,41 @@ func responsesInputToTurns(
 				raw,
 			)
 
+		case *ResponsesCompactionTriggerInput:
+			// The target compacts on its own policy; the trigger itself is not
+			// portable. Default-approved so Codex keeps working elsewhere.
+			if err := report.Lose(
+				policy,
+				FeatureResponsesCompactionTrigger,
+				fmt.Sprintf("input[%d]", i),
+				"a remote-compaction trigger has no representation in the target request",
+			); err != nil {
+				return nil, fmt.Errorf("input item %d: %w", i, err)
+			}
+
+		case *ResponsesConfigurationUpdateInput:
+			if err := report.Lose(
+				policy,
+				FeatureResponsesConfigurationUpdate,
+				fmt.Sprintf("input[%d]", i),
+				"a mid-conversation configuration update cannot be applied by the target request",
+			); err != nil {
+				return nil, fmt.Errorf("input item %d: %w", i, err)
+			}
+
+		case *ResponsesCompactionInput:
+			if token := value.EncryptedContent; isReasoningEnvelope(token) {
+				turns = appendAssistantPart(turns, CanonicalReasoning{Token: token})
+				continue
+			}
+			// Compaction state is a source-specific artifact: it may pass
+			// through only to a Responses target.
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return nil, fmt.Errorf("input item %d: %w", i, err)
+			}
+			artifacts.ResponsesCompactionItems = append(artifacts.ResponsesCompactionItems, raw)
+
 		case *ResponsesItemReferenceInput:
 			if err := report.Lose(
 				policy,
@@ -221,16 +251,23 @@ func replayedArguments(arguments string, item int, report *ConversionReport) (js
 	return json.RawMessage(`{"arguments":` + string(quoted) + `}`), nil
 }
 
+// externalContextTags names the untrusted-context markup Codex itself sends
+// when its model has no tool-output form for the context.
+func externalContextTags(name string) (open, close string) {
+	return "<external_" + name + ">", "</external_" + name + ">"
+}
+
 // agentContextTurn carries named untrusted context as a user turn. The markup
 // is the one Codex itself sends when its model has no tool-output form for it.
 func agentContextTurn(name string, parts []CanonicalPart) CanonicalTurn {
+	open, close := externalContextTags(name)
 	out := make([]CanonicalPart, 0, len(parts)+2)
-	out = append(out, CanonicalText{Text: "<external_" + name + ">"})
+	out = append(out, CanonicalText{Text: open})
 	out = append(out, parts...)
-	out = append(out, CanonicalText{Text: "</external_" + name + ">"})
+	out = append(out, CanonicalText{Text: close})
 	if len(parts) == 1 {
 		if text, ok := parts[0].(CanonicalText); ok {
-			out = []CanonicalPart{CanonicalText{Text: "<external_" + name + ">" + text.Text + "</external_" + name + ">"}}
+			out = []CanonicalPart{CanonicalText{Text: open + text.Text + close}}
 		}
 	}
 	return CanonicalTurn{Role: CanonicalUser, Parts: out}

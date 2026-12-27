@@ -36,6 +36,8 @@ func responsesOutputItemID(item ResponsesOutputItem) string {
 		return value.ID
 	case *ResponsesReasoningOutputItem:
 		return value.ID
+	case *ResponsesCompactionOutputItem:
+		return value.ID
 	default:
 		return ""
 	}
@@ -50,6 +52,8 @@ func itemTypeName(item ResponsesOutputItem) string {
 		return "function_call"
 	case *ResponsesReasoningOutputItem:
 		return "reasoning"
+	case *ResponsesCompactionOutputItem:
+		return "compaction"
 	default:
 		return fmt.Sprintf("%T", item)
 	}

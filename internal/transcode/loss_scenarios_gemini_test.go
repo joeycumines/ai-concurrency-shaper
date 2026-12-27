@@ -214,8 +214,8 @@ func lossScenariosGemini(t *testing.T) []lossScenario {
 			}`),
 		},
 		{
-			key:  FeatureGeminiClientQuery,
-			perm: []Feature{FeatureGeminiClientQuery},
+			key:  FeatureClientQuery,
+			perm: []Feature{FeatureClientQuery},
 			run: func(policy LossPolicy) (ConversionReport, error) {
 				h := NewTranscodeHandler(HandlerConfig{
 					Mapping: Mapping{

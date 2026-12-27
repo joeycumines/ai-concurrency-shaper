@@ -105,6 +105,10 @@ func TestLogLineIsActionable_WholeWordTokens(t *testing.T) {
 		// into one identifier, which isTokenChar keeps from matching the keyword.
 		{"failure-hold startup summary quiet", "2026/08/23 18:43:11 failure-hold: 2s", false},
 		{"failure hold prose remains actionable", "2026/08/23 18:43:11 failure hold: 2s", true},
+		// The per-route loss-profile startup summary quotes loss descriptions
+		// that contain "error"; it is a configuration report, not an incident.
+		{"loss profile startup summary quiet", "2026/12/22 19:35:50 transcode: POST /v1/messages: loss policy approves: tool_result_error_status: the tool result error status cannot be reproduced in the target; the permissive encoding is the visible error_status_prefix text", false},
+		{"loss profile summary without prefix still toasts", "tool_result_error_status: the tool result error status cannot be reproduced", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

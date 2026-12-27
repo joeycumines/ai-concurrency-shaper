@@ -269,7 +269,9 @@ func (c *responsesToAnthropicConverter) convertFrame(
 		}
 	}
 
+	c.state.pairedItemIDs = frame.PairedItemIDs
 	anthropicEvents, err := c.state.Convert(event)
+	c.state.pairedItemIDs = nil
 	if err != nil {
 		return convertedBatch{}, err
 	}

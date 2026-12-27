@@ -100,7 +100,9 @@ func (s *anthropicUpstreamResponsesStreamState) messageStop() ([]ResponsesSSEEve
 	switch s.stopReason {
 	case anthropicmessages.StopReasonEndTurn,
 		anthropicmessages.StopReasonStopSequence,
-		anthropicmessages.StopReasonToolUse:
+		anthropicmessages.StopReasonToolUse,
+		// A compaction turn is a normal completed terminal for the client.
+		anthropicmessages.StopReasonCompaction:
 	case anthropicmessages.StopReasonMaxTokens:
 		incompleteReason = "max_output_tokens"
 	case anthropicmessages.StopReasonRefusal:

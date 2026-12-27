@@ -76,8 +76,18 @@ type Proxy struct {
 	// requests matching a limited route.
 	limitAll bool
 
+	// principalResolver, when non-nil, verifies caller identity before
+	// admission on every POST to this provider's transcoded or native
+	// routes. See applyPrincipalGate.
+	principalResolver transcode.PrincipalResolver
+
 	// transcodeHandlers serves transcoded routes, one per mapping.
 	transcodeHandlers []*transcode.TranscodeHandler
+
+	// nativeAnthropicBetas are the Anthropic-Beta members every natively
+	// served Messages exchange requires, merged after authentication stripped
+	// the client's own header.
+	nativeAnthropicBetas []string
 
 	// nativeRoutes owns the natively served route declarations; the map
 	// below points into this slice.
@@ -186,6 +196,22 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// explicit outcome signal for the TUI/network log.
 		if entry != nil {
 			entry.Aborted = aborted
+			if recPtr != nil && recPtr.transcodeOutcome != nil {
+				// The upstream-side failure fact and its bounded reason,
+				// independent of the delivery state above (an in-band error
+				// frame is delivered but not clean).
+				entry.UpstreamError = recPtr.transcodeOutcome.UpstreamError()
+				entry.ErrorDetail = recPtr.transcodeOutcome.ErrorDetail
+				// Only an upstream status actually observed belongs in the
+				// journal. A local conversion error or a transport failure
+				// carries the rendered gateway status in the outcome for
+				// classification, never as an upstream observation.
+				if outcome := recPtr.transcodeOutcome; outcome.UpstreamAttempted &&
+					!outcome.LocalFailure && !outcome.GatewayStatus && outcome.UpstreamStatus.Set &&
+					outcome.UpstreamStatus.Value != status {
+					entry.UpstreamStatus = outcome.UpstreamStatus.Value
+				}
+			}
 			if recPtr != nil && recPtr.hijacked && recPtr.status == http.StatusSwitchingProtocols {
 				entry.StatusCode = http.StatusSwitchingProtocols
 				entry.ResponseHeaders = recPtr.ResponseWriter.Header().Clone()
@@ -314,6 +340,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var reqBodyReader *journal.CapturingReader
 		reqBodyReader, reqBodyBuf = journal.TeeReadCloser(r.Body, captureMax)
 		r.Body = reqBodyReader
+	}
+
+	// The principal gate runs before any admission work (breaker peek,
+	// queue-depth bound, body reading, queue comments, slot acquisition), so
+	// a refusal consumes no queue or breaker state.
+	var principalOK bool
+	if r, principalOK = p.applyPrincipalGate(rec, r, entry); !principalOK {
+		// The refusal is a complete exchange: record its observed status in
+		// the journal and counters like any other response. It never reached
+		// the breaker or the queue, so no admission result exists to classify.
+		finalize(false)
+		return
 	}
 
 	// Dispatch to the admission paths. Transcoded routes are dispatched

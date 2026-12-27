@@ -246,7 +246,9 @@ func (c *responsesToGeminiConverter) convertFrame(frame SSEEvent) (convertedBatc
 			return convertedBatch{}, upstreamWireError(UpstreamResponses, http.StatusOK, err)
 		}
 	}
+	c.state.pairedItemIDs = frame.PairedItemIDs
 	chunks, err := c.state.Convert(event)
+	c.state.pairedItemIDs = nil
 	if err != nil {
 		return convertedBatch{}, err
 	}

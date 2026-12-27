@@ -62,6 +62,50 @@ func TestLegacyFunctionCallStreamAccumulation(t *testing.T) {
 	}
 }
 
+// A legacy function_call stream that mixes an identity-less chunk with an
+// identified one keeps ONE stable synthesized tool-call id: the id is
+// normalized once from the first stream identity that exists, never from
+// whichever chunk happens to carry one, so it cannot flip mid-call.
+func TestLegacyFunctionCallIdentityStableAcrossMissingChunkIdentity(t *testing.T) {
+	identityless := `{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"function_call":{"name":"f","arguments":""}},"finish_reason":null}]}`
+	identified := `{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"function_call":{"arguments":"{\"x\":1}"}},"finish_reason":null}]}`
+	for _, tc := range []struct {
+		name  string
+		first string
+		want  string
+	}{
+		{"identityless first", identityless, "resp_1:legacy-function-call-0"},
+		{"identified first", identified, "chatcmpl-1:legacy-function-call-0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newChatResponsesStreamState(
+				testStreamContext(), StrictLossPolicy(), ChatCapabilities{},
+				"resp_1", "m", 1, nil,
+			)
+			second := identified
+			if tc.first == identified {
+				second = identityless
+			}
+			for i, f := range []string{tc.first, second} {
+				chunk, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(f)})
+				if err != nil {
+					t.Fatalf("frame %d rejected: %v", i, err)
+				}
+				if _, err := state.Convert(chunk); err != nil {
+					t.Fatalf("frame %d convert: %v", i, err)
+				}
+			}
+			pending := state.pendingCalls[0]
+			if pending == nil {
+				t.Fatal("no pending tool call after two fragments")
+			}
+			if pending.callID != tc.want {
+				t.Fatalf("call id = %q, want the stable %q", pending.callID, tc.want)
+			}
+		})
+	}
+}
+
 // The same legacy stream through the Chat->Anthropic composition emits one
 // tool_use block with the full input, never an error terminal.
 func TestLegacyFunctionCallToAnthropicStream(t *testing.T) {
@@ -273,8 +317,11 @@ func TestLegacyFunctionCallEmptyStringTerminalStream(t *testing.T) {
 
 // The optional usage-only tail chunk (stream_options.include_usage) is a
 // pure accounting frame; some gateways (observed on the verboo glm stream)
-// omit the envelope identity on it. The tail decodes without id, model, or
-// created, while a content-bearing chunk missing its identity still rejects.
+// omit the envelope identity on it. Identity is envelope metadata, so it is
+// optional on every chunk: the tail decodes without id, model or created, and
+// a choice-bearing chunk with no identity decodes too (the stream state pins
+// it lazily and records one Note, see TestChatStreamAbsorbsMissingIdentity).
+// A frame with no object, no choices and no usage is still not a chunk.
 func TestUsageOnlyTailIdentityOptionalDecode(t *testing.T) {
 	chunk, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(`{"choices":[],"object":"chat.completion.chunk","usage":{"completion_tokens":124,"prompt_tokens":26,"total_tokens":209}}`)})
 	if err != nil {
@@ -284,15 +331,14 @@ func TestUsageOnlyTailIdentityOptionalDecode(t *testing.T) {
 		t.Fatalf("tail usage lost: %+v", chunk.Usage)
 	}
 
-	for _, body := range []string{
-		// content-bearing chunk (one choice) with no id still rejects
-		`{"object":"chat.completion.chunk","model":"m","created":1,"choices":[{"index":0,"delta":{"content":"x"}}]}`,
-		// a frame with neither usage nor identity is not a tail and still rejects
-		`{"object":"chat.completion.chunk","model":"m","created":1,"choices":[]}`,
-	} {
-		if _, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(body)}); err == nil {
-			t.Fatalf("non-tail fragment accepted: %s", body)
-		}
+	// The captured electronhub leading frame: one empty choice, no identity.
+	if _, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(`{"choices":[{"index":0,"delta":{"content":""}}]}`)}); err != nil {
+		t.Fatalf("identity-less choice chunk rejected: %v", err)
+	}
+
+	// No discriminator at all: not a chunk.
+	if _, err := chatStreamChunkFromSSE(SSEEvent{Data: []byte(`{"model":"m","created":1,"choices":[]}`)}); err == nil {
+		t.Fatal("frame without object, choices or usage accepted as a chunk")
 	}
 }
 

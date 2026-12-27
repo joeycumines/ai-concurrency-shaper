@@ -103,8 +103,40 @@ func TestNativeTruncateEnumsFlagStampsMergedPolicy(t *testing.T) {
 }
 
 type proxyNativeRouteView struct {
-	TruncateEnums bool
-	Allows        bool
+	TruncateEnums         bool
+	NormalizeAgentContext bool
+	Allows                bool
+}
+
+// TestNativeNormalizeAgentContextFlagStampsRoutes proves the provider flag
+// resolves onto every native route, off by default so byte-identical native
+// serving remains the starting point.
+func TestNativeNormalizeAgentContextFlagStampsRoutes(t *testing.T) {
+	base := []string{
+		"-upstream", "https://api.example.com",
+		"-model-table", "r@example=resp-wire;via=responses",
+		"-native-route", "responses@/v1/responses",
+	}
+	withFlag := func(extra ...string) proxyNativeRouteView {
+		cfg := resolveModelTableArgs(t, append(append([]string{}, base...), extra...)...)
+		routes := cfg.Providers[0].NativeRoutes()
+		if len(routes) != 1 {
+			t.Fatalf("native routes = %d, want 1", len(routes))
+		}
+		return proxyNativeRouteView{
+			TruncateEnums:         routes[0].TruncateEnums,
+			NormalizeAgentContext: routes[0].NormalizeAgentContext,
+			Allows:                routes[0].LossPolicy.Allows(transcode.FeatureToolSchemaEnumSize),
+		}
+	}
+	if got := withFlag(); got.NormalizeAgentContext {
+		t.Fatal("NormalizeAgentContext on by default, want off (byte-identical native serving)")
+	}
+	if got := withFlag("-native-normalize-agent-context=true"); !got.NormalizeAgentContext {
+		t.Fatal("NormalizeAgentContext off with -native-normalize-agent-context=true, want on")
+	} else if got.TruncateEnums {
+		t.Fatal("NormalizeAgentContext enabled TruncateEnums, want unrelated flag untouched")
+	}
 }
 
 // TestResolveTranscode_NativeRoutes proves native declarations resolve with

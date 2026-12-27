@@ -36,8 +36,14 @@ func (s *anthropicResponsesStreamState) outputItemAdded(
 	switch item := event.Item.(type) {
 	case *ResponsesOutputMessage:
 		// Message items open their content blocks via content_part.added.
-		// The output-message phase has no Messages representation: it
-		// enters the loss decision.
+		// The output-message phase has no Messages representation: it enters
+		// the loss decision - unless the exchange seals reasoning, in which
+		// case the phase crosses in its own sealed carrier at output_item.done
+		// and recording a loss here would be false (and would refuse a
+		// carriageable exchange under '!output_phase').
+		if s.ctx.sealsReasoning() {
+			return nil, nil
+		}
 		if err := s.losePhaseOnce(item); err != nil {
 			return nil, err
 		}
@@ -52,6 +58,11 @@ func (s *anthropicResponsesStreamState) outputItemAdded(
 		if !s.capabilities.ProviderReasoningThinking && !s.ctx.sealsReasoning() {
 			return nil, s.loseReasoningOnce()
 		}
+		return nil, nil
+
+	case *ResponsesCompactionOutputItem:
+		// A compaction item carries nothing until it is done: the seal happens
+		// at output_item.done.
 		return nil, nil
 
 	case *ResponsesFunctionCallOutputItem:
@@ -305,11 +316,38 @@ func (s *anthropicResponsesStreamState) outputItemDone(
 				"output item done message content count does not match the observed parts",
 			))
 		}
+		// The per-message phase crosses in its own sealed carrier, anchored by
+		// message ordinal, exactly like the batch path.
+		ordinal := s.messageOrdinal
+		s.messageOrdinal++
+		if item.Phase != "" {
+			artifact, err := json.Marshal(map[string]any{"ordinal": ordinal, "phase": item.Phase})
+			if err != nil {
+				return nil, err
+			}
+			if token, ok := s.ctx.sealReasoning(reasoningResponsesMessagePhase, artifact); ok {
+				// The phase crossed: the terminal envelope repeats the
+				// message and must not charge it as lost.
+				s.phaseGated[item.ID] = struct{}{}
+				s.doneItems[item.ID] = struct{}{}
+				return s.sealedThinkingBlock(token)
+			}
+			// A keyless exchange already gated the phase when the item was
+			// added; only a sealing failure with a codec present is a new loss.
+			if s.ctx.sealsReasoning() {
+				if err := s.losePhaseOnce(item); err != nil {
+					return nil, err
+				}
+			}
+		}
 		s.doneItems[item.ID] = struct{}{}
 		return nil, nil
 	case *ResponsesReasoningOutputItem:
 		s.doneItems[item.ID] = struct{}{}
 		return s.reasoningItemDone(item)
+	case *ResponsesCompactionOutputItem:
+		s.doneItems[item.ID] = struct{}{}
+		return s.compactionItemDone(item)
 	}
 
 	call, ok := event.Item.(*ResponsesFunctionCallOutputItem)

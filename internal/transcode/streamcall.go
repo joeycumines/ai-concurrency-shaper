@@ -3,8 +3,9 @@ package transcode
 // A stream converter call is all-or-nothing. A call that fails leaves no
 // observable effect: the report it recorded into is rolled back, so no note
 // describes an encoding that was never delivered. The one external write, a
-// thought signature for the signature store, is queued during the call and
-// written by commitCall only after the whole call succeeds. The sequence of a
+// thought signature for the signature store, is queued during the call, moved to
+// the exchange by commitCall only after the whole call succeeds, and written as
+// the stream's terminal is released (commitPendingSignatures). The sequence of a
 // Responses error event is the count of frames actually delivered (see
 // deliveryGate), so terminal events that were numbered but held, and never
 // delivered, leave no gap.
@@ -22,10 +23,48 @@ type streamCallMark struct {
 }
 
 // pendingSignature is a thought signature a call accepted for the signature
-// store.
+// store, with the identity it is stored under.
 type pendingSignature struct {
-	callID    string
+	key       GeminiSignatureKey
 	signature string
+}
+
+// commitPendingSignatures writes the thought signatures the stream accepted. It
+// runs once every conversion succeeded and before the terminal frame reaches the
+// client, whose next request may arrive as soon as it reads that frame.
+// settlePendingSignatures decides whether they stay.
+func commitPendingSignatures(context *ExchangeContext) {
+	if context.GeminiSignatures == nil {
+		return
+	}
+	for _, pending := range context.pendingSignatures {
+		context.GeminiSignatures.Put(pending.key, pending.signature)
+	}
+	context.committedSignatures = append(context.committedSignatures, context.pendingSignatures...)
+	context.pendingSignatures = nil
+}
+
+// settlePendingSignatures ends the signature transaction of a classified
+// stream. One that did not succeed withdraws what it committed and drops the
+// rest.
+func settlePendingSignatures(context *ExchangeContext, success bool) {
+	if context.GeminiSignatures == nil {
+		return
+	}
+	if success {
+		commitPendingSignatures(context)
+	}
+	if len(context.committedSignatures)+len(context.pendingSignatures) > 0 {
+		outcome := "ok"
+		if !success {
+			outcome = "rollback"
+			for _, committed := range context.committedSignatures {
+				context.GeminiSignatures.withdraw(committed.key, committed.signature)
+			}
+		}
+		context.GeminiSignatures.report("commit", outcome)
+	}
+	context.pendingSignatures, context.committedSignatures = nil, nil
 }
 
 // beginCall marks the chat state before one converter call.
@@ -61,10 +100,13 @@ func (s *geminiResponsesStreamState) rollbackCall(m streamCallMark) {
 	s.pendingSignatures = nil
 }
 
-// commitCall writes the signatures the successful call queued to the store.
+// commitCall moves the signatures the successful call queued onto the
+// exchange; they are written when the terminal is released and withdrawn unless
+// the whole stream succeeds (see settlePendingSignatures), so a truncated or
+// aborted stream never retains a signature the client did not receive.
 func (s *geminiResponsesStreamState) commitCall() {
-	for _, pending := range s.pendingSignatures {
-		s.ctx.GeminiSignatures.Put(s.ctx.GeminiSignatureScope, pending.callID, pending.signature)
+	if s.ctx != nil {
+		s.ctx.pendingSignatures = append(s.ctx.pendingSignatures, s.pendingSignatures...)
 	}
 	s.pendingSignatures = nil
 }

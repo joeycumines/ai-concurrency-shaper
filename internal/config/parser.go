@@ -92,7 +92,7 @@ func Parse(args []string) (*Config, error) {
 		if err := fs.Parse(serverSec.lex); err != nil {
 			return nil, err
 		}
-		recordExplicitFlags(fs, p0)
+		recordExplicitFlags(fs, p0, false)
 		// A suite-only legacy invocation has no implicit provider. If any
 		// provider option was supplied, keep the implicit provider so normal
 		// semantic validation still reports -upstream is required instead of
@@ -119,7 +119,8 @@ func Parse(args []string) (*Config, error) {
 	// Mixed mode is forbidden: a provider-scoped flag at server scope when
 	// --provider sections are used.
 	for _, lex := range serverSec.lex {
-		if flagMetadata()[flagTokenName(lex)].scope == scopeProvider {
+		m := flagMetadata()[flagTokenName(lex)]
+		if m.scope == scopeProvider && !m.dual {
 			return nil, fmt.Errorf("%w: provider options are not allowed at server scope when --provider sections are used", ErrUsage)
 		}
 	}
@@ -147,7 +148,7 @@ func Parse(args []string) (*Config, error) {
 				if !ok {
 					continue
 				}
-				if m.scope == scopeServer && !m.isHelp {
+				if m.scope == scopeServer && !m.dual && !m.isHelp {
 					return nil, fmt.Errorf("%w: server options are not allowed in provider sections: %q", ErrUsage, "-"+flagTokenName(tok))
 				}
 				if !strings.Contains(tok, "=") && !m.isBool {
@@ -160,7 +161,7 @@ func Parse(args []string) (*Config, error) {
 			if err := ps.Parse(s.lex); err != nil {
 				return nil, fmt.Errorf("provider section %d: %w", len(cfg.Providers)+1, err)
 			}
-			recordExplicitFlags(ps, p)
+			recordExplicitFlags(ps, p, true)
 			if p.Name == "" {
 				p.Name = s.name
 			}
@@ -178,9 +179,13 @@ func Parse(args []string) (*Config, error) {
 // their parsed values) onto the provider, so resolution can distinguish an
 // explicit choice from an untouched default. Server-scoped flags bound into
 // the same legacy FlagSet are filtered out by scope.
-func recordExplicitFlags(fs *flag.FlagSet, p *Provider) {
+func recordExplicitFlags(fs *flag.FlagSet, p *Provider, sectioned bool) {
 	fs.Visit(func(f *flag.Flag) {
-		if flagMetadata()[f.Name].scope != scopeProvider {
+		meta := flagMetadata()[f.Name]
+		// A dual flag registered at server scope is still owned by this
+		// section's FlagSet, so its explicit value must be recorded to
+		// override the server scope instead of inheriting it.
+		if meta.scope != scopeProvider && !(sectioned && meta.dual) {
 			return
 		}
 		if p.explicitFlags == nil {

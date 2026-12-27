@@ -76,7 +76,7 @@ func WriteCommittedStreamError(
 	w.WriteHeader(apiErr.Status)
 	var payload []byte
 	var err error
-	switch client {
+	switch clientErrorDialect(client) {
 	case ClientMessages:
 		payload, err = json.Marshal(AnthropicStreamEvent{
 			Type: AnthropicStreamEventTypeError,
@@ -211,6 +211,7 @@ func (h *TranscodeHandler) writeUpstreamHTTPError(
 	}
 	client := ClientProtocol(h.cfg.Mapping.ClientProtocol)
 	apiErr.Message = h.boundErrorMessage(apiErr.Message)
+	outcome.ErrorDetail = apiErr.Message
 	if err := h.writeDialectOrCommittedStreamError(r, w, client, apiErr); err != nil {
 		// A failed downstream write is a fact about the exchange, not a
 		// log line: the translated error was never delivered. The recorded
@@ -252,6 +253,7 @@ func (h *TranscodeHandler) writeUpstreamBodyError(
 		UpstreamStatus:    Optional[int]{Value: apiErr.Status, Set: true},
 		Provenance:        ProvenanceUpstreamBodyError,
 		UpstreamFailure:   true,
+		ErrorDetail:       apiErr.Message,
 		// The upstream's Retry-After is a header fact that survives the
 		// failed body transfer: the rate-signalled hold must be recorded
 		// even when the error body could not be read, anchored at header
@@ -275,10 +277,20 @@ func (h *TranscodeHandler) writeUpstreamBodyError(
 	h.recordOutcome(r, outcome)
 }
 
+// semanticFailureIsUpstream classifies a failure the upstream reported inside a
+// 2xx response. A payload that names no error status is always an upstream
+// failure; one that names it classifies like the same HTTP status, so a request
+// the upstream refused (400) never counts against its health.
+func semanticFailureIsUpstream(status int) bool {
+	return status < http.StatusBadRequest ||
+		status == http.StatusTooManyRequests ||
+		status >= http.StatusInternalServerError
+}
+
 // writeUpstreamSemanticFailure renders a client-dialect error for a typed
 // upstream semantic failure (a 2xx envelope whose payload reports failure)
-// and records the outcome with the upstream's HTTP status and
-// UpstreamFailure=true, matching the streamed response.failed classification
+// and records the outcome with the upstream's status (the in-band one when the
+// payload names it), matching the streamed classification.
 // A failed downstream write changes the provenance
 // exactly like the other error writers.
 func (h *TranscodeHandler) writeUpstreamSemanticFailure(
@@ -294,7 +306,8 @@ func (h *TranscodeHandler) writeUpstreamSemanticFailure(
 		UpstreamAttempted: true,
 		UpstreamStatus:    Optional[int]{Value: upstreamStatus, Set: true},
 		Provenance:        ProvenanceUpstreamHTTP,
-		UpstreamFailure:   true,
+		UpstreamFailure:   semanticFailureIsUpstream(upstreamStatus),
+		ErrorDetail:       apiErr.Message,
 	}
 	if writeErr != nil {
 		if r.Context().Err() != nil {
@@ -355,11 +368,13 @@ func (h *TranscodeHandler) writeDialectHTTPError(
 		// conversion errors are.
 		UpstreamAttempted: provenance != ProvenanceLocalRequestConversionError,
 		UpstreamStatus:    Optional[int]{Value: apiErr.Status, Set: true},
+		GatewayStatus:     true,
 		Provenance:        provenance,
 		UpstreamFailure:   upstreamFailure,
 		LocalFailure: provenance == ProvenanceLocalRequestConversionError ||
 			provenance == ProvenanceLocalResponseConversionError ||
 			provenance == ProvenanceLocalStreamValidationError,
+		ErrorDetail: apiErr.Message,
 	}
 	if writeErr != nil {
 		// The translated error was never delivered: the exchange did not

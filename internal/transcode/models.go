@@ -28,6 +28,11 @@ type ModelMapping struct {
 	// "medium", "high", or "" when unset). Empty means no tier override.
 	ReasoningTier string
 
+	// ReasoningGroup names the target-compatibility group this model shares
+	// with others known to run on the same backend (";reasoning_group=" in
+	// the model table). Empty means the exact protocol and model.
+	ReasoningGroup string
+
 	// MaxOutput is the model's output token ceiling when the model table
 	// declares one, nil when it does not. The Anthropic Messages upstream
 	// requires max_tokens, so a Gemini request that omits maxOutputTokens takes

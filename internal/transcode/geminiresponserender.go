@@ -19,6 +19,8 @@ type geminiCandidate struct {
 	Content      geminiContent `json:"content"`
 	FinishReason string        `json:"finishReason,omitempty"`
 	Index        int           `json:"index"`
+	// ContinuationToken is opaque upstream state forwarded to this client.
+	ContinuationToken *string `json:"continuationToken,omitempty"`
 }
 
 type geminiContent struct {
@@ -91,12 +93,17 @@ func RenderGeminiResponse(
 		return nil, report, err
 	}
 
+	candidate := geminiCandidate{
+		Content:      geminiContent{Role: "model", Parts: parts},
+		FinishReason: finishReason,
+		Index:        0,
+	}
+	if response.ContinuationToken != "" {
+		token := response.ContinuationToken
+		candidate.ContinuationToken = &token
+	}
 	out := geminiResponse{
-		Candidates: []geminiCandidate{{
-			Content:      geminiContent{Role: "model", Parts: parts},
-			FinishReason: finishReason,
-			Index:        0,
-		}},
+		Candidates:    []geminiCandidate{candidate},
 		UsageMetadata: usage,
 		ModelVersion:  requestedClientModelAlias(response, context),
 		ResponseID:    context.IDs.New("resp_"),
@@ -116,20 +123,10 @@ func geminiResponseParts(
 	report *ConversionReport,
 ) ([]geminiPart, string, error) {
 	var parts []geminiPart
-	phaseRecorded := false
 	reasoningRecorded := false
 	for _, item := range response.Items {
 		switch value := item.(type) {
 		case *CanonicalMessageItem:
-			if value.Phase.Set && !phaseRecorded {
-				phaseRecorded = true
-				if err := report.Lose(
-					context.lossPolicy(), FeatureOutputPhase, "output[].phase",
-					"the output message phase cannot be reproduced in a Gemini response",
-				); err != nil {
-					return nil, "", err
-				}
-			}
 			for _, part := range value.Parts {
 				rendered, err := geminiOutputPart(part, context, report)
 				if err != nil {
@@ -162,7 +159,7 @@ func geminiResponseParts(
 				}
 				parts = append(parts, rendered...)
 			}
-			if token, ok := context.reasoningItemToken(reasoning); ok {
+			if token, ok := context.reasoningItemToken(reasoning, value.PairedItemIDs); ok {
 				parts = append(parts, geminiEnvelopePart(token))
 				continue
 			}
@@ -181,6 +178,15 @@ func geminiResponseParts(
 		default:
 			return nil, "", fmt.Errorf("response item: unknown canonical item type %T", item)
 		}
+	}
+	if context.deferGeminiCarriers {
+		var carriers geminiCarrierBatch
+		parts = carriers.collect(parts, context)
+		bundle, err := carriers.finish(context, report)
+		if err != nil {
+			return nil, "", err
+		}
+		parts = append(parts, bundle...)
 	}
 	finish, err := geminiFinishReason(response, report)
 	if err != nil {
@@ -271,6 +277,9 @@ func geminiOutputPart(part CanonicalPart, context *ExchangeContext, report *Conv
 // geminiFinishReason maps the stop reason. A refusal finishes with SAFETY,
 // recorded as a note, because that is the closest Gemini reason.
 func geminiFinishReason(response CanonicalResponse, report *ConversionReport) (string, error) {
+	if response.ContinuationToken != "" && geminiContinuationReason(response.IncompleteReason) {
+		return response.IncompleteReason, nil
+	}
 	switch response.Stop.Reason {
 	case CanonicalStopMaxTokens:
 		return "MAX_TOKENS", nil

@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -256,5 +257,48 @@ func TestGeminiSignedThoughtRespectsPartBoundaries(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestResolveGeminiSignaturePlaceholder proves the flag grammar: documented
+// literals, raw:, base64:, and the malformed forms.
+func TestResolveGeminiSignaturePlaceholder(t *testing.T) {
+	for raw, want := range map[string]string{
+		"":                                     skipThoughtSignatureValidator,
+		"skip_thought_signature_validator":     skipThoughtSignatureValidator,
+		"context_engineering_is_the_way_to_go": "context_engineering_is_the_way_to_go",
+		"raw:custom-literal":                   "custom-literal",
+		"base64:" + base64.StdEncoding.EncodeToString([]byte("decoded")): "decoded",
+	} {
+		got, err := ResolveGeminiSignaturePlaceholder(raw)
+		if err != nil || got != want {
+			t.Errorf("resolve(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"raw:", "base64:!!", "bogus"} {
+		if _, err := ResolveGeminiSignaturePlaceholder(raw); err == nil {
+			t.Errorf("resolve(%q) accepted a malformed value", raw)
+		}
+	}
+}
+
+// TestContinuationHandleForwarding proves a token reaches a forwarding sink and
+// is refused when no sink is wired.
+func TestContinuationHandleForwarding(t *testing.T) {
+	handle := &continuationHandle{}
+	var delivered string
+	handle.deliver = func(token string) error {
+		delivered = token
+		return nil
+	}
+	if err := handle.offer("next"); err != nil || delivered != "next" {
+		t.Fatalf("offer = %q, %v; want next", delivered, err)
+	}
+	var nilHandle *continuationHandle
+	if err := nilHandle.offer("x"); err == nil {
+		t.Fatal("a token without a sink was accepted")
+	}
+	if err := (&continuationHandle{}).offer("x"); err == nil {
+		t.Fatal("a token without a deliver function was accepted")
 	}
 }
