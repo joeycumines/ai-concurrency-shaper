@@ -80,8 +80,11 @@ func DecodeMessagesRequest(
 	}
 	// The safeguard classifiers run on the Anthropic server. A transcoded
 	// target cannot run them, and the client context is vendor-owned opaque
-	// data the proxy never interprets, so the request is an explicit loss
-	// rather than a refusal: the field is part of the current client contract.
+	// data the proxy never interprets, so the field is modelled as a
+	// loss-gated feature rather than an unmodeled unknown field. It is
+	// refused by default (in the client's field-path wording so Claude Code
+	// falls back to its local classifier); operators who accept dropping it
+	// approve anthropic_safeguards explicitly.
 	if len(envelope.Safeguards) > 0 {
 		if err := result.Report.Lose(
 			policy,

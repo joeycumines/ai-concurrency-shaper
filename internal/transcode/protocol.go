@@ -173,6 +173,13 @@ type ChatCapabilities struct {
 	// OpenAI-compatible endpoint rejects any request carrying such a bound.
 	Float64Bounds bool
 
+	// SchemaPatterns forwards JSON Schema pattern keywords in tool schemas
+	// byte-exact. On by default, including under strict defaults. Withdrawing
+	// it removes string-valued pattern constraints in positive schema positions
+	// under the tool_schema_pattern loss (for chat providers whose grammar
+	// compilers reject unsupported regex features or large bounded repetitions).
+	SchemaPatterns bool
+
 	// LargeToolEnums forwards tool enums without applying the OpenAI
 	// single-enum size restriction, on the OpenAI-dialect transcoded
 	// targets (Chat and Responses). Enable it for an upstream that
@@ -259,6 +266,9 @@ func enabledSchemaCapabilities(c ChatCapabilities) string {
 	}
 	if c.ExtendedStructuredOutputs {
 		names = append(names, "extended_structured_outputs")
+	}
+	if c.SchemaPatterns {
+		names = append(names, "schema_patterns")
 	}
 	if len(names) == 0 {
 		return ""

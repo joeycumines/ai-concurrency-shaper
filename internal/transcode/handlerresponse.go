@@ -275,6 +275,12 @@ func (h *TranscodeHandler) convertResponseFollowing(
 		h.recordContinuityFromEnvelope(r, context, response, converted)
 	}
 	report.Losses = append(report.Losses, decodeReport.Losses...)
+	report.absorb(context.subscriptionResponseReport)
+	if context.subscriptionMediaTypeNote {
+		if err := report.Note(FeatureMetadata, "response.headers.content-type", "subscription SSE carried a missing or plain-text media type"); err != nil {
+			return nil, ProvenanceLocalResponseConversionError, err
+		}
+	}
 	h.logConversionReport(report, r, "response")
 	return converted, ProvenanceLocalResponseConversionError, nil
 }
@@ -507,6 +513,19 @@ func isAllowedResponseHeader(name string) bool {
 func isEventStream(resp *http.Response) bool {
 	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	return err == nil && isEventStreamMediaType(mediaType)
+}
+
+// ChatGPT subscription Responses always stream, but the service can send
+// the SSE representation without its media type or with text/plain. Restrict
+// this correction to those observed types; the SSE lifecycle validator still
+// rejects malformed or truncated bodies.
+func isSubscriptionEventStream(resp *http.Response) bool {
+	value := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if value == "" {
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(value)
+	return err == nil && mediaType == "text/plain"
 }
 
 // isJSON reports whether the response is JSON: the application/json media

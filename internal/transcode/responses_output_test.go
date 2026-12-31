@@ -129,6 +129,40 @@ func TestResponsesOutputReasoning(t *testing.T) {
 	}
 }
 
+func TestResponsesOutputReasoningOptionalStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		valid        bool
+	}{
+		{"absent", "", true},
+		{"completed", `,"status":"completed"`, true},
+		{"empty", `,"status":""`, false},
+		{"null", `,"status":null`, false},
+		{"unknown", `,"status":"unknown"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"id":"rs_1","type":"reasoning","summary":[]` + tc.status + `}`
+			item, err := openairesponses.DecodeOutputItem([]byte(raw))
+			if (err == nil) != tc.valid {
+				t.Fatalf("DecodeOutputItem(%s): %v", raw, err)
+			}
+			if tc.name == "absent" && err == nil {
+				encoded, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(encoded, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if _, present := fields["status"]; present {
+					t.Fatalf("absent status was synthesized: %s", encoded)
+				}
+			}
+		})
+	}
+}
+
 func TestResponsesOutputUnsupportedItem(t *testing.T) {
 	_, err := openairesponses.DecodeOutputItem([]byte(`{"type":"web_search_call"}`))
 	if err == nil {

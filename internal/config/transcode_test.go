@@ -736,6 +736,19 @@ func TestBuildTranscodeMappingsAppliesLossPolicy(t *testing.T) {
 	}
 }
 
+func TestSubscriptionMetadataDefaultCanBeDenied(t *testing.T) {
+	feature := transcode.FeatureResponsesMetadata
+	if !mergedLossPolicy(transcode.StrictLossPolicy(), nil, false).Allows(feature) {
+		t.Fatal("subscription metadata loss must be approved by default")
+	}
+	if mergedLossPolicy(transcode.StrictLossPolicy(), map[transcode.Feature]struct{}{feature: {}}, false).Allows(feature) {
+		t.Fatal("explicit denial must withdraw subscription metadata loss")
+	}
+	if mergedLossPolicy(transcode.StrictLossPolicy(), nil, true).Allows(feature) {
+		t.Fatal("strict defaults must not approve subscription metadata loss")
+	}
+}
+
 // TestDefaultLossPolicyApprovesAnthropicToolChanges pins the availability
 // decision for the mid-conversation tool-change blocks, on the same footing as
 // previous_response_id above: they are ordinary claude-cli 2.x agentic traffic

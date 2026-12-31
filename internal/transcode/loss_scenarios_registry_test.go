@@ -21,7 +21,51 @@ func lossScenariosReachable(t *testing.T) []lossScenario {
 		lossScenariosAnthropicToolChanges(t),
 		lossScenariosAnthropicServerToolOutput(t),
 		lossScenariosAnthropicSafeguards(t),
+		lossScenariosToolSchemaPattern(t),
+		lossScenariosSubscriptionMetadata(t),
 	)
+}
+
+func lossScenariosSubscriptionMetadata(t *testing.T) []lossScenario {
+	t.Helper()
+	return []lossScenario{{
+		key: FeatureResponsesMetadata, perm: []Feature{FeatureResponsesMetadata},
+		run: func(policy LossPolicy) (ConversionReport, error) {
+			var report ConversionReport
+			state := &subscriptionFrameState{onMetadata: func() error {
+				return report.Lose(policy, FeatureResponsesMetadata, "response.metadata", "subscription response metadata has no client equivalent")
+			}}
+			_, err := state.process(SSEEvent{Event: "response.metadata", Data: []byte(`{"type":"response.metadata","metadata":{"openai_chatgpt_moderation_metadata":{}}}`)})
+			return report, err
+		},
+	}}
+}
+
+// lossScenariosToolSchemaPattern covers removing tool-schema pattern keywords
+// when schema_patterns is withdrawn on a Chat target: refused without the
+// permission and dropped observably with it.
+func lossScenariosToolSchemaPattern(t *testing.T) []lossScenario {
+	t.Helper()
+	return []lossScenario{
+		{
+			key:  FeatureToolSchemaPattern,
+			perm: []Feature{FeatureToolSchemaPattern},
+			run: func(policy LossPolicy) (ConversionReport, error) {
+				req := CanonicalRequest{
+					ClientModel: "m",
+					Turns:       []CanonicalTurn{{Role: CanonicalUser, Parts: []CanonicalPart{CanonicalText{Text: "hi"}}}},
+					Tools: []CanonicalTool{{
+						Name:       "ArtifactData",
+						JSONSchema: []byte(`{"type":"object","properties":{"collection":{"type":"string","pattern":"^(?!\\.\\.?)[a-z]+$"}}}`),
+					}},
+				}
+				ctx := testExchangeContext()
+				ctx.LossPolicy = policy
+				_, report, err := RenderChatRequest(req, ctx, ChatCapabilities{Float64Bounds: true})
+				return report, err
+			},
+		},
+	}
 }
 
 // lossScenariosAnthropicToolChanges covers the mid-conversation tool-change

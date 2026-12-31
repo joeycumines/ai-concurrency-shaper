@@ -431,6 +431,7 @@ func RenderChatRequest(
 	// presence.
 	boundsNoted := false
 	enumNoted := false
+	patternNoted := false
 	for _, tool := range request.Tools {
 		parameters := tool.JSONSchema
 		if !capabilities.Float64Bounds {
@@ -458,6 +459,11 @@ func RenderChatRequest(
 		// policy names the denial before any narrowing proof runs, so an
 		// unsafe schema cannot mask the operator's configured verdict.
 		if rewritten, changed, err := truncateToolSchemaEnum(parameters, capabilities.LargeToolEnums, context.lossPolicy(), &report, "tools[].function.parameters.enum", &enumNoted); err != nil {
+			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
+		} else if changed {
+			parameters = rewritten
+		}
+		if rewritten, changed, err := stripToolSchemaPatterns(parameters, capabilities.SchemaPatterns, context.lossPolicy(), &report, "tools[].function.parameters.pattern", &patternNoted); err != nil {
 			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
 		} else if changed {
 			parameters = rewritten

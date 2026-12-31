@@ -4,6 +4,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+### Added
+
+- The `schema_patterns` chat capability (on by default, including under strict defaults) forwards JSON Schema `pattern` constraints in tool schemas byte-exact. Withdraw it with `-transcode-chat-capability '!schema_patterns'` for a chat upstream whose grammar compiler rejects unsupported regex features (such as lookaheads or backreferences) or large bounded repetitions: string-valued `pattern` keywords in positive schema positions are then removed byte-exact — literal data and properties named `pattern` stay untouched, and patterns in negative or uncertain schema positions are refused rather than silently inverted. Because removing `pattern` widens the schema, withdrawing the capability also requires approving the new `tool_schema_pattern` loss key (`-transcode-allow-loss tool_schema_pattern`, not approved by default).
+- ChatGPT subscription Responses exchanges observe in-band `response.metadata` frames: the metadata has no client equivalent and is dropped under the new `responses_metadata` loss key (approved by default; deny with `-transcode-allow-loss '!responses_metadata'`), and a successful subscription SSE response that arrives without its media type or as `text/plain` is still decoded as SSE (with a per-exchange note) instead of being rejected on the media type alone. `response.*` sequence numbers are now validated as strictly increasing.
+
 ## [0.12.0] - 2026-12-27
 
 ### Added

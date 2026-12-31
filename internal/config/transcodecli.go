@@ -373,6 +373,7 @@ var chatCapabilityNames = []struct {
 }{
 	{"metadata", func(c *transcode.ChatCapabilities) *bool { return &c.Metadata }},
 	{"float64_bounds", func(c *transcode.ChatCapabilities) *bool { return &c.Float64Bounds }},
+	{"schema_patterns", func(c *transcode.ChatCapabilities) *bool { return &c.SchemaPatterns }},
 	{"large_tool_enums", func(c *transcode.ChatCapabilities) *bool { return &c.LargeToolEnums }},
 	{"extended_structured_outputs", func(c *transcode.ChatCapabilities) *bool { return &c.ExtendedStructuredOutputs }},
 	{"developer_role", func(c *transcode.ChatCapabilities) *bool { return &c.DeveloperRole }},
@@ -534,6 +535,7 @@ func parseClientQuery(
 var defaultTranscodeChatCapabilities = transcode.ChatCapabilities{
 	Metadata:                  true,
 	Float64Bounds:             true,
+	SchemaPatterns:            true,
 	DeveloperRole:             false,
 	ImageInput:                true,
 	ToolResultImages:          true,
@@ -610,6 +612,7 @@ var defaultTranscodeLosses = map[transcode.Feature]struct{}{
 	transcode.FeatureGeminiThoughtSignaturePlaceholder: {},
 	transcode.FeatureNamespaceReplayUndeclared:         {},
 	transcode.FeatureGeminiSafetyMetadata:              {},
+	transcode.FeatureResponsesMetadata:                 {},
 	transcode.FeatureGeminiGroundingMetadata:           {},
 	transcode.FeatureGeminiUsageBreakdown:              {},
 	transcode.FeatureGeminiResponseThoughtSignature:    {},
@@ -656,9 +659,10 @@ func mergedChatCapabilities(
 	}
 	// Metadata forwarding and byte-exact tool schemas predate these
 	// capabilities and are not fidelity knobs, so strict defaults keep them:
-	// only an explicit !metadata or !float64_bounds withdraws them.
+	// only an explicit !metadata, !float64_bounds, or !schema_patterns withdraws them.
 	out.Metadata = true
 	out.Float64Bounds = true
+	out.SchemaPatterns = true
 	for _, entry := range chatCapabilityNames {
 		field := entry.field(&out)
 		explicit := *entry.field(&capabilities)

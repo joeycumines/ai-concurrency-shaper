@@ -7,6 +7,42 @@ import (
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
 
+// responseTool decodes request echoes using the upstream's extensible
+// envelope contract without weakening the strict client request Tool.
+type responseTool struct{ Tool }
+
+func (t *responseTool) UnmarshalJSON(data []byte) error {
+	var identity struct {
+		Type string `json:"type"`
+	}
+	if err := wire.DecodeTolerant(data, &identity); err != nil {
+		return err
+	}
+	if identity.Type != "function" && identity.Type != "namespace" {
+		return t.Tool.UnmarshalJSON(data)
+	}
+	var value struct {
+		Type        string           `json:"type"`
+		Name        string           `json:"name,omitempty"`
+		Description string           `json:"description,omitempty"`
+		Parameters  json.RawMessage  `json:"parameters,omitempty"`
+		Strict      wire.Field[bool] `json:"strict"`
+		Tools       []responseTool   `json:"tools,omitempty"`
+	}
+	if err := wire.DecodeTolerant(data, &value); err != nil {
+		return err
+	}
+	tool := Tool{Type: value.Type, Name: value.Name, Description: value.Description, Parameters: value.Parameters, Strict: value.Strict}
+	for _, nested := range value.Tools {
+		tool.Tools = append(tool.Tools, nested.Tool)
+	}
+	if err := tool.Validate(); err != nil {
+		return err
+	}
+	t.Tool = tool
+	return nil
+}
+
 // Response is the strict response object embedded in response.created,
 // response.in_progress, and the terminal events, and used as the
 // non-streaming Responses response body. Every official field is modeled;
@@ -135,7 +171,7 @@ func (r *Response) UnmarshalJSON(data []byte) error {
 		Temperature        *float64           `json:"temperature"`
 		Text               *Text              `json:"text"`
 		ToolChoice         *ToolChoice        `json:"tool_choice"`
-		Tools              []Tool             `json:"tools"`
+		Tools              []responseTool     `json:"tools"`
 		TopP               *float64           `json:"top_p"`
 		TopLogprobs        *int64             `json:"top_logprobs"`
 		Truncation         *string            `json:"truncation"`
@@ -164,6 +200,10 @@ func (r *Response) UnmarshalJSON(data []byte) error {
 		}
 	}
 
+	tools := make([]Tool, len(shadow.Tools))
+	for i, tool := range shadow.Tools {
+		tools[i] = tool.Tool
+	}
 	*r = Response{
 		ID:                 shadow.ID,
 		Object:             shadow.Object,
@@ -187,7 +227,7 @@ func (r *Response) UnmarshalJSON(data []byte) error {
 		Temperature:        shadow.Temperature,
 		Text:               shadow.Text,
 		ToolChoice:         shadow.ToolChoice,
-		Tools:              shadow.Tools,
+		Tools:              tools,
 		TopP:               shadow.TopP,
 		TopLogprobs:        shadow.TopLogprobs,
 		Truncation:         shadow.Truncation,

@@ -300,6 +300,7 @@ func TestStartupLossProfileSummary(t *testing.T) {
 	m3.ModelMap = ModelMap{AllowIdentity: true}
 	m3.ChatCapabilities.LargeToolEnums = true
 	m3.ChatCapabilities.ExtendedStructuredOutputs = true
+	m3.ChatCapabilities.SchemaPatterns = true
 	_ = NewTranscodeHandler(
 		HandlerConfig{
 			Mapping:  m3,
@@ -313,7 +314,7 @@ func TestStartupLossProfileSummary(t *testing.T) {
 		nil,
 	)
 	out3 := buf.String()
-	if !strings.Contains(out3, "[capabilities: large_tool_enums, extended_structured_outputs]") {
+	if !strings.Contains(out3, "[capabilities: large_tool_enums, extended_structured_outputs, schema_patterns]") {
 		t.Fatalf("startup summary missing capability naming: %q", out3)
 	}
 }

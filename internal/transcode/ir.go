@@ -397,10 +397,12 @@ type ExchangeContext struct {
 	// that client and is never serialized or logged.
 	inboundCredential Credential
 	// Subscription credential is pinned before resolving or opening replay state.
-	subscriptionCredential    auth.ChatGPTCredential
-	subscriptionClientSession string
-	subscriptionSession       string
-	subscriptionTurn          string
+	subscriptionCredential     auth.ChatGPTCredential
+	subscriptionMediaTypeNote  bool
+	subscriptionResponseReport ConversionReport
+	subscriptionClientSession  string
+	subscriptionSession        string
+	subscriptionTurn           string
 	// envelopeObserver, when set, receives one event per reasoning-envelope
 	// operation (seal/open, ok/miss/reject) for metrics.
 	envelopeObserver EnvelopeObserver

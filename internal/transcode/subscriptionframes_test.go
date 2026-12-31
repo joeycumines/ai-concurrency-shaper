@@ -6,6 +6,33 @@ import (
 	"testing"
 )
 
+func TestSubscriptionMetadataRejectsMalformedAndOutOfOrderEvents(t *testing.T) {
+	for _, event := range []SSEEvent{
+		{Event: "response.metadata", Data: []byte(`{"type":"response.metadata","metadata":{"x":1,"x":2}}`)},
+		{Event: "response.metadata", Data: []byte(`{"type":"response.metadata","sequence_number":"bad","metadata":{}}`)},
+		{Event: "response.metadata", Data: []byte(`{"type":"response.metadata","sequence_number":null,"metadata":{}}`)},
+		{Event: "response.metadata", Data: []byte(`{"type":"response.metadata","metadata":"bad"}`)},
+		{Event: "response.metadata", Data: []byte(`{"type":"response.other","metadata":{}}`)},
+	} {
+		state := &subscriptionFrameState{onMetadata: func() error { return nil }}
+		if _, err := state.process(event); err == nil {
+			t.Errorf("malformed event accepted: %s", event.Data)
+		}
+	}
+	state := &subscriptionFrameState{onMetadata: func() error { return nil }}
+	for _, raw := range []string{
+		`{"type":"response.created","sequence_number":0}`,
+		`{"type":"response.metadata","sequence_number":1,"metadata":{}}`,
+	} {
+		if _, err := state.process(SSEEvent{Data: []byte(raw)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := state.process(SSEEvent{Data: []byte(`{"type":"response.completed","sequence_number":1}`)}); err == nil {
+		t.Fatal("an event following metadata reused its sequence number")
+	}
+}
+
 // TestSubscriptionFrameStateObservesRateLimits proves an in-band
 // codex.rate_limits frame is consumed - it is transport telemetry, never a
 // client-visible Responses event - while its payload reaches the observer, and
