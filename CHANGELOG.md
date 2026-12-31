@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+## [0.13.0] - 2027-01-01
+
 ### Added
 
 - The `schema_patterns` chat capability (on by default, including under strict defaults) forwards JSON Schema `pattern` constraints in tool schemas byte-exact. Withdraw it with `-transcode-chat-capability '!schema_patterns'` for a chat upstream whose grammar compiler rejects unsupported regex features (such as lookaheads or backreferences) or large bounded repetitions: string-valued `pattern` keywords in positive schema positions are then removed byte-exact — literal data and properties named `pattern` stay untouched, and patterns in negative or uncertain schema positions are refused rather than silently inverted. Because removing `pattern` widens the schema, withdrawing the capability also requires approving the new `tool_schema_pattern` loss key (`-transcode-allow-loss tool_schema_pattern`, not approved by default).
@@ -346,7 +348,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - The four request renderers now agree on every turn role, not just the assistant role: a marker-signature thinking part is scrubbed from a system or user turn as well as an assistant one, and a thinking part with any other signature is refused centrally instead of being dropped by the first renderer that walked past it.
 
 
-[Unreleased]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/joeycumines/ai-concurrency-shaper/compare/v0.9.3...v0.10.0
