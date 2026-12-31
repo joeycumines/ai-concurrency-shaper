@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -90,6 +91,78 @@ func TestSubscriptionJSONClientUsesUpstreamSSE(t *testing.T) {
 			}
 			if tc.status == http.StatusOK && !strings.Contains(rec.Body.String(), "The weather in Tokyo") {
 				t.Fatalf("missing complete response text: %s", rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestSubscriptionResponsesAcceptSSEWithIncorrectMediaType(t *testing.T) {
+	claims, err := json.Marshal(map[string]any{
+		"sub": "subscription-user", "exp": time.Now().Add(time.Hour).Unix(),
+		"https://api.openai.com/auth": map[string]string{"chatgpt_account_id": "account", "chatgpt_user_id": "user"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := json.Marshal(map[string]any{"auth_mode": "chatgpt", "tokens": map[string]string{
+		"access_token": "e30." + base64.RawURLEncoding.EncodeToString(claims) + ".mock",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "credential.json")
+	if err := os.WriteFile(path, doc, 0600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := auth.NewChatGPTSource(auth.ChatGPTConfig{Profile: auth.ChatGPTCodex, CredentialFile: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := bytes.ReplaceAll(testcorpus.ResponsesStreamSSE(), []byte(`"type":"function","name":"get_weather"`), []byte(`"type":"function","name":"get_weather","output_schema":null`))
+	// The Responses API may omit status on reasoning items, including in
+	// output_item.added, output_item.done, and the terminal response.
+	fixture = bytes.ReplaceAll(fixture, []byte(`"type":"reasoning","status":"in_progress",`), []byte(`"type":"reasoning",`))
+	fixture = bytes.ReplaceAll(fixture, []byte(`"type":"reasoning","status":"completed",`), []byte(`"type":"reasoning",`))
+	fixture = bytes.Replace(fixture, []byte("event: response.completed\n"), []byte("event: response.metadata\ndata: {\"type\":\"response.metadata\",\"metadata\":{\"openai_chatgpt_moderation_metadata\":{\"presentation\":\"inline\"}}}\n\nevent: response.completed\n"), 1)
+	for _, mediaType := range []string{"", "text/plain; charset=utf-8", "text/event-stream"} {
+		for _, streaming := range []bool{false, true} {
+			t.Run(fmt.Sprintf("media=%q/stream=%t", mediaType, streaming), func(t *testing.T) {
+				mapping := messagesMapping(t, UpstreamResponses)
+				mapping.ModelMap = ModelMap{AllowIdentity: true}
+				mapping.Auth = AuthPolicy{Mode: AuthBearer, Secret: source}
+				mapping.LossPolicy = allLossesPolicy()
+				handler := NewTranscodeHandler(HandlerConfig{Mapping: mapping, Upstream: mustParseURL(t, "https://upstream.example")}, func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {mediaType}}, Body: io.NopCloser(bytes.NewReader(fixture))}, nil
+				}, nil)
+				req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(fmt.Sprintf(`{"model":"mock","stream":%t,"max_tokens":100,"messages":[{"role":"user","content":"Weather?"}]}`, streaming)))
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "The weather in Tokyo") {
+					t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+				}
+			})
+		}
+	}
+	for _, streaming := range []bool{false, true} {
+		t.Run(fmt.Sprintf("metadata denied/stream=%t", streaming), func(t *testing.T) {
+			mapping := messagesMapping(t, UpstreamResponses)
+			mapping.ModelMap = ModelMap{AllowIdentity: true}
+			mapping.Auth = AuthPolicy{Mode: AuthBearer, Secret: source}
+			mapping.LossPolicy = allLossesPolicy()
+			delete(mapping.LossPolicy.Allowed, FeatureResponsesMetadata)
+			handler := NewTranscodeHandler(HandlerConfig{Mapping: mapping, Upstream: mustParseURL(t, "https://upstream.example")}, func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(bytes.NewReader(fixture))}, nil
+			}, nil)
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(fmt.Sprintf(`{"model":"mock","stream":%t,"max_tokens":100,"messages":[{"role":"user","content":"Weather?"}]}`, streaming)))
+			ctx, sink := WithOutcomeSink(req.Context())
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req.WithContext(ctx))
+			if !strings.Contains(rec.Body.String(), "responses_metadata") || strings.Contains(rec.Body.String(), "message_stop") {
+				t.Fatalf("policy denial not delivered: status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			outcome, ok := sink.Load()
+			if !ok || outcome.UpstreamFailure || !outcome.LocalFailure {
+				t.Fatalf("policy denial outcome=%+v, recorded=%t", outcome, ok)
 			}
 		})
 	}

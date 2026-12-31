@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/joeycumines/ai-concurrency-shaper/internal/transcode/wire"
 )
@@ -16,13 +17,16 @@ type subscriptionFrameState struct {
 	bytes int
 	// sequence is the highest sequence number observed, so an error frame that
 	// carries none can take the next one.
-	sequence int64
+	sequence             int64
+	lastResponseSequence int64
+	hasResponseSequence  bool
 	// onErrorStatus receives the status an in-band error frame carries.
 	onErrorStatus func(int)
 	// onRateLimits receives each in-band codex.rate_limits telemetry frame the
 	// stream consumes, so vendor quota reaches the metrics on every transport
 	// (the WebSocket generation stream observes the same frames).
 	onRateLimits func([]byte)
+	onMetadata   func() error
 }
 
 func (s *subscriptionFrameState) process(frame SSEEvent) (SSEEvent, error) {
@@ -45,6 +49,13 @@ func (s *subscriptionFrameState) process(frame SSEEvent) (SSEEvent, error) {
 			return frame, err
 		}
 	}
+	if strings.HasPrefix(probe.Type, "response.") && probe.Sequence != nil {
+		if *probe.Sequence < 0 || (s.hasResponseSequence && *probe.Sequence <= s.lastResponseSequence) {
+			return frame, errors.New("subscription response sequence is not strictly increasing")
+		}
+		s.lastResponseSequence = *probe.Sequence
+		s.hasResponseSequence = true
+	}
 	if probe.Sequence != nil && *probe.Sequence > s.sequence {
 		s.sequence = *probe.Sequence
 	}
@@ -60,6 +71,27 @@ func (s *subscriptionFrameState) process(frame SSEEvent) (SSEEvent, error) {
 		}
 		return SSEEvent{}, nil
 	case "codex.response.metadata":
+		return SSEEvent{}, nil
+	case "response.metadata":
+		var metadata struct {
+			Type       string                     `json:"type"`
+			ResponseID string                     `json:"response_id"`
+			Metadata   map[string]json.RawMessage `json:"metadata"`
+			Headers    map[string]json.RawMessage `json:"headers"`
+			Sequence   wire.Field[int64]          `json:"sequence_number"`
+		}
+		if err := wire.DecodeTolerant(frame.Data, &metadata); err != nil {
+			return frame, err
+		}
+		if metadata.Sequence.Null {
+			return frame, errors.New("subscription metadata sequence cannot be null")
+		}
+		if s.onMetadata == nil {
+			return frame, nil
+		}
+		if err := s.onMetadata(); err != nil {
+			return SSEEvent{}, err
+		}
 		return SSEEvent{}, nil
 	case "response.output_item.done":
 		if probe.Index == nil || *probe.Index < 0 || *probe.Index >= 4096 || len(probe.Item) == 0 {

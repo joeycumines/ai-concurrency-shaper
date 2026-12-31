@@ -272,7 +272,7 @@ func (c *FunctionCallOutputResultItem) Validate() error {
 type ReasoningOutputItem struct {
 	ID               string              `json:"id"`
 	Type             string              `json:"type"`
-	Status           ItemStatus          `json:"status"`
+	Status           ItemStatus          `json:"status,omitempty"`
 	Summary          []ReasoningSummary  `json:"summary"`
 	Content          []ReasoningText     `json:"content,omitempty"`
 	EncryptedContent wire.NullOmitString `json:"encrypted_content,omitempty"`
@@ -293,7 +293,7 @@ func (r *ReasoningOutputItem) Validate() error {
 	if r.Type != "reasoning" {
 		return fmt.Errorf("output reasoning type = %q", r.Type)
 	}
-	if !ValidStatus(r.Status) {
+	if r.Status != "" && !ValidStatus(r.Status) {
 		return fmt.Errorf("invalid output reasoning status %q", r.Status)
 	}
 	if r.Summary == nil {
@@ -340,7 +340,8 @@ func (c *CompactionOutputItem) Validate() error {
 // exact type, never a silent drop.
 func DecodeOutputItem(data []byte) (OutputItem, error) {
 	var probe struct {
-		Type string `json:"type"`
+		Type   string          `json:"type"`
+		Status json.RawMessage `json:"status"`
 	}
 	// A wholly null item has no discriminator; report the missing type below.
 	if !bytes.Equal(wire.TrimSpace(data), []byte("null")) {
@@ -378,6 +379,9 @@ func DecodeOutputItem(data []byte) (OutputItem, error) {
 
 	if err := wire.Decode(data, item); err != nil {
 		return nil, err
+	}
+	if reasoning, ok := item.(*ReasoningOutputItem); ok && reasoning.Status == "" && len(probe.Status) != 0 {
+		return nil, errors.New("output reasoning status cannot be empty")
 	}
 	if err := item.Validate(); err != nil {
 		return nil, err

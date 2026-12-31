@@ -626,6 +626,7 @@ func RenderResponsesRequest(
 	// the tool_schema_strictness permission it emits explicit strict:false —
 	// the non-tightening value — never an omitted or guessed strict.
 	enumNoted := false
+	patternNoted := false
 	for _, tool := range request.Tools {
 		parameters := tool.JSONSchema
 		if len(parameters) == 0 {
@@ -634,6 +635,14 @@ func RenderResponsesRequest(
 		// Truncate oversized tool-schema enums on OpenAI-dialect targets
 		// (Chat and Responses) unless LargeToolEnums is granted.
 		if rewritten, changed, err := truncateToolSchemaEnum(parameters, context != nil && context.Capabilities.LargeToolEnums, context.lossPolicy(), &report, "tools[].parameters.enum", &enumNoted); err != nil {
+			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
+		} else if changed {
+			parameters = rewritten
+		}
+		// Strip pattern keywords on OpenAI-dialect targets when the
+		// schema_patterns capability is withdrawn, mirroring the Chat
+		// renderer: the same grammar-compiler constraint motivates both.
+		if rewritten, changed, err := stripToolSchemaPatterns(parameters, context == nil || context.Capabilities.SchemaPatterns, context.lossPolicy(), &report, "tools[].parameters.pattern", &patternNoted); err != nil {
 			return nil, report, fmt.Errorf("tool %q schema: %w", tool.Name, err)
 		} else if changed {
 			parameters = rewritten

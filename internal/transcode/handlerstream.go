@@ -30,6 +30,12 @@ func (h *TranscodeHandler) streamResponse(
 			ProvenanceLocalRequestConversionError)
 		return
 	}
+	if context.subscriptionMediaTypeNote {
+		if err := converter.ConversionReport().Note(FeatureMetadata, "response.headers.content-type", "subscription SSE carried a missing or plain-text media type"); err != nil {
+			h.writeLocalError(r, w, http.StatusInternalServerError, "record response media type note", ProvenanceLocalResponseConversionError)
+			return
+		}
+	}
 
 	// Copy entity headers without Connection (the SSE writer must not
 	// reintroduce a hop-by-hop header, which is invalid for HTTP/2) and
@@ -86,7 +92,9 @@ func (h *TranscodeHandler) streamResponse(
 		h.cfg.BodyLimits.SSEFrameBytes,
 	)
 	if context.subscriptionCredential.AccessToken != "" {
-		sourceReader.subscriptionFrames = &subscriptionFrameState{onErrorStatus: func(status int) {
+		sourceReader.subscriptionFrames = &subscriptionFrameState{onMetadata: func() error {
+			return converter.ConversionReport().Lose(context.lossPolicy(), FeatureResponsesMetadata, "response.metadata", "subscription response metadata has no client equivalent")
+		}, onErrorStatus: func(status int) {
 			context.inBandStatus = Optional[int]{Value: status, Set: true}
 		}, onRateLimits: h.cfg.RateLimitsObserver}
 	}

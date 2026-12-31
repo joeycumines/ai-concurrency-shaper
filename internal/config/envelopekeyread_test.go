@@ -22,8 +22,7 @@ func TestInitEnvelopeKeyFileReportsRenameFailure(t *testing.T) {
 	if keys != nil || !errors.Is(err, errors.ErrUnsupported) {
 		t.Fatalf("init = %d keys, %v; want the link failure", len(keys), err)
 	}
-	var rename *os.LinkError
-	if !errors.As(err, &rename) {
+	if _, ok := errors.AsType[*os.LinkError](err); !ok {
 		t.Fatalf("init error = %v, want the rename failure too", err)
 	}
 }

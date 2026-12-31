@@ -262,10 +262,14 @@ func (r *convertingReader) Read(p []byte) (int, error) {
 
 		sourceEvent, err := r.source.Next()
 		if err != nil && !errors.Is(err, io.EOF) {
+			var unsupported *UnsupportedFeatureError
+			localRefusal := errors.As(err, &unsupported)
 			if frameErr := r.appendErrorEvent(err); frameErr != nil {
 				err = frameErr
 			}
-			r.upstreamBodyError = true
+			// Policy refusal originates locally even when it is discovered by
+			// the subscription frame reader, and must not trip the breaker.
+			r.upstreamBodyError = !localRefusal
 			r.err = err
 			// Drain the appended error frame before surfacing the error.
 			continue

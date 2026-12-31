@@ -13,7 +13,9 @@ import (
 // exchange before rendering one downstream JSON response. The same strict
 // lifecycle validator used by streaming converters checks every model event.
 func (h *TranscodeHandler) subscriptionJSONResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, exchange *ExchangeContext) {
-	body, err := readSubscriptionTerminal(resp.Body, h.cfg.BodyLimits, func(status int) {
+	body, err := readSubscriptionTerminal(resp.Body, h.cfg.BodyLimits, func() error {
+		return exchange.subscriptionResponseReport.Lose(exchange.lossPolicy(), FeatureResponsesMetadata, "response.metadata", "subscription response metadata has no client equivalent")
+	}, func(status int) {
 		exchange.inBandStatus = Optional[int]{Value: status, Set: true}
 	}, h.cfg.RateLimitsObserver)
 	_ = resp.Body.Close() // The upstream segment has ended, or is being abandoned.
@@ -48,14 +50,14 @@ func (h *TranscodeHandler) subscriptionJSONResponse(w http.ResponseWriter, r *ht
 	h.jsonResponse(w, r, resp, exchange)
 }
 
-func readSubscriptionTerminal(body io.Reader, limits BodyLimits, onErrorStatus func(int), onRateLimits func([]byte)) ([]byte, error) {
+func readSubscriptionTerminal(body io.Reader, limits BodyLimits, onMetadata func() error, onErrorStatus func(int), onRateLimits func([]byte)) ([]byte, error) {
 	limit := limits.SuccessfulResponseBytes
 	if limit <= 0 {
 		limit = 32 << 20
 	}
 	bounded := &io.LimitedReader{R: body, N: limit + 1}
 	reader := NewSSEReaderWithLimits(bounded, limits.SSELineBytes, limits.SSEFrameBytes)
-	reader.subscriptionFrames = &subscriptionFrameState{onErrorStatus: onErrorStatus, onRateLimits: onRateLimits}
+	reader.subscriptionFrames = &subscriptionFrameState{onMetadata: onMetadata, onErrorStatus: onErrorStatus, onRateLimits: onRateLimits}
 	fsm := newResponsesStreamFSM()
 	for {
 		frame, err := reader.Next()

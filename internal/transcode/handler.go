@@ -508,11 +508,17 @@ func (h *TranscodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Subscription Responses are always requested as SSE. Some successful
+	// responses carry a missing or plain-text media type despite containing SSE.
+	// The stream decoder still validates every frame and terminal event.
+	context.subscriptionMediaTypeNote = context.subscriptionCredential.AccessToken != "" &&
+		h.cfg.Mapping.UpstreamProtocol == UpstreamResponses && !isEventStream(resp) && isSubscriptionEventStream(resp)
+
 	// The response media type must agree with the client's stream intent
 	// A streaming request cannot be answered with JSON and
 	// a non-streaming request cannot be answered with an SSE stream.
 	switch {
-	case isEventStream(resp):
+	case isEventStream(resp) || context.subscriptionMediaTypeNote:
 		if !context.StreamIntent {
 			if context.subscriptionCredential.AccessToken != "" {
 				h.subscriptionJSONResponse(w, r, resp, context)

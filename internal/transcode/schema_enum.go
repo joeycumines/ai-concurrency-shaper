@@ -153,6 +153,12 @@ type schemaUseEdge struct {
 }
 
 func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
+	return d.requirePositiveNodes(changed, "enum", func(path, reason string) error {
+		return &UnsafeEnumTruncationError{Path: path, Reason: reason}
+	})
+}
+
+func (d *schemaDocument) requirePositiveNodes(changed []*schemaNode, keyword string, makeErr func(path, reason string) error) error {
 	edges := make(map[*schemaNode][]schemaUseEdge, len(d.nodes))
 	boundaries := make(map[*schemaNode]string)
 	anchors := make(map[string][]*schemaNode)
@@ -279,7 +285,7 @@ func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
 		node := queue[0]
 		queue = queue[1:]
 		if reason := boundaries[node]; reason != "" {
-			return &UnsafeEnumTruncationError{Path: node.location.pointer(), Reason: reason}
+			return makeErr(node.location.pointer(), reason)
 		}
 		for _, edge := range edges[node] {
 			use := uses[node]
@@ -297,7 +303,7 @@ func (d *schemaDocument) requireNarrowing(changed []*schemaNode) error {
 	}
 	for _, node := range changed {
 		if uses[node]&(schemaNegative|schemaUncertain) != 0 {
-			return &UnsafeEnumTruncationError{Path: node.location.pointer() + "/enum", Reason: "the enum is used by a negating or non-monotone constraint"}
+			return makeErr(node.location.pointer()+"/"+keyword, "the "+keyword+" is used by a negating or non-monotone constraint")
 		}
 	}
 	return nil
